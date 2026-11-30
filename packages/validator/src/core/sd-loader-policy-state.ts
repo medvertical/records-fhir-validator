@@ -23,7 +23,7 @@ export class StructureDefinitionLoaderPolicyState {
 
   constructor(
     initial: LoaderPolicyInitialState,
-    private readonly invalidateCaches: (clearReloadableCache: boolean) => void,
+    private readonly invalidateCaches: (clearReloadableCache: boolean, clearLocalIndexes: boolean) => void,
   ) {
     this.autoDownload = initial.autoDownload;
     this.profileSourcesConfig = { ...initial.profileSourcesConfig };
@@ -83,7 +83,7 @@ export class StructureDefinitionLoaderPolicyState {
   setAutoDownload(enabled: boolean): void {
     if (this.autoDownload === enabled) return;
     this.autoDownload = enabled;
-    this.invalidate(false);
+    this.invalidate(false, false);
     logger.info(`[SDLoader] Auto-download ${enabled ? 'enabled' : 'disabled'}`);
   }
 
@@ -94,7 +94,7 @@ export class StructureDefinitionLoaderPolicyState {
       && this.profileSourcesConfig.packageRegistry === normalized.packageRegistry
     ) return;
     this.profileSourcesConfig = normalized;
-    this.invalidate(false);
+    this.invalidate(false, false);
     logger.info(
       `[SDLoader] Profile sources updated: Simplifier=${normalized.simplifier}, Registry=${normalized.packageRegistry}`,
     );
@@ -106,9 +106,9 @@ export class StructureDefinitionLoaderPolicyState {
 
   setAllowedPackages(packages: readonly string[]): void {
     const next = [...packages];
-    if (arraysEqual(this.allowedPackages, next)) return;
+    if (packageListsEquivalent(this.allowedPackages, next)) return;
     this.allowedPackages = next;
-    this.invalidate(false);
+    this.invalidate(false, false);
     logger.info('[SDLoader] Allowed packages updated', {
       packageCount: next.length,
       ...sensitiveValueMetadata(...next),
@@ -136,14 +136,21 @@ export class StructureDefinitionLoaderPolicyState {
     this.invalidate(true);
   }
 
-  invalidate(clearReloadableCache = false): void {
+  invalidate(clearReloadableCache = false, clearLocalIndexes = true): void {
     this.policyRevision++;
-    this.invalidateCaches(clearReloadableCache);
+    this.invalidateCaches(clearReloadableCache, clearLocalIndexes);
   }
 }
 
-function arraysEqual(left: readonly string[], right: readonly string[]): boolean {
-  return left.length === right.length && left.every((value, index) => value === right[index]);
+function packageListsEquivalent(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length === right.length && left.every((value, index) => value === right[index])) return true;
+  const leftSet = new Set(left);
+  const rightSet = new Set(right);
+  if (leftSet.size !== rightSet.size) return false;
+  for (const item of leftSet) {
+    if (!rightSet.has(item)) return false;
+  }
+  return true;
 }
 
 function mapsEqual(left: ReadonlyMap<string, string> | null, right: ReadonlyMap<string, string>): boolean {

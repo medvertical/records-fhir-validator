@@ -28,8 +28,34 @@ export const copySnapshotTargetProfileSource = copyElementTypeTargetProfileSourc
 export function snapshotTargetProfileSource(type: ElementType, fallback: ProfileReferenceSource): ProfileReferenceSource {
   return elementTypeTargetProfileSource(type) ?? fallback;
 }
+function cloneElementData<T>(value: T): T {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    const out = new Array<unknown>(value.length);
+    for (let i = 0; i < value.length; i++) {
+      const item = value[i];
+      out[i] = item === undefined || typeof item === 'function' || typeof item === 'symbol' ? null : cloneElementData(item);
+    }
+    return out as T;
+  }
+  const maybeJson = value as { toJSON?: unknown };
+  if (typeof maybeJson.toJSON === 'function') {
+    return JSON.parse(JSON.stringify(value)) as T;
+  }
+  const out: Record<string, unknown> = {};
+  const keys = Object.keys(value);
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    const prop = (value as Record<string, unknown>)[key];
+    if (prop !== undefined && typeof prop !== 'function' && typeof prop !== 'symbol') {
+      out[key] = cloneElementData(prop);
+    }
+  }
+  return out as T;
+}
+
 export function cloneSnapshotElements(elements: readonly ElementDefinition[]): ElementDefinition[] {
-  const copies = JSON.parse(JSON.stringify(elements)) as ElementDefinition[];
+  const copies = cloneElementData(elements) as ElementDefinition[];
   for (let index = 0; index < copies.length; index++) for (let typeIndex = 0; typeIndex < (copies[index].type?.length ?? 0); typeIndex++) {
     const original = elements[index].type?.[typeIndex];
     const copy = copies[index].type?.[typeIndex];
@@ -49,4 +75,41 @@ export function snapshotTypeProfileKey(element: ElementDefinition): string | und
 export function snapshotTypeRecursionKey(reference: string, source: ProfileReferenceSource, family: 'R4' | 'R5' | 'R6'): string {
   return JSON.stringify([reference, family, source.url, source.version,
     lookupProfilePackageProvenance(source), lookupProfilePackageDirectory(source)]);
+}
+
+/**
+ * Copy root-level constraints from a datatype profile (`tp-root-string`,
+ * `tp-root-cc`) onto the snapshot element that uses it, so violations are
+ * checked once through the element definition without duplicating checks.
+ */
+export function mergeTypeProfileRootConstraints(
+  element: ElementDefinition,
+  root: ElementDefinition,
+  profileUrl: string | undefined,
+  hasExplicitDiffBinding: boolean,
+): void {
+  if (typeof root.maxLength === 'number') {
+    element.maxLength = typeof element.maxLength === 'number'
+      ? Math.min(element.maxLength, root.maxLength)
+      : root.maxLength;
+  }
+  if (Array.isArray(root.constraint) && root.constraint.length > 0) {
+    const existingKeys = new Set((element.constraint ?? []).map(c => c.key));
+    const additions = root.constraint
+      .filter(c => c.key && !existingKeys.has(c.key))
+      .map(c => ({ ...c, source: c.source ?? profileUrl }));
+    if (additions.length > 0) {
+      element.constraint = [...(element.constraint ?? []), ...additions];
+    }
+  }
+  if (root.binding && !hasExplicitDiffBinding) {
+    element.binding = { ...root.binding };
+  }
+  for (const key of Object.keys(root)) {
+    const isBoundRule = key.startsWith('fixed') || key.startsWith('pattern')
+      || key.startsWith('minValue') || key.startsWith('maxValue');
+    if (isBoundRule && element[key] === undefined && root[key] !== undefined) {
+      element[key] = root[key];
+    }
+  }
 }

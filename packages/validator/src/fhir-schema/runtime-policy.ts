@@ -8,6 +8,7 @@ export type FhirSchemaPromotionRequirement =
 
 export interface FhirSchemaRuntimePolicy {
   readonly mode: FhirSchemaRuntimeMode;
+  readonly frozen: boolean;
   readonly defaultRuntimeEnabled: boolean;
   readonly measuredLanes: readonly string[];
   readonly promotionRequires: readonly FhirSchemaPromotionRequirement[];
@@ -29,11 +30,12 @@ const PROMOTION_REQUIREMENTS = [
 
 export const FHIR_SCHEMA_RUNTIME_POLICY: FhirSchemaRuntimePolicy = Object.freeze({
   mode: 'evidence-only',
+  frozen: true,
   defaultRuntimeEnabled: false,
   measuredLanes: Object.freeze(MEASURED_LANES),
   promotionRequires: Object.freeze(PROMOTION_REQUIREMENTS),
   statement:
-    'FHIR Schema is an experimental intermediate representation for evidence and convergence work; the default validator runtime remains StructureDefinition-first.',
+    'FHIR Schema is frozen as an experimental evidence-only intermediate representation; the default validator runtime remains StructureDefinition-first.',
 });
 
 export function isFhirSchemaDefaultRuntimeEnabled(): boolean {

@@ -10,6 +10,7 @@ import { listFallbackTerminologyServers } from '../valueset-server-routing';
 import { validateCodeViaTerminologyServerWithFilters } from '../valueset-terminology-server-validation';
 import type { TerminologyResolutionConfig, ValueSet } from '../valueset-types';
 
+const TERMBOX = 'https://tx.health-samurai.io/fhir/r4';
 const CSIRO = 'https://r4.ontoserver.csiro.au/fhir';
 const TX_R4 = 'https://tx.fhir.org/r4';
 const VSAC_RACE = 'http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.113883.4.642.2.575';
@@ -51,9 +52,9 @@ function packageLoaderWith(valueSet?: ValueSet): ValueSetPackageLoader {
 describe('fallback terminology servers for a release', () => {
   it('lists the other enabled servers of the release after the routed default, in settings order', () => {
     expect(listFallbackTerminologyServers(defaultConfig, undefined, CDC_RACE, undefined, 'R4'))
-      .toEqual([{ url: TX_R4, auth: undefined }]);
+      .toEqual([{ url: TERMBOX, auth: undefined }, { url: TX_R4, auth: undefined }]);
     expect(listFallbackTerminologyServers(defaultConfig, { url: TX_R4 }, CDC_RACE, undefined, 'R4'))
-      .toEqual([{ url: CSIRO, auth: undefined }]);
+      .toEqual([{ url: TERMBOX, auth: undefined }, { url: CSIRO, auth: undefined }]);
   });
 
   it('skips servers of another release and keeps SNOMED edition requests on edition servers', () => {
@@ -61,10 +62,10 @@ describe('fallback terminology servers for a release', () => {
       .toEqual([{ url: 'https://tx.fhir.org/r5', auth: undefined }]);
     expect(listFallbackTerminologyServers(
       defaultConfig, { url: TX_R4 }, 'http://snomed.info/sct', 'http://snomed.info/sct/900000000000207008', 'R4',
-    )).toEqual([{ url: CSIRO, auth: undefined, authoritativeSnomedEdition: true }]);
+    )).toEqual([{ url: TERMBOX, auth: undefined, authoritativeSnomedEdition: true }, { url: CSIRO, auth: undefined, authoritativeSnomedEdition: true }]);
     expect(listFallbackTerminologyServers(
       defaultConfig, { url: CSIRO }, 'http://snomed.info/sct', 'http://snomed.info/sct/900000000000207008', 'R4',
-    )).toEqual([{ url: TX_R4, auth: undefined, authoritativeSnomedEdition: true }]);
+    )).toEqual([{ url: TERMBOX, auth: undefined, authoritativeSnomedEdition: true }, { url: TX_R4, auth: undefined, authoritativeSnomedEdition: true }]);
     expect(listFallbackTerminologyServers(
       defaultConfig, { url: CSIRO }, 'http://snomed.info/sct', 'http://snomed.info/sct/11000274103', 'R4',
     )).toEqual([]);
@@ -156,6 +157,6 @@ describe('code system operations delegation', () => {
       fhirVersion: 'R4',
     })).resolves.toBe('valid');
 
-    expect(validateCodeAttempt.mock.calls.map(call => call[4]?.url)).toEqual([undefined, TX_R4]);
+    expect(validateCodeAttempt.mock.calls.map(call => call[4]?.url)).toEqual([undefined, TERMBOX, TX_R4]);
   });
 });

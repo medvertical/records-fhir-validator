@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ValueSetValidator } from "../../../validators/valueset-validator";
 import type {
   StructureDefinition,
   ElementDefinition,
@@ -24,8 +25,12 @@ let mockStructureDef: StructureDefinition;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  const definitionLookup = new ValueSetValidator(undefined, undefined, []).getDefinitionLookup();
   validatorInstance = createTerminologyValidationPortMock();
-  executor = new TerminologyExecutor(validatorInstance);
+  executor = new TerminologyExecutor({
+    ...validatorInstance,
+    getDefinitionLookup: () => definitionLookup,
+  });
   mockStructureDef = {
     id: "test-structure",
     url: "http://test.org/StructureDefinition/Test",

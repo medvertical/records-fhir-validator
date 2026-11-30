@@ -26,7 +26,7 @@ export class ProfileValidator {
   /**
    * Validate profile URLs
    */
-  validateUrls(profiles: unknown, resourceType: string): ValidationIssue[] {
+  validateUrls(profiles: unknown, resourceType: string, profileSidecars?: unknown): ValidationIssue[] {
     const issues: ValidationIssue[] = [];
 
     try {
@@ -40,8 +40,22 @@ export class ProfileValidator {
         return issues;
       }
 
+      const sidecars = Array.isArray(profileSidecars) ? profileSidecars : [];
+
       profiles.forEach((profile: unknown, index: number) => {
         const path = `meta.profile[${index}]`;
+
+        if (profile === null && isObjectRecord(sidecars[index])) {
+          issues.push(createValidationIssue({
+            code: 'metadata-profile-invalid-url',
+            path: `${resourceType}.${path}`,
+            resourceType,
+            severityOverride: 'warning',
+            customMessage: `${path} has no value, so it does not claim any profile`,
+            details: { actualValue: profile, reason: 'profile-no-value' },
+          }));
+          return;
+        }
 
         if (typeof profile !== 'string') {
           issues.push(createValidationIssue({

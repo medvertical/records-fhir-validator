@@ -3,6 +3,7 @@
  */
 
 import { describe, it, expect, vi } from "vitest";
+import { extractSubExtensionDefinitions } from "../extension-definition-extractor";
 import { ExtensionValidator } from "../extension-validator";
 import { ExtensionUrlResolver } from "../extension-url-resolver";
 import { getValueAtPath } from "../../core/validation-utils";
@@ -724,10 +725,10 @@ describe("ExtensionValidator", () => {
       },
     };
 
-    function makeDeepValidator() {
+    function makeDeepValidator(selectedParent = parentProfile) {
       const sdLoader = {
         loadProfile: vi.fn(async (url: string) => {
-          if (url === PARENT_URL) return parentProfile;
+          if (url === PARENT_URL) return selectedParent;
           return null;
         }),
       } as any;
@@ -746,6 +747,35 @@ describe("ExtensionValidator", () => {
         elementRulesValidator,
       );
     }
+
+    it("uses the first matching child URL and value definition regardless of snapshot element order", () => {
+      const profile = structuredClone(parentProfile);
+      const elements = profile.snapshot!.element;
+      const url = elements.find(element => element.id === "Extension.extension:required.url")!;
+      const value = elements.find(element => element.id === "Extension.extension:required.value[x]")!;
+      elements.unshift({ ...url, path: "Extension.url", fixedUri: "wrong-path" }, value);
+      elements.push({ ...url, fixedUri: "second-url" }, { ...value, min: 0 });
+      const nested = extractSubExtensionDefinitions(profile);
+      expect([...nested.keys()]).toEqual(["required-sub", "optional-sub"]);
+      expect(nested.get("required-sub")?.inlineValueElement).toBe(value);
+    });
+
+    it("reads changed nested cardinality under the same parent URL and version", async () => {
+      const current = structuredClone(parentProfile);
+      current.version = "1.0.0";
+      const required = current.snapshot!.element.find(element => element.id === "Extension.extension:required")!;
+      const validator = makeDeepValidator(current);
+      const resource = {
+        resourceType: "Patient",
+        extension: [{ url: PARENT_URL, extension: [{ url: "optional-sub", valueString: "present" }] }],
+      };
+      for (const min of [1, 0, 1]) {
+        required.min = min;
+        const issues = await validator.validateExtensions(resource, patientProfile, makeContext(resource, patientProfile));
+        expect(issues.some(issue => issue.code === "profile-extension-min-cardinality"
+          && issue.target?.extensionUrl === "required-sub")).toBe(min === 1);
+      }
+    });
 
     it("reports a missing required sub-extension", async () => {
       const validator = makeDeepValidator();

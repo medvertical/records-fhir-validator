@@ -31,12 +31,18 @@ export function instanceElementPaths(value: unknown): Set<string> {
   const paths = new Set<string>();
   const root = value && typeof value === 'object' ? (value as { resourceType?: unknown }).resourceType : undefined;
   if (typeof root !== 'string') return paths;
-  const pending: Array<[unknown, string]> = [[value, root]];
+  // A value that contains itself adds no path beyond its first visit on that branch.
+  const ancestors = new Set<object>();
+  const pending: Array<[unknown, string] | [object, null]> = [[value, root]];
   while (pending.length > 0) {
     const [node, path] = pending.pop()!;
+    if (path === null) { ancestors.delete(node as object); continue; }
+    if (!node || typeof node !== 'object' || ancestors.has(node)) continue;
+    ancestors.add(node);
+    pending.push([node, null]);
     if (Array.isArray(node)) {
       for (const item of node) pending.push([item, path]);
-    } else if (node && typeof node === 'object') {
+    } else {
       for (const [key, child] of Object.entries(node)) {
         if (key === 'resourceType') continue;
         const childPath = `${path}.${key.startsWith('_') ? key.slice(1) : key}`;

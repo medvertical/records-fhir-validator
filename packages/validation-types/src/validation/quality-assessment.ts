@@ -69,6 +69,7 @@ export interface QualityRuleFinding {
 
 export interface QualityMetric {
   metricType: 'assertion' | 'distribution';
+  assessmentMode?: 'descriptive';
   packId: string;
   packVersion: string;
   ruleId: string;
@@ -80,6 +81,14 @@ export interface QualityMetric {
   evaluated: number;
   notEvaluable: number;
   value: number | null;
+  populations?: Record<'source' | 'embedded', {
+    numerator: number;
+    denominator: number;
+    eligible: number;
+    evaluated: number;
+    notEvaluable: number;
+    value: number | null;
+  }>;
   strata: Array<{
     key: `sha256:${string}`;
     count: number;

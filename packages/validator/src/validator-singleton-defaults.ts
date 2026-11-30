@@ -14,6 +14,7 @@ export const defaultAllowedPackages = [
   'de.basisprofil.*',
   'rki.demis.*',
   'hl7.eu.*',
+  'hl7.fhir.eu.*',
   'hl7.fhir.us.*',
   'uk.nhsdigital.*',
   'fhir.r4.ukcore.*',

@@ -3,7 +3,9 @@
  * slicing-validator.ts and slice-discriminator-matcher.ts.
  */
 
-import type { SlicingDiscriminator, ElementDefinition } from '../core/structure-definition-types.js';
+import type { SlicingDiscriminator, ElementDefinition, StructureDefinition } from '../core/structure-definition-types.js';
+import type { FhirVersionFamily } from '../core/sd-loader-version-utils.js';
+import type { ProfileIdentity } from '../package/canonical-pin-provenance.js';
 
 export type { SlicingDiscriminator, ElementDefinition } from '../core/structure-definition-types.js';
 
@@ -14,6 +16,13 @@ export type { SlicingDiscriminator, ElementDefinition } from '../core/structure-
  * helpers from depending on the concrete `SlicingValidator` implementation.
  */
 export type ReferenceResolver = (reference: string) => unknown | null;
+
+/** The referencing profile's issued package context selects the dependency release. */
+export type TypeProfileResolver = (
+  profileUrl: string,
+  fhirVersion?: FhirVersionFamily,
+  referencingProfile?: ProfileIdentity,
+) => Promise<StructureDefinition | null>;
 
 export type ResolvedCodeElementMatch = (
   | { state: 'matched'; slice: SliceDefinition; matchedSlices: SliceDefinition[] }

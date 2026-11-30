@@ -25,6 +25,12 @@ function narrativeIssues(issues: ValidationIssue[]): ValidationIssue[] {
   return issues.filter(issue => issue.code === 'dom-6');
 }
 
+function expectPublishedDetails(published: ValidationIssue, raw: ValidationIssue) {
+  const { causalEvidence, ...details } = narrativeDetails(published);
+  expect(details).toEqual(raw.details);
+  expect(causalEvidence).toMatchObject({ code: 'dom-6', ruleId: 'dom-6', path: 'Patient.text' });
+}
+
 function expectCanonical(issues: ValidationIssue[], severity: 'information' | 'warning', type = 'Patient') {
   const narrative = narrativeIssues(issues);
   expect(narrative).toHaveLength(1);
@@ -96,7 +102,7 @@ describe('Patient narrative publication through real single and batch owners', (
       for (const [index, published] of [expectCanonical(result.single, 'information'), expectCanonical(result.batch, 'information')].entries()) {
         const raw = rawCanonical[index];
         expect(published.id).toBe(raw.id);
-        expect(published.details).toBe(raw.details);
+        expectPublishedDetails(published, raw);
       }
     } finally {
       spy.mockRestore();
@@ -148,7 +154,7 @@ describe('Patient narrative publication through real single and batch owners', (
         expect(generated).toMatchObject({ severity: 'warning', path: 'Patient.text', details: { bestPractice: true } });
         const raw = rawCanonical[index];
         expect(canonical?.id).toBe(raw.id);
-        expect(canonical?.details).toBe(raw.details);
+        expectPublishedDetails(canonical!, raw);
       }
       expect(narrativeIssues(batch.aspects.flatMap(aspect => aspect.evidenceIssues ?? []))).toHaveLength(2);
     } finally {

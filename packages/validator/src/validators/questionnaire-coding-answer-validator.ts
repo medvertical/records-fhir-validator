@@ -4,6 +4,16 @@ import type { QuestionnaireItem, QuestionnaireResponseAnswer } from './questionn
 import type { ValueSetCache } from './valueset-cache.js';
 import type { CodeSystem, CodeSystemConcept } from './valueset-types.js';
 import { versionedCacheKey } from './valueset-package-utils.js';
+import { invalidSnomedCodingIdentifierReason } from './snomed-id-validator.js';
+
+const ANSWER_CONSTRAINT_EXT_URL =
+  'http://hl7.org/fhir/5.0/StructureDefinition/extension-Questionnaire.item.answerConstraint';
+
+function allowsArbitraryTypedAnswer(question: QuestionnaireItem): boolean {
+  return Array.isArray(question.extension) && question.extension.some(
+    ext => ext?.url === ANSWER_CONSTRAINT_EXT_URL && ext.valueCode === 'optionsOrType',
+  );
+}
 
 export function validateQuestionnaireCodingAnswer(
   answer: QuestionnaireResponseAnswer,
@@ -15,7 +25,19 @@ export function validateQuestionnaireCodingAnswer(
   return cache.sourceContexts.run(undefined, () => {
     if (!answer.valueCoding) return [];
     const issues = validateCodingDisplayMatch(answer, question, answerPath, cache);
-    if (!hasOptions && question.answerValueSet) {
+    const openType = allowsArbitraryTypedAnswer(question);
+    if (openType && answer.valueCoding.system === 'http://snomed.info/sct'
+      && typeof answer.valueCoding.code === 'string'
+      && invalidSnomedCodingIdentifierReason(answer.valueCoding.code)) {
+      issues.push(createValidationIssue({
+        code: 'qr-code-invalid',
+        path: `${answerPath}.value.ofType(Coding).code`,
+        resourceType: 'QuestionnaireResponse',
+        customMessage: `Unknown code '${answer.valueCoding.code}' in the CodeSystem 'http://snomed.info/sct'`,
+        severityOverride: 'error',
+      }));
+    }
+    if (!hasOptions && question.answerValueSet && !openType) {
       issues.push(...validateCodingInAnswerValueSet(answer, question, answerPath, cache));
     }
     return issues;

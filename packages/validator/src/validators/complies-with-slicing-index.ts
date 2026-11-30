@@ -13,20 +13,26 @@ export interface DiscriminatorValue {
   path: string;
   fhirType: string;
   value: string;
+  constraint?: { kind: 'fixed' | 'pattern'; value: unknown };
 }
+
+type DiscriminatorEvidence = DiscriminatorValue & { weakenedBinding?: true };
 
 export interface SliceRecord {
   id: string;
   parentPath: string;
   sliceName: string;
   min?: number;
+  max?: string;
   discriminatorCount: number;
   discriminatorValues: DiscriminatorValue[];
+  weakenedBindings: DiscriminatorValue[];
 }
 
 export interface SlicingParent {
   parentPath: string;
   rules?: string;
+  ordered: boolean;
   discriminators: Discriminator[];
   slices: SliceRecord[];
 }
@@ -36,12 +42,13 @@ export function indexSlicingParents(elements: unknown): Map<string, SlicingParen
   const parents = new Map<string, SlicingParent>();
 
   for (const element of records) {
-    const parentPath = getNonEmptyString(element.path);
+    const parentPath = getNonEmptyString(element.id) ?? getNonEmptyString(element.path);
     const slicing = toRecord(element.slicing);
     if (!parentPath || !slicing || parents.has(parentPath)) continue;
     parents.set(parentPath, {
       parentPath,
       rules: getNonEmptyString(slicing.rules),
+      ordered: slicing.ordered === true,
       discriminators: readDiscriminators(slicing.discriminator),
       slices: [],
     });
@@ -50,13 +57,14 @@ export function indexSlicingParents(elements: unknown): Map<string, SlicingParen
   const seenSliceIds = new Set<string>();
   for (const element of records) {
     const id = getNonEmptyString(element.id);
-    const parentPath = getNonEmptyString(element.path);
     const sliceName = getNonEmptyString(element.sliceName);
-    if (!id || !parentPath || !sliceName || seenSliceIds.has(id)) continue;
+    if (!id || !sliceName || seenSliceIds.has(id)) continue;
 
+    const parentPath = id.slice(0, Math.max(id.lastIndexOf(':'), id.lastIndexOf('/')));
     const parent = parents.get(parentPath);
     if (!parent) continue;
     seenSliceIds.add(id);
+    const evidence = extractDiscriminatorValues(element, records, parent.discriminators);
     parent.slices.push({
       id,
       parentPath,
@@ -64,12 +72,10 @@ export function indexSlicingParents(elements: unknown): Map<string, SlicingParen
       min: typeof element.min === 'number' && Number.isFinite(element.min)
         ? element.min
         : undefined,
+      max: getNonEmptyString(element.max),
       discriminatorCount: parent.discriminators.length,
-      discriminatorValues: extractDiscriminatorValues(
-        element,
-        records,
-        parent.discriminators,
-      ),
+      discriminatorValues: evidence.filter(value => !value.weakenedBinding),
+      weakenedBindings: evidence.filter(value => value.weakenedBinding),
     });
   }
 
@@ -80,7 +86,7 @@ function extractDiscriminatorValues(
   sliceElement: ElementRecord,
   allElements: ElementRecord[],
   discriminators: Discriminator[],
-): DiscriminatorValue[] {
+): DiscriminatorEvidence[] {
   return discriminators.flatMap(discriminator => {
     const value = readDiscriminatorValue(sliceElement, allElements, discriminator);
     return value ? [value] : [];
@@ -91,7 +97,7 @@ function readDiscriminatorValue(
   sliceElement: ElementRecord,
   allElements: ElementRecord[],
   discriminator: Discriminator,
-): DiscriminatorValue | null {
+): DiscriminatorEvidence | null {
   const type = discriminator.type ?? 'value';
   const path = discriminator.path ?? '';
   if (!path) return null;
@@ -112,7 +118,20 @@ function readDiscriminatorValue(
   const child = target === sliceElement
     ? null
     : readFixedOrPatternValue(target, path, false);
-  return child ? { type, path, ...child } : null;
+  if (child) return { type, path, ...child };
+
+  // A required ValueSet can define the membership of a value/pattern slice.
+  // A preferred or extensible binding cannot distinguish members.
+  const binding = toRecord(target.binding);
+  const canonical = getNonEmptyString(binding?.valueSet);
+  const hasTarget = path === '$this' || target !== sliceElement;
+  if (!hasTarget || !canonical || (type !== 'value' && type !== 'pattern')) return null;
+  const bindingEvidence = { type, path, fhirType: 'ValueSet', value: canonical };
+  if (binding?.strength === 'required') return bindingEvidence;
+  if (binding?.strength === 'extensible' || binding?.strength === 'preferred' || binding?.strength === 'example') {
+    return { ...bindingEvidence, weakenedBinding: true };
+  }
+  return null;
 }
 
 function findDiscriminatorTarget(
@@ -132,7 +151,7 @@ function readFixedOrPatternValue(
   element: ElementRecord,
   path: string,
   pluckInlinePath: boolean,
-): Pick<DiscriminatorValue, 'fhirType' | 'value'> | null {
+): Pick<DiscriminatorValue, 'fhirType' | 'value' | 'constraint'> | null {
   for (const [key, rawConstraint] of Object.entries(element)) {
     const prefix = key.startsWith(PATTERN_PREFIX)
       ? PATTERN_PREFIX
@@ -147,6 +166,7 @@ function readFixedOrPatternValue(
     return {
       fhirType: capitalize(key.slice(prefix.length)),
       value,
+      constraint: { kind: prefix === FIXED_PREFIX ? 'fixed' : 'pattern', value: raw },
     };
   }
   return null;

@@ -209,7 +209,14 @@ function parentBindingPathForInvalidCode(path: string): string | null {
 }
 
 const REMOTE_BUDGET_AGGREGATION_THRESHOLD = 5;
+const SNAPSHOT_UNAVAILABLE_AGGREGATION_THRESHOLD = 1;
 const REMOTE_BUDGET_SAMPLE_LIMIT = 5;
+
+function aggregationThresholdForReason(reason: string): number {
+  return reason === 'snapshot-unavailable'
+    ? SNAPSHOT_UNAVAILABLE_AGGREGATION_THRESHOLD
+    : REMOTE_BUDGET_AGGREGATION_THRESHOLD;
+}
 
 export function aggregateRemoteCodeSystemBudgetIssues(
   issues: ValidationIssue[],
@@ -218,7 +225,7 @@ export function aggregateRemoteCodeSystemBudgetIssues(
   const groupedIssues = new Set<ValidationIssue>();
 
   for (const issue of issues) {
-    if (!isRemoteBudgetCodeSystemIssue(issue)) continue;
+    if (!isAggregatableCodeSystemUnverifiedIssue(issue)) continue;
     const system = remoteBudgetIssueSystem(issue);
     const reason = remoteBudgetIssueReason(issue);
     if (!system || !reason) continue;
@@ -229,7 +236,10 @@ export function aggregateRemoteCodeSystemBudgetIssues(
     groupedIssues.add(issue);
   }
 
-  if (!Array.from(groups.values()).some(group => group.length > REMOTE_BUDGET_AGGREGATION_THRESHOLD)) {
+  if (!Array.from(groups.entries()).some(([key, group]) => {
+    const [, reason] = key.split('\u0000');
+    return group.length > aggregationThresholdForReason(reason);
+  })) {
     return issues;
   }
 
@@ -245,24 +255,25 @@ export function aggregateRemoteCodeSystemBudgetIssues(
     const reason = remoteBudgetIssueReason(issue);
     const key = system && reason ? `${system}\u0000${reason}` : '';
     const group = key ? groups.get(key) : undefined;
-    if (!group || group.length <= REMOTE_BUDGET_AGGREGATION_THRESHOLD) {
+    if (!group || !reason || group.length <= aggregationThresholdForReason(reason)) {
       out.push(issue);
       continue;
     }
     if (emittedGroups.has(key)) continue;
 
     emittedGroups.add(key);
-    out.push(buildRemoteBudgetAggregateIssue(issue, group, system!, reason!));
+    out.push(buildRemoteBudgetAggregateIssue(issue, group, system!, reason));
   }
 
   return out;
 }
 
-function isRemoteBudgetCodeSystemIssue(issue: ValidationIssue): boolean {
-  return issue.aspect === 'terminology' &&
-    issue.code === 'terminology-codesystem-unverified' &&
-    issue.severity !== 'error' &&
-    remoteBudgetIssueReason(issue) === 'remote-budget-exhausted';
+function isAggregatableCodeSystemUnverifiedIssue(issue: ValidationIssue): boolean {
+  if (issue.aspect !== 'terminology' || issue.code !== 'terminology-codesystem-unverified' || issue.severity === 'error') {
+    return false;
+  }
+  const reason = remoteBudgetIssueReason(issue);
+  return reason === 'remote-budget-exhausted' || reason === 'snapshot-unavailable';
 }
 
 function remoteBudgetIssueSystem(issue: ValidationIssue): string | null {
@@ -300,12 +311,15 @@ function buildRemoteBudgetAggregateIssue(
   const samplePaths = uniqueStrings(group.map(issue => issue.path ?? '')).slice(0, REMOTE_BUDGET_SAMPLE_LIMIT);
   const codeSample = sampleCodes.length > 0 ? ` (examples: ${sampleCodes.join(', ')})` : '';
 
+  const snapshotUnavailable = reason === 'snapshot-unavailable';
+
   return {
     ...representative,
     id: `${representative.id}-aggregate`,
-    message:
-      `Remote CodeSystem validation budget was exhausted; ${group.length} codes from ${system} ` +
-      `were not verified against the terminology server${codeSample}`,
+    message: snapshotUnavailable
+      ? `The selected terminology snapshot has no complete authority for CodeSystem '${system}'; ${group.length} codes were not verified${codeSample}`
+      : `Remote CodeSystem validation budget was exhausted; ${group.length} codes from ${system} ` +
+        `were not verified against the terminology server${codeSample}`,
     path: samplePaths[0] ?? representative.path,
     details: {
       ...representativeDetails,
@@ -314,8 +328,9 @@ function buildRemoteBudgetAggregateIssue(
       count: group.length,
       sampleCodes,
       samplePaths,
-      fixHint:
-        'Increase maxRemoteCodeSystemValidations for deeper remote terminology evidence, or provide a local CodeSystem package/cache.',
+      fixHint: snapshotUnavailable
+        ? 'Acquire the required terminology authority and qualify a new snapshot before validating again.'
+        : 'Increase maxRemoteCodeSystemValidations for deeper remote terminology evidence, or provide a local CodeSystem package/cache.',
     },
   };
 }

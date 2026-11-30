@@ -1,31 +1,18 @@
 import { sliceInstanceEvidence } from './slice-instance-evidence.js';
-import { classifyConstraintResult } from './constraint-result-policy.js';
-import fhirpath from 'fhirpath';
-import { isFhirResource } from '../core/fhir-resource.js';
-import { getValidationTargets } from '../business-rules/element-validation-targets.js';
-import { focusResourceOf } from './sd-fhirpath-focus-resource.js';
-import type { FhirVersionFamily } from '../core/sd-loader-version-utils.js';
 import type { ElementDefinition, SlicingDefinition, StructureDefinition } from '../core/structure-definition-types.js';
 import { isConcreteChoiceProperty } from '../core/fhir-choice-property.js';
-import { getInvariantFhirPathModel } from '../core/fhirpath-context.js';
-import { FhirPathDecimalInput } from './fhirpath-decimal-input.js';
-import { withDecimalSourceGuards } from './fhirpath-decimal-guards.js';
-import { rewritePrimitiveComparisons } from './fhirpath-primitive-comparison.js';
 import { extractFixedEntry, extractPatternEntry } from './slice-constraint-values.js';
 import { valueMatchesFixedConstraint } from './slice-fixed-value-matching.js';
 import { matchesPattern } from './slice-pattern-matching.js';
 import { getValueAtPath } from './slice-path-resolution.js';
 import { getTypeSpecsForDiscriminator, typeCodeMatchesValue } from './slice-type-discriminator.js';
 import type { SliceDefinition } from './slice-types.js';
+import { satisfiesProfileInvariants, type SliceProfileConformanceContext } from './slice-datatype-invariants.js';
 
 type ResolvedProfile = Pick<StructureDefinition, 'type' | 'snapshot'>;
 type ProfileResolverFn = (profileUrl: string) => Promise<ResolvedProfile | null>;
 
-export interface SliceProfileConformanceContext {
-  fhirVersion?: FhirVersionFamily;
-  rootResource?: unknown;
-  elementPath?: string;
-}
+export type { SliceProfileConformanceContext };
 
 /**
  * Datatypes carry no meta.profile. Each profile alternative must hold its
@@ -161,61 +148,16 @@ function profileConformance(
   let unknown = unavailable;
   for (const profile of profiles) {
     if (!conformsTo(value, profile)) continue;
-    const invariantState = satisfiesInvariants(value, profile, context);
+    const invariantState = satisfiesProfileInvariants(
+      value,
+      profile,
+      context,
+      (projectedValue, root, elementPath) => valuesAt([projectedValue], segmentsBelow(root, elementPath)),
+    );
     if (invariantState === true) return true;
     unknown ||= invariantState === undefined;
   }
   return unknown ? undefined : false;
-}
-
-/** An unevaluated invariant cannot prove conformance or rejection. */
-function satisfiesInvariants(
-  value: Record<string, unknown>,
-  profile: Pick<StructureDefinition, 'snapshot'>,
-  context: SliceProfileConformanceContext,
-): boolean | undefined {
-  const elements = profile.snapshot?.element ?? [];
-  const root = elements[0]?.path ?? '';
-  const rootResource = isFhirResource(context.rootResource) ? context.rootResource : undefined;
-  const resource = isFhirResource(value) ? value : datatypeResourceOf(value, context);
-  const decimalInput = new FhirPathDecimalInput(context.fhirVersion ?? 'R4', root);
-  const projectedRoot = decimalInput.project(rootResource);
-  const projectedResource = decimalInput.project(resource);
-  const projectedValue = decimalInput.project(value);
-  // Missing variables stay unbound: FHIRPath then throws and this prepass retains U.
-  const environment = { ...(projectedResource ? { resource: projectedResource } : {}),
-    ...(projectedRoot ? { rootResource: projectedRoot } : {}) };
-  let unknown = false;
-  for (const element of elements) for (const constraint of element.constraint ?? []) {
-    if (constraint.severity !== 'error' || !constraint.expression || CORE_INVARIANT.test(constraint.key)) continue;
-    for (const instance of valuesAt([projectedValue], segmentsBelow(root, element.path))) {
-      try {
-        // The type lets FHIRPath resolve primitive sidecar extensions such as CH EPR's family qualifier.
-        const rewritten = rewritePrimitiveComparisons(constraint.expression);
-        const expression = isRecord(instance) ? { base: element.path, expression: rewritten } : rewritten;
-        const { status } = classifyConstraintResult(fhirpath.evaluate(
-          instance as object, expression, environment, getInvariantFhirPathModel(context.fhirVersion ?? 'R4'),
-          { preciseMath: true, userInvocationTable: withDecimalSourceGuards(undefined, context.fhirVersion ?? 'R4') },
-        ));
-        if (status === 'failed') return false;
-        unknown ||= status === 'non-boolean';
-      } catch {
-        unknown = true;
-      }
-    }
-  }
-  return unknown ? undefined : true;
-}
-
-/** The indexed target path proves which embedded resource owns this exact datatype. */
-function datatypeResourceOf(value: Record<string, unknown>, context: SliceProfileConformanceContext) {
-  if (!isFhirResource(context.rootResource)) return undefined;
-  if (!context.elementPath) return context.rootResource;
-  const resources = new Set(getValidationTargets(context.rootResource, context.elementPath)
-    .filter(target => target.value === value)
-    .map(target => focusResourceOf(context.rootResource, target.fullPath))
-    .filter(isFhirResource));
-  return resources.size === 1 ? [...resources][0] : undefined;
 }
 
 /** A value the profile fixes or patterns holds wherever the element occurs. */
@@ -231,8 +173,6 @@ function holdsFixedValue(value: Record<string, unknown>, element: ElementDefinit
 function segmentsBelow(root: string, path: string): string[] {
   return path === root ? [] : path.slice(root.length + 1).split('.');
 }
-
-const CORE_INVARIANT = /^(?:ele|ext|dom|txt|ref|qty|per|rng|rat|sqty|ts|tim|dos|cpt|att|cnt|ctc|ide|inv)-\d+$/;
 
 function valuesAt(values: unknown[], segments: string[]): unknown[] {
   if (segments.length === 0) return values;

@@ -3,7 +3,7 @@ import type { ElementDefinition, StructureDefinition } from '../structure-defini
 import { typeCodeMatchesValue } from '../../validators/slice-type-discriminator.js';
 import { inferType } from '../../validators/slice-value-type.js';
 import { excludeAmbiguousResliceItems } from './profile-nested-slice-ambiguity.js';
-import { bindingDiscriminatorPredicate } from './profile-nested-slice-bindings.js';
+import { bindingDiscriminatorPredicate, type NestedSliceBindings } from './profile-nested-slice-bindings.js';
 import { enclosingSlices, findNestedSliceContext } from './profile-nested-slice-context.js';
 import {
   buildFunctionPathPredicate,
@@ -20,6 +20,7 @@ export function resolveNestedSliceParentItems(
   elementDef: ElementDef,
   structureDef: StructureDefinition,
   getValueAtPath: (resource: unknown, path: string) => unknown,
+  bindings?: NestedSliceBindings,
 ): unknown[] | null {
   const context = findNestedSliceContext(elementDef, structureDef);
   if (!context) return null;
@@ -39,7 +40,7 @@ export function resolveNestedSliceParentItems(
       : slicedElementNodes(resource, slice.path!, getValueAtPath);
     itemsPath = slice.path!;
     if (items.length === 0) return [];
-    const scoped = scopeItemsToSlice(items, slice, structureDef);
+    const scoped = scopeItemsToSlice(items, slice, structureDef, bindings);
     if (slice === context.sliceElement) innermostScoped = scoped !== null;
     else outerScoped ||= scoped !== null;
     items = scoped ?? items;
@@ -54,11 +55,12 @@ export function scopeParentItemsToNestedSlice(
   parentItems: unknown[],
   elementDef: ElementDef,
   structureDef: StructureDefinition,
+  bindings?: NestedSliceBindings,
 ): unknown[] | null {
   const context = findNestedSliceContext(elementDef, structureDef);
   if (!context) return null;
 
-  return scopeItemsToSlice(parentItems, context.sliceElement, structureDef)
+  return scopeItemsToSlice(parentItems, context.sliceElement, structureDef, bindings)
     ?? scopeItemsToNestedChildPatterns(parentItems, elementDef, structureDef);
 }
 
@@ -66,6 +68,7 @@ function scopeItemsToSlice(
   parentItems: unknown[],
   parentSlice: ElementDefinition,
   structureDef: StructureDefinition,
+  bindings?: NestedSliceBindings,
 ): unknown[] | null {
   if (!parentSlice?.id || !parentSlice.sliceName || !parentSlice.path) return null;
 
@@ -75,7 +78,7 @@ function scopeItemsToSlice(
   if (!parentSlicingBase?.slicing?.discriminator?.length) return null;
 
   const predicates = parentSlicingBase.slicing.discriminator.map(discriminator =>
-    buildDiscriminatorPredicate(discriminator, parentSlice, structureDef),
+    buildDiscriminatorPredicate(discriminator, parentSlice, structureDef, bindings),
   );
   if (predicates.some(predicate => predicate === null)) return null;
 
@@ -87,7 +90,7 @@ function scopeItemsToSlice(
     parentSlice,
     parentSlicingBase,
     structureDef,
-    buildDiscriminatorPredicate,
+    (discriminator, sibling, profile) => buildDiscriminatorPredicate(discriminator, sibling, profile, bindings),
   );
 }
 
@@ -95,6 +98,7 @@ function buildDiscriminatorPredicate(
   discriminator: { type?: string; path?: string },
   parentSlice: ElementDefinition,
   structureDef: StructureDefinition,
+  bindings?: NestedSliceBindings,
 ): ((item: unknown) => boolean) | null {
   const discriminatorPath = normalizeThisPath(discriminator.path ?? '');
 
@@ -138,7 +142,7 @@ function buildDiscriminatorPredicate(
       : extractFixed(constraintElement) ?? extractPattern(constraintElement))
     .filter(expected => expected !== undefined);
   if (expectedValues.length === 0) {
-    const byBinding = bindingDiscriminatorPredicate(structureDef, candidates, item => getPathValue(item, discriminatorPath));
+    const byBinding = bindingDiscriminatorPredicate(bindings, candidates, item => getPathValue(item, discriminatorPath));
     if (byBinding) return byBinding;
     const inferredUrl = inferExtensionUrlFromSliceType(parentSlice, discriminatorPath);
     if (inferredUrl === undefined) return null;

@@ -86,5 +86,40 @@ export function getBundleEntryRequiredProfile(
       .filter(slice => childMatchesBundleEntrySliceCandidate(child, slice))
       .flatMap(slice => slice.profiles),
   );
-  return profiles.size === 1 ? [...profiles][0] : undefined;
+  if (profiles.size === 1) return [...profiles][0];
+  if (profiles.size > 1) return undefined;
+
+  const unsliced = getUnslicedBundleEntryResourceProfiles(child.resourceType, structureDef);
+  return unsliced.length === 1 ? unsliced[0] : undefined;
+}
+
+/**
+ * Alternative profile choices declared directly on unsliced `Bundle.entry.resource`
+ * (e.g., `type: [{ code: "Composition", profile: [guide, guide-other] }]`).
+ * When 2+ choices are declared, the entry resource must conform to at least one.
+ */
+export function getBundleEntryAlternativeProfiles(
+  resourceType: string,
+  structureDef: StructureDefinition | undefined,
+): string[] {
+  const unsliced = getUnslicedBundleEntryResourceProfiles(resourceType, structureDef);
+  return unsliced.length > 1 ? unsliced : [];
+}
+
+function getUnslicedBundleEntryResourceProfiles(
+  resourceType: string,
+  structureDef: StructureDefinition | undefined,
+): string[] {
+  const element = structureDef?.snapshot?.element?.find(candidate =>
+    candidate.path === 'Bundle.entry.resource' && !candidate.id?.includes(':'),
+  );
+  if (!element?.type?.length) return [];
+  const profiles = new Set<string>();
+  for (const type of element.type) {
+    if (type.code !== resourceType && type.code !== 'Resource') continue;
+    for (const profile of type.profile ?? []) {
+      if (typeof profile === 'string' && profile.length > 0) profiles.add(profile);
+    }
+  }
+  return [...profiles];
 }

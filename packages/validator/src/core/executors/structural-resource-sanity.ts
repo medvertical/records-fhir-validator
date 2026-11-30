@@ -1,5 +1,6 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { validateResourceLanguage } from '../../validators/language-code-validator.js';
+import type { LaunchContextMap } from '../../validators/questionnaire-sdc-expressions.js';
 import {
   validateContainedResourceIdsPresent,
   validateContainedResourcesReferenced,
@@ -44,6 +45,7 @@ interface ResourceSanityOptions {
   forPublication?: boolean;
   warnOnUnresolvedQuestionnaireReference?: boolean;
   enclosingBundle?: Record<string, unknown>;
+  launchContext?: LaunchContextMap;
 }
 
 export function validateResourceSanity(

@@ -1,6 +1,25 @@
 import { getValidationTargets } from '../../business-rules/index.js';
+import type { ElementDefinition } from '../structure-definition-types.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { getDirectValue, isValueEmpty } from './structural-executor-helpers.js';
+
+const PLAIN_FHIR_PATH = /^[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z][A-Za-z0-9]*)+$/;
+
+/** Plain named snapshot paths whose parent or optional value is absent from the instance need no target walk. */
+export function shouldSkipAbsentPlainElement(
+  elementDef: ElementDefinition,
+  resourceType: string,
+  present: ReadonlySet<string>,
+): boolean {
+  const path = elementDef.path;
+  if (!path.startsWith(`${resourceType}.`) || !PLAIN_FHIR_PATH.test(path)) return false;
+  const parent = path.slice(0, path.lastIndexOf('.'));
+  if (parent !== resourceType && !present.has(parent)) return true;
+  return (elementDef.min ?? 0) === 0
+    && !elementDef.mustSupport
+    && (elementDef.max === undefined || elementDef.max === '*' || /^\d+$/.test(elementDef.max))
+    && !present.has(path);
+}
 
 type FhirResource = Record<string, unknown>;
 type ValidationTarget = ReturnType<typeof getValidationTargets>[number];

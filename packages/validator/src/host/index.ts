@@ -14,6 +14,15 @@ export { setEngineLogger } from '../logger.js';
 export { getFhirPathModel } from '../core/fhirpath-context.js';
 export type { FhirPathModel } from '../core/fhirpath-context.js';
 export { createValidationDependencySnapshot } from '../validation-dependency-snapshot.js';
+export { settingsWithPublicRelease } from '../public-release-runtime.js';
+export { createTerminologyApiHost, withTerminologyApiHost, captureTerminologyResultAuthority, restoreTerminologyResultAuthority } from './terminology.js';
+export type { TerminologyApiHost, TerminologyApiMethod, TerminologyApiRequest, TerminologyApiResult, TerminologyResultAuthority } from './terminology.js';
+export {
+  getTerminologyHttpTransport,
+  setTerminologyHttpTransport,
+  type TerminologyHttpTransport,
+} from '../validators/terminology-http-transport.js';
+export { normalizeCodeSystemIdentity, codeSystemIdentitiesEquivalent } from '../validators/code-system-canonical-aliases.js';
 export type { EngineLogger } from '../logger.js';
 
 export {
@@ -31,8 +40,10 @@ export type {
 } from '../persistence/index.js';
 export { createFilesystemProfileSource } from '../persistence/filesystem-profile-source.js';
 export type { FilesystemProfileSourceOptions } from '../persistence/filesystem-profile-source.js';
+export { copyProfilePackageProvenance } from '../package/canonical-pin-provenance.js';
 
 export { resetWarmupState } from '../core/profile-cache-warmup.js';
+export { canonicalVersionMatches } from '../core/sd-loader-version-utils.js';
 export { ProfileWarmupCoordinator } from '../core/profile-warmup-coordinator.js';
 export type { ProfileWarmupResult } from '../core/profile-warmup-coordinator.js';
 export {
@@ -150,3 +161,55 @@ export {
 } from '../issues/message-formatting.js';
 export { MessageTemplates } from '../issues/message-templates.js';
 export { mapToHl7IssueType } from '../core/operation-outcome-converter.js';
+
+export { lookupProfilePackageProvenance } from '../package/canonical-pin-provenance.js';
+export {
+  compiledValidationPackSchema,
+  parseCompiledValidationPack,
+  type CompiledDependencyList,
+  type CompiledMessageTransform,
+  type CompiledPackPolicy,
+  type CompiledPackSelector,
+  type CompiledPackageRef,
+  type CompiledValidationPack,
+} from '../validation-pack/compiled-validation-pack-schema.js';
+export {
+  HAPI_MESSAGE_ID_TO_RECORDS_CODES,
+  resolveHapiMessageIdCodes,
+} from '../validation-pack/hapi-message-id-map.js';
+export {
+  applyValidationPackIssuePolicies,
+  checkAcceptedEncoding,
+  type ValidationPackIssuePolicyResult,
+  type ValidationPackPolicyConfig,
+} from '../validation-pack/validation-pack-policy.js';
+export {
+  evaluateSupportedProfilePolicy,
+  matchSupportedProfileVersion,
+  matchesPackSelector,
+  resolveCandidateDependencyLists,
+  type SupportedProfileMatch,
+} from '../validation-pack/validation-pack-routing.js';
+export {
+  buildDependencyListPackagePins,
+  buildRecordsConfigFromPack,
+  buildValidationPackPolicyConfig,
+  evaluatePackWithOrSemantics,
+  type BuildPackValidatorConfigOptions,
+} from '../validation-pack/compiled-pack-runtime-config.js';
+export {
+  materializePackPackageView,
+  sha256Buffer,
+  storePackageArchive,
+  type MaterializedPackView,
+  type StoredPackageArtifact,
+} from '../validation-pack/content-addressed-package-store.js';
+export {
+  applyNumberSources,
+  copyNumberSources,
+  extractNumberSources,
+  numberSource,
+  recordNumberSource,
+  type SerializedNumberSource,
+} from '../input/number-source.js';
+export { parseJsonWithNumberSources } from '../input/fhir-json-input.js';

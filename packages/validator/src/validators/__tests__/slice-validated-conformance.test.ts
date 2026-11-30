@@ -1,9 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { prepareValidatedProfileConformance } from '../slice-validated-conformance';
 import { matchDiscriminator } from '../slice-discriminator-matcher';
 import { codingMatchesBindingCodes, matchesPattern } from '../slice-utils';
 import type { SliceDefinition } from '../slice-types';
-import type { SlicingDefinition } from '../../core/structure-definition-types';
+import type { SlicingDefinition, StructureDefinition } from '../../core/structure-definition-types';
 
 // IPS 2.0.0 slices Bundle.entry by the profile each resource conforms to;
 // its pregnancy observations overlap, so one Observation can match two.
@@ -98,6 +98,132 @@ describe('slices placed by validating the resource a reference resolves to', () 
     const prepared = await prepareValidatedProfileConformance([entry], [serviceRequestSlice], resolveSlicing, resolveProfile, async () => false, resolver);
 
     expect(matchesSlice(entry, prepared[0])).toBe(false);
+  });
+});
+
+describe('fast-path local rejection and within-invocation deduplication', () => {
+  const eddProfile = `${IPS}Observation-pregnancy-edd-uv-ips`;
+  const outcomeProfile = `${IPS}Observation-pregnancy-outcome-uv-ips`;
+  const eddSd: Pick<StructureDefinition, 'type' | 'url' | 'fhirVersion' | 'snapshot'> = {
+    type: 'Observation',
+    url: eddProfile,
+    fhirVersion: '4.0.1',
+    snapshot: {
+      element: [
+        { id: 'Observation', path: 'Observation', min: 0, max: '*' },
+        { id: 'Observation.status', path: 'Observation.status', min: 1, max: '1', fixedCode: 'final' },
+        {
+          id: 'Observation.code',
+          path: 'Observation.code',
+          min: 1,
+          max: '1',
+          patternCodeableConcept: { coding: [{ system: 'http://loinc.org', code: '11778-8' }] },
+        },
+        { id: 'Observation.value[x]', path: 'Observation.value[x]', min: 1, max: '1' },
+        { id: 'Observation.component', path: 'Observation.component', min: 0, max: '0' },
+      ],
+    },
+  };
+  const sliceConstrainedSd: Pick<StructureDefinition, 'type' | 'url' | 'fhirVersion' | 'snapshot'> = {
+    type: 'Observation',
+    url: outcomeProfile,
+    fhirVersion: '4.0.1',
+    snapshot: {
+      element: [
+        { id: 'Observation', path: 'Observation', min: 0, max: '*' },
+        { id: 'Observation.code', path: 'Observation.code', min: 1, max: '1' },
+        { id: 'Observation.code.coding', path: 'Observation.code.coding', min: 1, max: '*' },
+        { id: 'Observation.code.coding:loinc', path: 'Observation.code.coding', sliceName: 'loinc', min: 1, max: '1' },
+        { id: 'Observation.code.coding:loinc.system', path: 'Observation.code.coding.system', min: 1, max: '1', fixedUri: 'http://loinc.org' },
+        { id: 'Observation.code.coding:loinc.code', path: 'Observation.code.coding.code', min: 1, max: '1', fixedCode: '63893-2' },
+      ],
+    },
+  };
+  const resolveWithSnapshots = async (url: string) =>
+    url === eddProfile ? eddSd : url === outcomeProfile ? sliceConstrainedSd : null;
+
+  it('skips conformsTo when unsliced pattern, fixed, or cardinality constraints conclusively reject', async () => {
+    const wrongCode = { resourceType: 'Observation', status: 'final', code: { coding: [{ system: 'http://loinc.org', code: '99999-9' }] }, valueDateTime: '2026-01-01' };
+    const wrongStatus = { resourceType: 'Observation', status: 'preliminary', code: { coding: [{ system: 'http://loinc.org', code: '11778-8' }] }, valueDateTime: '2026-01-01' };
+    const missingValue = { resourceType: 'Observation', status: 'final', code: { coding: [{ system: 'http://loinc.org', code: '11778-8' }] } };
+    const forbiddenComponent = { resourceType: 'Observation', status: 'final', code: { coding: [{ system: 'http://loinc.org', code: '11778-8' }] }, valueDateTime: '2026-01-01', component: [{ code: { text: 'extra' } }] };
+    const conformsTo = vi.fn(async () => true);
+
+    const entries = [wrongCode, wrongStatus, missingValue, forbiddenComponent].map(resource => ({ resource }));
+    const prepared = await prepareValidatedProfileConformance(
+      entries, [edd], slicing, resolveWithSnapshots, conformsTo, null, true, 'R4',
+    );
+
+    expect(conformsTo).not.toHaveBeenCalled();
+    for (const resource of [wrongCode, wrongStatus, missingValue, forbiddenComponent]) {
+      expect(prepared[0].validatedProfileConformance?.(resource, [eddProfile])).toBe(false);
+      expect(prepared[0].validatedProfileConformanceEvidence?.(resource, [eddProfile])).toBe(false);
+    }
+  });
+
+  it('skips conformsTo when a required direct slice constraint is conclusively violated', async () => {
+    const wrongSliceCode = { resourceType: 'Observation', code: { coding: [{ system: 'http://loinc.org', code: '11778-8' }] } };
+    const matchingSliceCode = { resourceType: 'Observation', code: { coding: [{ system: 'http://loinc.org', code: '63893-2' }] } };
+    const conformsTo = vi.fn(async () => true);
+
+    const prepared = await prepareValidatedProfileConformance(
+      [{ resource: wrongSliceCode }, { resource: matchingSliceCode }],
+      [outcome], slicing, resolveWithSnapshots, conformsTo, null, true, 'R4',
+    );
+
+    expect(conformsTo).toHaveBeenCalledTimes(1);
+    expect(conformsTo).toHaveBeenCalledWith(matchingSliceCode, outcomeProfile);
+    expect(prepared[0].validatedProfileConformance?.(wrongSliceCode, [outcomeProfile])).toBe(false);
+    expect(prepared[0].validatedProfileConformance?.(matchingSliceCode, [outcomeProfile])).toBe(true);
+  });
+
+  it('does not skip conformsTo when local constraints pass (including primitive sidecar presence)', async () => {
+    const validWithSidecarValue = {
+      resourceType: 'Observation',
+      status: 'final',
+      code: { coding: [{ system: 'http://loinc.org', code: '11778-8', display: 'EDD' }] },
+      _valueDateTime: { extension: [{ url: 'http://hl7.org/fhir/StructureDefinition/data-absent-reason', valueCode: 'unknown' }] },
+    };
+    const conformsTo = vi.fn(async () => true);
+
+    const prepared = await prepareValidatedProfileConformance(
+      [{ resource: validWithSidecarValue }],
+      [edd], slicing, resolveWithSnapshots, conformsTo, null, true, 'R4',
+    );
+
+    expect(conformsTo).toHaveBeenCalledTimes(1);
+    expect(prepared[0].validatedProfileConformance?.(validWithSidecarValue, [eddProfile])).toBe(true);
+  });
+
+  it('deduplicates identical (resource, profile) conformsTo checks within one invocation while isolating separate invocations', async () => {
+    const matchingObs = {
+      resourceType: 'Observation',
+      status: 'final',
+      code: { coding: [{ system: 'http://loinc.org', code: '11778-8' }] },
+      valueDateTime: '2026-01-01',
+    };
+    const eddDuplicate = entrySlice('observation-pregnancy-edd-copy', eddProfile);
+    const conformsTo = vi.fn(async () => true);
+
+    // Same resource appears twice AND two slices reference the same profile URL.
+    const first = await prepareValidatedProfileConformance(
+      [{ resource: matchingObs }, { resource: matchingObs }],
+      [edd, eddDuplicate], slicing, resolveWithSnapshots, conformsTo, null, true, 'R4',
+    );
+
+    expect(conformsTo).toHaveBeenCalledTimes(1);
+    expect(first[0].validatedProfileConformance?.(matchingObs, [eddProfile])).toBe(true);
+    expect(first[1].validatedProfileConformance?.(matchingObs, [eddProfile])).toBe(true);
+
+    // A separate invocation does not reuse verdicts from the first invocation.
+    const secondConformsTo = vi.fn(async () => false);
+    const second = await prepareValidatedProfileConformance(
+      [{ resource: matchingObs }],
+      [edd], slicing, resolveWithSnapshots, secondConformsTo, null, true, 'R4',
+    );
+
+    expect(secondConformsTo).toHaveBeenCalledTimes(1);
+    expect(second[0].validatedProfileConformance?.(matchingObs, [eddProfile])).toBe(false);
   });
 });
 

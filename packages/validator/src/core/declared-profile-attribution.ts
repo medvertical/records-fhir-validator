@@ -4,6 +4,8 @@ import { getPrimaryDeclaredProfile } from './declared-profile-utils.js';
 import type { AspectResult } from './multi-aspect-types.js';
 import { isBestPracticeIssue, relabelProfileImposedIssue } from './profile-attribution-relabel.js';
 import type { ElementDefinition, StructureDefinition } from './structure-definition-types.js';
+import { declaredProfileMinimumIndex } from './prepared-profile-attribution.js';
+import { isPreparedProfileDefinition } from './prepared-profile-definitions.js';
 
 /**
  * The applied profile counts as a declared substitution only when the resource
@@ -49,7 +51,7 @@ export function applyDeclaredProfileAttributionToAspectResults(
   }
 }
 
-type SnapshotElementIndex = Map<string, ElementDefinition>;
+type SnapshotElementIndex = ReadonlyMap<string, ElementDefinition>;
 
 function relabelDeclaredProfileIssues(
   issues: ValidationIssue[],
@@ -109,13 +111,5 @@ function readBaseMin(element: ElementDefinition): number | undefined {
 }
 
 function buildElementIndex(structureDef: StructureDefinition): SnapshotElementIndex {
-  const elementIndex: SnapshotElementIndex = new Map();
-  for (const element of structureDef.snapshot?.element ?? []) {
-    // Slice entries repeat the path with slice-scoped cardinality; only the
-    // defining (unsliced) element carries the base comparison that matters.
-    if (element.sliceName) continue;
-    const key = normalizeChoiceTypePath(element.path);
-    if (!elementIndex.has(key)) elementIndex.set(key, element);
-  }
-  return elementIndex;
+  return declaredProfileMinimumIndex(structureDef.snapshot?.element ?? [], isPreparedProfileDefinition(structureDef));
 }

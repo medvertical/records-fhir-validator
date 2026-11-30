@@ -49,30 +49,22 @@ function enumeratedValueSet(): ValueSet {
 
 describe('required bindings against locally unexpandable filter ValueSets', () => {
   let tempDir: string;
-  let previousCachePath: string | undefined;
 
   beforeEach(async () => {
     vi.resetModules();
-    previousCachePath = process.env.FHIR_PACKAGE_CACHE_PATH;
     tempDir = await mkdtemp(path.join(os.tmpdir(), 'records-required-filter-vs-'));
-    process.env.FHIR_PACKAGE_CACHE_PATH = tempDir;
     await writePackage(tempDir, docTypeValueSet());
     await writePackage(tempDir, enumeratedValueSet());
   });
 
   afterEach(async () => {
-    if (previousCachePath === undefined) {
-      delete process.env.FHIR_PACKAGE_CACHE_PATH;
-    } else {
-      process.env.FHIR_PACKAGE_CACHE_PATH = previousCachePath;
-    }
     vi.doUnmock('axios');
     await rm(tempDir, { recursive: true, force: true });
   });
 
   async function offlineValidator() {
     const { ValueSetValidator } = await import('../valueset-validator');
-    const validator = new ValueSetValidator();
+    const validator = new ValueSetValidator(undefined, undefined, [tempDir]);
     validator.clearCache();
     validator.setResolutionConfig({
       strategy: 'local-only',
@@ -136,7 +128,7 @@ describe('required bindings against locally unexpandable filter ValueSets', () =
     });
 
     const { ValueSetValidator } = await import('../valueset-validator');
-    const validator = new ValueSetValidator();
+    const validator = new ValueSetValidator(undefined, undefined, [tempDir]);
     validator.clearCache();
     validator.setResolutionConfig({
       strategy: 'local-first',
@@ -164,7 +156,7 @@ describe('required bindings against locally unexpandable filter ValueSets', () =
       return { ...actual, default: { ...actual.default, get } };
     });
     const { ValueSetValidator } = await import('../valueset-validator');
-    const validator = new ValueSetValidator();
+    const validator = new ValueSetValidator(undefined, undefined, [tempDir]);
     validator.setResolutionConfig({
       strategy: 'local-first', serverUrl: 'https://unavailable-vs.example/fhir',
       serverDelegation: { expandValueSets: false, validateCodes: true, cacheResults: false, cacheTTLSeconds: 0 },

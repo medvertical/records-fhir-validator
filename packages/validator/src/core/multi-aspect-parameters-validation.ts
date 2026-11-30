@@ -53,7 +53,14 @@ export async function appendParametersResourceValidationResults(
       });
       const rebasedIssues = rebase(childAspect.issues);
       const rebasedEvidence = rebase(childAspect.evidenceIssues ?? childAspect.issues);
-      if (rebasedIssues.length === 0 && rebasedEvidence.length === 0) continue;
+      const embeddedType = typeof embedded.resource.resourceType === 'string' ? embedded.resource.resourceType : '';
+      const rebasedBindings = (childAspect.bindingEvidence ?? []).map(entry => ({
+        ...entry,
+        path: embeddedType && entry.path.startsWith(`${embeddedType}.`)
+          ? `${embedded.pathPrefix}.${entry.path.slice(embeddedType.length + 1)}`
+          : `${embedded.pathPrefix}.${entry.path}`,
+      }));
+      if (rebasedIssues.length === 0 && rebasedEvidence.length === 0 && rebasedBindings.length === 0) continue;
 
       let parentAspect = parentAspects.find(aspect => aspect.aspect === childAspect.aspect);
       if (!parentAspect) {
@@ -63,6 +70,9 @@ export async function appendParametersResourceValidationResults(
       parentAspect.evidenceIssues ??= [...parentAspect.issues];
       parentAspect.issues.push(...rebasedIssues);
       parentAspect.evidenceIssues.push(...rebasedEvidence);
+      if (rebasedBindings.length > 0) {
+        parentAspect.bindingEvidence = [...(parentAspect.bindingEvidence ?? []), ...rebasedBindings];
+      }
       parentAspect.validationTime += childAspect.validationTime;
       parentAspect.isValid = parentAspect.issues.every(issue =>
         issue.severity !== 'error' && issue.severity !== 'fatal'

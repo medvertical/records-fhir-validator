@@ -1,0 +1,71 @@
+{
+  "schema": "records.ucum-syntax-authority.v1",
+  "ucumVersion": "2.2",
+  "caseSensitive": true,
+  "backend": {
+    "name": "@lhncbc/ucum-lhc",
+    "version": "7.1.10",
+    "archiveIntegrity": "sha512-70X5VSaO0M6YDbj+rEfaMX5Vm0YJeNFYTVOQ5vXWCffOEdH1YZUdiuTKRKx8eYBHLGTecFrVnsnhPjT8KTiJeQ==",
+    "publishedGitHead": "b061d5591f009c07e9d914f69dfbf5547f4b520a"
+  },
+  "officialDefinition": {
+    "url": "https://raw.githubusercontent.com/ucum-org/ucum/d060c6d3dfe3b0deb196c190b8024d95385e0b92/ucum-essence.xml",
+    "sha256": "dfccea1b5dc284245ebae97edd1dc03c45864da4e87df55bc9851797b4fd0b61",
+    "atoms": 312,
+    "prefixes": 24
+  },
+  "generation": {
+    "esbuildVersion": "0.28.1",
+    "target": "node20",
+    "runtimeImports": 0,
+    "runtimeEval": false,
+    "originalXmlBytesUnchanged": true,
+    "nlmImporterBootstrapRepair": "anonymous class expression assigned to its mutable outer singleton binding",
+    "definitionJsonSha256": "ac71cc14fe49aa5f263fab2decbeaaa6223e150ae0227539e25a52297e984651"
+  },
+  "conformancePatches": [
+    "metric-or-base-atoms-only-after-a-prefix",
+    "prototype-free-unit-and-prefix-lookup-dictionaries",
+    "upstream-console-diagnostics-dropped"
+  ],
+  "runtimeFiles": [
+    {
+      "file": "ucum22.cjs",
+      "bytes": 105111,
+      "sha256": "a3421d46c8396649bbe4cdde03eada0d0440cf5731e313ee6b231e63761d7fed"
+    },
+    {
+      "file": "ucum22.d.cts",
+      "bytes": 118,
+      "sha256": "659a58c95853293cf7a27aac7848017dc281542472094ccd7c1af3e058980f67"
+    },
+    {
+      "file": "UCUM22.NOTICE.md",
+      "bytes": 8005,
+      "sha256": "4daf587905cfdf609e08e2a28185cceee9a47c5ed60d38a209cbcc9edad05d8d"
+    }
+  ],
+  "sourceInputs": [
+    {
+      "file": "source/ucum-lhc-7.1.10.tgz",
+      "bytes": 364191,
+      "sha256": "80c117aa3bbfa5f000ec323de99038cb90e1b35cf0468fb8e9683f50654dad0f"
+    },
+    {
+      "file": "source/ucum-2.2-essence.xml",
+      "bytes": 82776,
+      "sha256": "dfccea1b5dc284245ebae97edd1dc03c45864da4e87df55bc9851797b4fd0b61"
+    },
+    {
+      "file": "source/ucum-nlm-2.1-essence.xml",
+      "bytes": 83367,
+      "sha256": "1be859ec4b6ce29f67cf052e1693c3cdb52347bbc1d79218d7ccf66b6f291841"
+    }
+  ],
+  "scope": {
+    "unitStringValidation": true,
+    "numericConversionsExposed": false,
+    "finiteValueSetMembershipImplied": false,
+    "clinicalCorrectnessClaimed": false
+  }
+}

@@ -398,9 +398,13 @@ describe('terminology external CodeSystem rules', () => {
   });
 
   // Core example Contract/C-123 types its asset as 'RicardianContract' in the URI system.
-  it('takes only absolute URIs as codes of urn:ietf:rfc:3986', async () => {
+  it('takes only absolute URIs as codes of urn:ietf:rfc:3986 without delegating to external lookup', async () => {
     const valuesetValidator = {
-      validateCodeInCodeSystem: vi.fn().mockResolvedValue({ valid: true }),
+      validateCodeInCodeSystem: vi.fn().mockResolvedValue({
+        valid: true,
+        reason: 'snapshot-unavailable',
+        message: 'The selected terminology snapshot has no complete authority for this CodeSystem; membership remains unverified.',
+      }),
     };
     const validate = (code: string) => validateExternalCodeSystems(
       [{ system: 'urn:ietf:rfc:3986', code }],
@@ -414,8 +418,8 @@ describe('terminology external CodeSystem rules', () => {
       code: 'terminology-code-invalid',
       path: 'Contract.term[0].asset[0].type[0].coding[0].code',
     }));
-    expect((await validate('http://example.org/contracts/ricardian'))
-      .filter(issue => issue.code === 'terminology-code-invalid')).toHaveLength(0);
-    expect((await validate('urn:oid:1.2.3')).filter(issue => issue.code === 'terminology-code-invalid')).toHaveLength(0);
+    expect(await validate('http://example.org/contracts/ricardian')).toEqual([]);
+    expect(await validate('urn:oid:1.2.3')).toEqual([]);
+    expect(valuesetValidator.validateCodeInCodeSystem).not.toHaveBeenCalled();
   });
 });

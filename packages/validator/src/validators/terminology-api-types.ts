@@ -13,6 +13,16 @@ export interface RemoteValueSetValidationResult {
     reason?: RemoteValueSetUnverifiedReason;
     /** The server that produced the result, so diagnostics can name it. */
     serverUrl?: string;
+    /** Exact CodeSystem version sent as `systemVersion` in the request, when any. */
+    requestedCodeSystemVersion?: string;
+    /** Exact CodeSystem edition unambiguously reported by the answering response; never echoed from the request. */
+    codeSystemVersion?: string;
+    /** CodeSystem canonical reported by the response (e.g. when `inferSystem=true`). */
+    codeSystemUrl?: string;
+    /** ValueSet version reported by the response, kept separate from CodeSystem edition. */
+    valueSetVersion?: string;
+    /** True when returned from the terminology operation cache with original evidence preserved. */
+    cacheHit?: boolean;
 }
 
 export interface CodeSystemValidationIssue {

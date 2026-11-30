@@ -4,11 +4,13 @@ import { createTerminologyIssue } from '../../terminology/terminology-issue.js';
 import { ValueSetCache } from '../../validators/valueset-cache.js';
 import { ValueSetPackageLoader } from '../../validators/valueset-package-loader.js';
 import { isAssertableCodeSystem } from '../../validators/valueset-code-system-rules.js';
+import type { CodeSystem } from '../../validators/valueset-types.js';
 import {
   isAbsoluteCodeSystemUri,
   isUndefinedCoreCodeSystem,
   undefinedCoreCodeSystemIssues,
 } from './terminology-core-code-system-rules.js';
+import { buildCodeSystemUrlDetails, validateCodeSystemUrl } from './terminology-code-system-url-rules.js';
 import {
   getProfileSource,
   getProfileSourceRevision,
@@ -16,8 +18,12 @@ import {
 } from '../../persistence/index.js';
 import { BoundedLruCache } from '../../cache/bounded-lru-cache.js';
 type CodeSystemReferenceMode = 'syntax' | 'not-found';
+type LocalCodeSystemLookup = {
+  exists: boolean | null;
+  codeSystem?: CodeSystem;
+};
 type CodeSystemLookupCacheEntry = {
-  lookup: Promise<boolean | null>;
+  lookup: Promise<LocalCodeSystemLookup>;
   expiresAt: number;
 };
 const HOST_CODE_SYSTEM_NEGATIVE_CACHE_TTL_MS = 60_000;
@@ -127,9 +133,19 @@ export async function validateCodeSystemReference(
   const cachedCodeSystem = mode === 'not-found'
     ? cache.getCodeSystem(system) ?? cache.getCodeSystemFile(system) ?? undefined
     : undefined;
+  const localLookup = mode === 'not-found' && !cachedCodeSystem
+    ? await lookupLocalCodeSystem(system, fhirVersion, sourceContext, cache, lookupCache, packageLoader)
+    : undefined;
+  const resolvedCodeSystem = cachedCodeSystem ?? localLookup?.codeSystem;
+  const metaCheck = checkResolvedCodeSystemMetadata(
+    resolvedCodeSystem, system, code, codeSystemVersion, path, index, isArrayInput, systemPath,
+  );
+  issues.push(...metaCheck.issues);
+  if (metaCheck.stop) return issues;
   const cacheKnowsIt = mode === 'not-found' && (
-    (cachedCodeSystem !== undefined && isAssertableCodeSystem(cachedCodeSystem))
-    || await localCodeSystemExists(system, fhirVersion, sourceContext, cache, lookupCache, packageLoader)
+    resolvedCodeSystem !== undefined
+      ? isAssertableCodeSystem(resolvedCodeSystem)
+      : localLookup?.exists === true
   );
   if (
     mode === 'not-found'
@@ -151,6 +167,7 @@ export async function validateCodeSystemReference(
         ...(codeSystemVersion ? { codeSystemVersion } : {}),
         ...(display ? { display } : {}),
         ...buildCodeSystemUrlDetails(system),
+        validationComplete: false, validationStatus: 'incomplete',
       },
     }));
   }
@@ -182,7 +199,7 @@ async function isValueSetCanonical(
     .loadValueSetResource(system, fhirVersion)
     .catch(() => null);
   if (!valueSet) return false;
-  return await localCodeSystemExists(system, fhirVersion, sourceContext, cache, lookupCache, packageLoader) === false;
+  return (await lookupLocalCodeSystem(system, fhirVersion, sourceContext, cache, lookupCache, packageLoader)).exists === false;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -198,16 +215,57 @@ function fhirVersionToPackageMajor(fhirVersion?: 'R4' | 'R5' | 'R6'): string | u
   return undefined;
 }
 
-function localCodeSystemExists(
+function checkResolvedCodeSystemMetadata(
+  resolvedCodeSystem: CodeSystem | undefined,
+  system: string,
+  code: string | undefined,
+  codeSystemVersion: string | undefined,
+  path: string,
+  index: number,
+  isArrayInput: boolean,
+  systemPath: string,
+): { issues: ValidationIssue[]; stop: boolean } {
+  if (!resolvedCodeSystem) return { issues: [], stop: false };
+  if (resolvedCodeSystem.content === 'supplement' || Boolean(resolvedCodeSystem.supplements)) {
+    return {
+      stop: true,
+      issues: [createTerminologyIssue({
+        severity: 'error',
+        code: 'tx-coding-uses-supplement',
+        message: `CodeSystem ${system} is a supplement, so can't be used as a value in Coding.system`,
+        path: systemPath,
+        details: { ...(code ? { code } : {}), system },
+      })],
+    };
+  }
+  if (resolvedCodeSystem.versionNeeded === true && !codeSystemVersion) {
+    const versionPath = isArrayInput ? `${path}[${index}].version` : `${path}.version`;
+    return {
+      stop: false,
+      issues: [createTerminologyIssue({
+        severity: 'warning',
+        code: 'tx-coding-version-needed',
+        message:
+          `The code system '${system}' says that a version must be specified when it is ` +
+          'referenced (versionNeeded = true), but this coding has no version',
+        path: versionPath,
+        details: { ...(code ? { code } : {}), system },
+      })],
+    };
+  }
+  return { issues: [], stop: false };
+}
+
+function lookupLocalCodeSystem(
   systemUrl: string,
   fhirVersion?: 'R4' | 'R5' | 'R6',
   sourceContext?: ProfileSourceContext,
   cache: ValueSetCache = new ValueSetCache(),
   lookupCache: CodeSystemReferenceLookupCache = new CodeSystemReferenceLookupCache(),
   packageLoader: TerminologyDefinitionLookup['packageLoader'] = new ValueSetPackageLoader(cache),
-): Promise<boolean | null> {
+): Promise<LocalCodeSystemLookup> {
   if (!isAbsoluteCodeSystemUri(systemUrl)) {
-    return Promise.resolve(false);
+    return Promise.resolve({ exists: false });
   }
 
   const snapshot = cache.sourceContexts.current();
@@ -226,16 +284,18 @@ function localCodeSystemExists(
   }
   if (!cacheEntry) {
     const source = snapshot?.source ?? getProfileSource();
-    const lookupPackageDefinition = async (): Promise<boolean | null> => {
+    const lookupPackageDefinition = async (): Promise<LocalCodeSystemLookup> => {
       const { codeSystem, blocked } = await packageLoader.loadCodeSystemOutcome(
         systemUrl, fhirVersionToPackageMajor(fhirVersion),
       );
-      if (!codeSystem) return blocked ? null : false;
-      return codeSystem.resourceType === 'CodeSystem' && codeSystem.url === systemUrl ? true : null;
+      if (!codeSystem) return { exists: blocked ? null : false };
+      return codeSystem.resourceType === 'CodeSystem' && codeSystem.url === systemUrl
+        ? { exists: true, codeSystem }
+        : { exists: null };
     };
     if (source.hasCodeSystem && sourceContext?.organizationId !== undefined) {
       cacheEntry = {
-        lookup: Promise.resolve(false),
+        lookup: Promise.resolve({ exists: false }),
         // Keep concurrent requests on the same in-flight lookup. A negative
         // result receives a bounded TTL once the promise settles.
         expiresAt: Number.POSITIVE_INFINITY,
@@ -243,21 +303,22 @@ function localCodeSystemExists(
       cacheEntry.lookup = source.hasCodeSystem(systemUrl, undefined, sourceContext)
         .catch(() => null)
         // Membership availability cannot prove absence of a metadata-only CodeSystem.
-        .then(found => found === false ? lookupPackageDefinition() : found)
-        .catch(() => null)
-        .then(found => {
-          cacheEntry!.expiresAt = found
+        .then((found): Promise<LocalCodeSystemLookup> | LocalCodeSystemLookup =>
+          found === false ? lookupPackageDefinition() : { exists: found })
+        .catch((): LocalCodeSystemLookup => ({ exists: null }))
+        .then(result => {
+          cacheEntry!.expiresAt = result.exists
             ? Number.POSITIVE_INFINITY
             : Date.now() + HOST_CODE_SYSTEM_NEGATIVE_CACHE_TTL_MS;
-          return found;
+          return result;
         });
     } else {
       cacheEntry = {
         lookup: lookupPackageDefinition()
-          .catch(() => null)
-          .then(found => {
-            if (found === null) cacheEntry!.expiresAt = Date.now() + HOST_CODE_SYSTEM_NEGATIVE_CACHE_TTL_MS;
-            return found;
+          .catch((): LocalCodeSystemLookup => ({ exists: null }))
+          .then(result => {
+            if (result.exists === null) cacheEntry!.expiresAt = Date.now() + HOST_CODE_SYSTEM_NEGATIVE_CACHE_TTL_MS;
+            return result;
           }),
         expiresAt: Number.POSITIVE_INFINITY,
       };
@@ -265,84 +326,4 @@ function localCodeSystemExists(
     lookupCache.set(key, cacheEntry);
   }
   return cacheEntry.lookup;
-}
-
-function buildCodeSystemUrlDetails(systemUrl: string): Record<string, unknown> {
-  const oidPattern = /^\d+(?:\.\d+)+$/;
-  if (oidPattern.test(systemUrl)) {
-    const suggestedSystem = `urn:oid:${systemUrl}`;
-    return {
-      expectedSystemType: 'absolute CodeSystem URI',
-      suggestedSystem,
-      fixHint: `Use '${suggestedSystem}' if this Coding.system is an OID; otherwise replace Coding.system with the absolute CodeSystem.url that defines the code.`,
-    };
-  }
-
-  if (!isAbsoluteCodeSystemUri(systemUrl)) {
-    return {
-      expectedSystemType: 'absolute CodeSystem URI',
-      fixHint: `Replace Coding.system '${systemUrl}' with the absolute CodeSystem.url that defines the code; Coding.system cannot be a local label or code-system mnemonic.`,
-    };
-  }
-
-  return {
-    expectedSystemType: 'known CodeSystem URI',
-    fixHint: `Verify '${systemUrl}' is the canonical CodeSystem.url and provide a local CodeSystem package/cache or terminology server that can validate it.`,
-  };
-}
-
-function validateCodeSystemUrl(systemUrl: string): { valid: boolean; message?: string } {
-  const knownPatterns = [
-    /^http:\/\/hl7\.org\/fhir\//,
-    /^http:\/\/terminology\.hl7\.org\//,
-    /^http:\/\/loinc\.org\/?$/,
-    /^https?:\/\/snomed\.info\/sct/,
-    /^http:\/\/unitsofmeasure\.org\/?$/,
-    /^http:\/\/www\.nlm\.nih\.gov\/research\/umls\/rxnorm/,
-    /^urn:oid:/,
-    /^urn:iso:/,
-    /^urn:ietf:/,
-    /^urn:uuid:/,
-    /^http:\/\/hl7\.org\/fhir\/sid\/icd/,
-    /^https?:\/\/id\.who\.int\/icd\//,
-    /^http:\/\/www\.cms\.gov\/Medicare\/Coding\/ICD10\/?$/,
-    /^http:\/\/www\.whocc\.no\/atc/,
-    /^http:\/\/unstats\.un\.org\//,
-    /^http:\/\/dicom\.nema\.org\//,
-    /^http:\/\/www\.ama-assn\.org\/go\/cpt/,
-    /^http:\/\/hl7\.org\/fhir\/sid\//,
-    /^http:\/\/www\.iso\.org\//,
-    /^http:\/\/ihe\.net\//,
-    /^http:\/\/ihe-d\.de\//,
-    /^http:\/\/nucc\.org\//,
-    /^https?:\/\/www\.nubc\.org\//,
-    /^http:\/\/fdasis\.nlm\.nih\.gov/,
-    /^http:\/\/ncimeta\.nci\.nih\.gov/,
-    /^http:\/\/varnomen\.hgvs\.org/,
-    /^http:\/\/www\.genenames\.org/,
-    /^http:\/\/clinicaltrials\.gov/,
-    /^http:\/\/www\.ada\.org\/snodent/,
-    /^http:\/\/cts2\.nlm\.nih\.gov/,
-    /^http:\/\/standardterms\.edqm\.eu\/?$/,
-    /^http:\/\/fhir\.nl\//,
-    /^http:\/\/fhir\.ch\//,
-    /^https:\/\/fhir\.hl7\.org\.uk\//,
-    /^https:\/\/hl7chile\.cl\/fhir\//,
-    /^https?:\/\/fhir\.ee\//,
-    /^https?:\/\/fhir\.bbmri\.de\//,
-    /^http:\/\/fhir\.fi\//,
-    /^https?:\/\/.*\.hl7\.org\//,
-    /^urn:ietf:bcp:47$/,
-    /^http:\/\/fhir\.synapxe\.sg\/CodeSystem\//,
-  ];
-
-  if (knownPatterns.some(pattern => pattern.test(systemUrl))) {
-    return { valid: true };
-  }
-
-  if (!isAbsoluteCodeSystemUri(systemUrl)) {
-    return { valid: false, message: `CodeSystem URL should be an absolute URI: '${systemUrl}'` };
-  }
-
-  return { valid: false, message: `Unknown CodeSystem URL: ${systemUrl}` };
 }

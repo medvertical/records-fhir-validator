@@ -9,7 +9,7 @@ import {
   scanCacheDirectory,
   scanPackageDirectory,
 } from './sd-loader-package-scanner';
-import { createProfileIndexWriter } from './sd-loader-persistent-index';
+import { createProfileIndexWriter, loadFromPersistentIndex } from './sd-loader-persistent-index';
 
 describe('scanCacheDirectory package version pins', () => {
   const tempDirs: string[] = [];
@@ -53,6 +53,21 @@ describe('scanCacheDirectory package version pins', () => {
     expect(write).not.toHaveBeenCalled();
     expect(rename).not.toHaveBeenCalled();
     expect(unlink).not.toHaveBeenCalled();
+  });
+
+  it('rebuilds an existing discovery index on explicit preparation', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'records-sd-explicit-rebuild-'));
+    tempDirs.push(root);
+    const packageName = 'example.fhir#1.0.0';
+    await addPackage(root, packageName, 'http://example.org/old');
+    await writeFile(join(root, packageName, 'package', 'package.json'), JSON.stringify({ name: 'example.fhir', version: '1.0.0' }));
+    const indexWriter = createProfileIndexWriter(root);
+    await scanCacheDirectory(root, new Set(), { indexWriter });
+    expect(await loadFromPersistentIndex(root)).toEqual(new Set(['http://example.org/old']));
+
+    await addPackage(root, packageName, 'http://example.org/new');
+    await scanCacheDirectory(root, new Set(), { indexWriter });
+    expect(await loadFromPersistentIndex(root)).toEqual(new Set(['http://example.org/new']));
   });
 
   it('rejects a foreign source writer before any source or index I/O', async () => {

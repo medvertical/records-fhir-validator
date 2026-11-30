@@ -2,8 +2,9 @@ import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createTerminologyIssue } from '../../terminology/terminology-issue.js';
 import {
   UCUM_SYSTEM_URL,
+  getDefaultUcumCodeValidator,
   quantityUsesUcum,
-  UcumCodeValidator,
+  type UcumCodeValidator,
   type UcumValidationResult,
   ucumCodeHasAnnotation,
 } from '../../validators/ucum-validator.js';
@@ -17,7 +18,8 @@ export function validateUcumAtPath(
   resource: unknown,
   elementDef: unknown,
   path: string,
-  ucumValidator: UcumCodeValidator = new UcumCodeValidator(),
+  ucumValidator: UcumCodeValidator = getDefaultUcumCodeValidator(),
+  codeSystemVersion?: string,
 ): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   const definition = asRecord(elementDef);
@@ -83,7 +85,7 @@ export function validateUcumAtPath(
     for (let idx = 0; idx < items.length; idx++) {
       const q = items[idx];
       if (!quantityUsesUcum(q)) continue;
-      const result = ucumValidator.validate(q.code);
+      const result = ucumValidator.validate(q.code, codeSystemVersion);
       const arrayPart = Array.isArray(hit.value) ? `[${idx}]` : '';
       const finalPath = `${hit.basePath}.${hit.leafName}${arrayPart}.code`;
       const unchecked = buildUnverifiedUcumIssue(q.code, finalPath, result);
@@ -126,6 +128,7 @@ export function buildUnverifiedUcumIssue(
     severity: 'information', code: 'terminology-ucum-unverified',
     message: result.message ?? 'UCUM code could not be verified by the unit parser.', path,
     details: { code, system: UCUM_SYSTEM_URL, reason: result.reason,
+      ...(result.requestedVersion !== undefined ? { codeSystemVersion: result.requestedVersion } : {}),
       validationComplete: false, validationStatus: 'incomplete' },
   });
 }
@@ -135,8 +138,6 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     ? value as Record<string, unknown>
     : null;
 }
-
-const suggestionValidator = new UcumCodeValidator();
 
 const COMMON_UCUM_CORRECTIONS: Record<string, { code: string; display?: string }> = {
   pH: { code: '[pH]', display: 'pH' },
@@ -159,7 +160,9 @@ function getUcumSuggestion(
 ): { code: string; display?: string } | undefined {
   // Prefer ucum-lhc's own suggestion engine; the static table is a curated
   // fallback for the handful of corrections it does not propose (gap P-5).
-  return parserSuggestion ?? COMMON_UCUM_CORRECTIONS[code] ?? suggestionValidator.validate(code).suggestion;
+  return parserSuggestion
+    ?? COMMON_UCUM_CORRECTIONS[code]
+    ?? getDefaultUcumCodeValidator().validate(code).suggestion;
 }
 
 export function buildInvalidUcumIssueDetails(

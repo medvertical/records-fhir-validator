@@ -2,7 +2,7 @@ import { withProfileReferenceInventorySnapshot } from '../validation-dependency-
 import type { ProfileApplicationSource, ValidationSettings } from '@records-fhir/validation-types';
 import { ReferenceTargetValidator } from '../validators/reference-target-validator.js';
 import type { ReferenceResolver } from '../validators/slicing-validator.js';
-import { BatchValidationAbortedError } from './batch-validator.js';
+import { type AppliedProfileBasis, BatchValidationAbortedError } from './batch-validator.js';
 import { appendBundleEntryValidationResults } from './multi-aspect-bundle-entry-validation.js';
 import { appendContainedResourceValidationResults } from './multi-aspect-contained-validation.js';
 import { appendMandatedProfileValidationResults } from './multi-aspect-mandated-profile.js';
@@ -19,8 +19,9 @@ import { MultiAspectSessionPolicy } from './multi-aspect-session-policy.js';
 import { createAspectIssueAttribution } from './multi-aspect-profile-attribution.js';
 import { projectSemanticAspectResult, resolveSemanticAspectPlan, type SemanticAspectPlan } from './semantic-aspect-plan.js';
 import { createReferenceResourceFetcher } from '../reference/reference-resource-fetcher.js';
-import { validateDeclaredProfiles } from './multi-aspect-embedded-profiles.js';
-import { createProfileConformanceCheck } from './multi-aspect-profile-conformance.js';
+import { validateDeclaredProfiles, validateProfileSelection } from './multi-aspect-embedded-profiles.js';
+import { createOfflineProfileConformanceReuse, createProfileConformanceCheck } from './multi-aspect-profile-conformance.js';
+import { observeLiveConformanceInput } from './profile-conformance-reuse.js';
 import { isCustomRuleReleaseModelCoherent, type CustomRuleSelectedRelease } from '../custom-rules/applicability.js';
 
 const EMBEDDED_RESOURCE_MAX_DEPTH = 3;
@@ -38,6 +39,7 @@ interface MultiAspectValidationSessionOptions {
   externalReferenceResolver?: ReferenceResolver;
   serverId?: number;
   profileSources?: ReadonlyMap<unknown, ProfileApplicationSource>;
+  profileApplications?: ReadonlyMap<unknown, readonly AppliedProfileBasis[]>;
   selectedRelease?: CustomRuleSelectedRelease | null;
 }
 
@@ -50,20 +52,31 @@ export class MultiAspectValidationSession {
   private readonly resourcePreparation: MultiAspectResourcePreparation;
   private readonly referenceResourceFetcher;
   private readonly selectedRelease: CustomRuleSelectedRelease | null | undefined;
+  private readonly conformanceReuse: ReturnType<typeof createOfflineProfileConformanceReuse>;
 
   constructor(private readonly options: MultiAspectValidationSessionOptions) {
     this.selectedRelease = options.selectedRelease;
     this.typedSettings = options.settings as ValidationSettings | undefined;
     this.aspectPlan = resolveSemanticAspectPlan(options.aspects);
-    this.policy = new MultiAspectSessionPolicy(this.typedSettings);
+    this.conformanceReuse = createOfflineProfileConformanceReuse({
+      hasLiveInputs: Boolean(this.typedSettings?.terminologyResolution?.snapshot),
+      executors: this.aspectPlan.executors,
+    });
+    this.policy = new MultiAspectSessionPolicy(this.typedSettings, options.deps.validationPackPolicy);
     this.sdFHIRPathExecutor = options.deps.sdFHIRPathExecutor ?? new SDFHIRPathExecutor();
     this.referenceResourceFetcher = createReferenceResourceFetcher(options.deps.fhirClient);
+    const externalReferenceResolver = options.externalReferenceResolver
+      ? ((reference: string) => {
+          observeLiveConformanceInput();
+          return options.externalReferenceResolver!(reference);
+        })
+      : undefined;
     this.resourcePreparation = new MultiAspectResourcePreparation({
       deps: options.deps,
       settings: options.settings,
       organizationId: options.organizationId,
       serverId: options.serverId,
-      externalReferenceResolver: options.externalReferenceResolver,
+      externalReferenceResolver,
       referenceResourceFetcher: this.referenceResourceFetcher,
       throwIfStopped: () => this.throwIfStopped(),
     });
@@ -85,7 +98,11 @@ export class MultiAspectValidationSession {
       throw new Error('Selected validation release is incompatible with the validator model');
     }
     const source = this.options.profileSources?.get(resource);
-    const result = source === undefined || source === 'resource-meta'
+    const applications = this.options.profileApplications?.get(resource);
+    const result = applications?.length
+      ? await validateProfileSelection(this.validateOne, this.options.shouldStop,
+        applications.map(profile => profile.profileUrl), resource, applications[0].profileUrl, fhirVersion, 0)
+      : source === undefined || source === 'resource-meta'
       ? await validateDeclaredProfiles(this.validateOne, this.options.shouldStop, resource, profileUrl, fhirVersion, 0)
       : await this.validateOne(resource, profileUrl, fhirVersion, 0);
     return projectSemanticAspectResult(result, this.aspectPlan);
@@ -96,6 +113,8 @@ export class MultiAspectValidationSession {
   ) {
     return createProfileConformanceCheck({
       ...scope, sdLoader: this.options.deps.sdLoader, validateOne: this.validateOne,
+      reuse: this.conformanceReuse, settings: this.options.settings, throwIfStopped: () => this.throwIfStopped(),
+      supportingResources: this.options.deps.supportingResources, valuesetValidator: this.options.deps.valuesetValidator,
     });
   }
 
@@ -143,7 +162,9 @@ export class MultiAspectValidationSession {
       fhirVersion,
       profileUrl,
       attributeIssues: createAspectIssueAttribution(
-        context, profileFallbackIssue, this.options.profileSources?.get(resource),
+        context, profileFallbackIssue,
+        this.options.profileApplications?.get(resource)?.find(profile => profile.profileUrl === profileUrl)?.source
+          ?? this.options.profileSources?.get(resource),
       ),
       throwIfStopped: () => this.throwIfStopped(),
     });
@@ -162,6 +183,7 @@ export class MultiAspectValidationSession {
       collectedAspects,
       runAspect,
       validateOne: this.validateOne,
+      conformanceReuse: this.conformanceReuse,
       targetProfileValidator: this.targetProfileValidator,
       recursionDepth,
       skipTargetProfileConformance,
@@ -192,7 +214,7 @@ export class MultiAspectValidationSession {
         context.structureDef,
       );
     }
-    return this.policy.buildResult(collectedAspects, context.structureDef, profileFallbackIssue, fhirVersion);
+    return this.policy.buildResult(collectedAspects, context.structureDef, profileFallbackIssue, fhirVersion, resource);
   };
 
   private async appendEmbeddedValidation(
@@ -244,6 +266,7 @@ export class MultiAspectValidationSession {
       this.options.shouldStop,
       this.options.onEmbeddedResourceValidated && ((child, result) =>
         this.options.onEmbeddedResourceValidated!(child, projectSemanticAspectResult(result, this.aspectPlan))),
+      this.options.deps.supportingResources,
     );
     this.throwIfStopped();
   }

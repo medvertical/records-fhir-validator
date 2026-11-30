@@ -13,6 +13,7 @@ import type { StructureDefinition, Constraint, ElementDefinition } from '../core
 import { logger } from '../logger.js';
 import { ElementContextResolver } from './element-context-resolver.js';
 import { profileCanonicalMetadata } from '../utils/sensitive-logging-metadata.js';
+import { constrainedProfileElements } from '../core/prepared-profile-rules.js';
 
 // ============================================================================
 // Types
@@ -87,7 +88,7 @@ export class SDConstraintCollector {
         );
 
         // Iterate through ALL elements
-        for (const element of structureDef.snapshot.element) {
+        for (const element of constrainedProfileElements(structureDef.snapshot.element)) {
             if (!element.constraint || element.constraint.length === 0) {
                 continue;
             }

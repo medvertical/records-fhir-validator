@@ -2,12 +2,22 @@ import { resolveFhirSegmentValue } from '../core/fhir-primitive-sidecar.js';
 import { resourceTypeOf } from '../core/fhir-resource.js';
 import { pinBindingToDependencyPins } from '../core/executors/terminology-binding-dependency-pins.js';
 import type { ElementDefinition, StructureDefinition } from '../core/structure-definition-types.js';
+import type { StructureDefinitionLoader } from '../core/structure-definition-loader.js';
 import { createValidationIssue } from '../issues/index.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import type { ElementRulesValidator } from './element-rules-validator.js';
 import type { ExtensionValidationContext } from './extension-types.js';
 import type { TypeValidator } from './type-validator.js';
 import type { ValueSetValidator } from './valueset-validator.js';
+import { filterVersionSpecificStrings } from './version-specific-use.js';
+import {
+  canonicalBase,
+  extractResourceTypeFromCanonical,
+  extractTargetTypeFromReference,
+  isProfiledCanonical,
+  isUnrestrictedCanonical,
+} from './reference-target-type-resolution.js';
+import { snapshotTargetProfileSource } from '../core/snapshot-type-profile-authority.js';
 
 /** Validate the concrete value[x] selected by an extension instance. */
 export async function validateExtensionValueElements({
@@ -19,6 +29,7 @@ export async function validateExtensionValueElements({
   typeValidator,
   valueSetValidator,
   elementRulesValidator,
+  sdLoader,
   definition,
 }: {
   extension: Record<string, unknown>;
@@ -29,6 +40,7 @@ export async function validateExtensionValueElements({
   typeValidator: TypeValidator;
   valueSetValidator: ValueSetValidator;
   elementRulesValidator: ElementRulesValidator;
+  sdLoader?: StructureDefinitionLoader;
   /** The extension's definition, whose package release its value binding is read in. */
   definition?: Pick<StructureDefinition, 'url' | 'version'>;
 }): Promise<ValidationIssue[]> {
@@ -91,7 +103,120 @@ export async function validateExtensionValueElements({
       { fhirVersion: context.fhirVersion, profileUrl },
     ));
   }
+  if (valueKey === 'valueReference' && sdLoader) {
+    issues.push(...await validateExtensionReferenceTargets(
+      value, matchingElement, `${path}.value.ofType(Reference)`, profileUrl, context, sdLoader, definition,
+    ));
+  }
   return issues;
+}
+
+async function validateExtensionReferenceTargets(
+  value: unknown,
+  element: ElementDefinition,
+  refPath: string,
+  profileUrl: string,
+  context: ExtensionValidationContext,
+  sdLoader: StructureDefinitionLoader,
+  definition?: Pick<StructureDefinition, 'url' | 'version'>,
+): Promise<ValidationIssue[]> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
+  const ref = (value as Record<string, unknown>).reference;
+  if (typeof ref !== 'string' || !ref) return [];
+  const targetType = extractTargetTypeFromReference(ref);
+  if (!targetType) return [];
+
+  const refTypes = (element.type ?? []).filter(t => t.code === 'Reference');
+  if (refTypes.length === 0) return [];
+  const allowed = new Set<string>();
+  let hasTargetProfileConstraint = false;
+  let hasVersionSpecificFilter = false;
+  let unrestricted = false;
+  const sourceSd = definition ?? context.profileSD;
+  for (const t of refTypes) {
+    if (!Array.isArray(t.targetProfile) || t.targetProfile.length === 0) {
+      unrestricted = true;
+      break;
+    }
+    hasTargetProfileConstraint = true;
+    if (Array.isArray(t._targetProfile)) hasVersionSpecificFilter = true;
+    const active = filterVersionSpecificStrings(t.targetProfile, t._targetProfile, context.fhirVersion);
+    for (const canonical of active) {
+      if (isUnrestrictedCanonical(canonical)) {
+        unrestricted = true;
+        break;
+      }
+      const resolvedType = await resolveExtensionTargetProfileType(canonical, t, sourceSd, context.fhirVersion, sdLoader);
+      if (resolvedType === 'unrestricted' || resolvedType === null) {
+        unrestricted = true;
+        break;
+      }
+      allowed.add(resolvedType);
+    }
+    if (unrestricted) break;
+  }
+  if (!hasTargetProfileConstraint) return [];
+
+  const targetSd = await sdLoader.loadProfile(
+    `http://hl7.org/fhir/StructureDefinition/${targetType}`,
+    context.fhirVersion,
+  ).catch(() => null);
+  const resourceType = resourceTypeOf(context.resource, 'Unknown');
+  if (!targetSd) {
+    if (!hasVersionSpecificFilter) return [];
+    return [createValidationIssue({
+      code: 'reference-syntax-suspicious',
+      path: refPath,
+      resourceType,
+      profile: profileUrl,
+      customMessage: `The syntax of the reference '${ref}' looks incorrect, and it should be checked`,
+      severityOverride: 'warning',
+    })];
+  }
+  if (!unrestricted && allowed.size > 0 && !allowed.has(targetType)) {
+    const allowedTargets = [...allowed].sort();
+    return [createValidationIssue({
+      code: 'reference-target-type-invalid',
+      path: refPath,
+      resourceType,
+      profile: profileUrl,
+      customMessage: `The type '${targetType}' implied by the reference URL ${ref} is not a valid Target for this element (must be one of [${allowedTargets.join(', ')}])`,
+      details: {
+        actualTarget: targetType,
+        allowedTargets,
+        reference: ref,
+      },
+      severityOverride: 'error',
+    })];
+  }
+  return [];
+}
+
+async function resolveExtensionTargetProfileType(
+  canonical: string,
+  type: NonNullable<ElementDefinition['type']>[number],
+  sourceSd: Pick<StructureDefinition, 'url' | 'version'>,
+  fhirVersion: 'R4' | 'R5' | 'R6',
+  sdLoader: StructureDefinitionLoader,
+): Promise<string | 'unrestricted' | null> {
+  if (!isProfiledCanonical(canonical)) {
+    return extractResourceTypeFromCanonical(canonical);
+  }
+  let profile: StructureDefinition | null = null;
+  try {
+    profile = typeof sdLoader.loadReferencedProfile === 'function'
+      ? await sdLoader.loadReferencedProfile(canonical, snapshotTargetProfileSource(type, sourceSd), fhirVersion)
+      : await sdLoader.loadProfile(canonical, fhirVersion);
+  } catch {
+    profile = null;
+  }
+  if (profile?.kind === 'resource' && typeof profile.type === 'string' && profile.type.length > 0) {
+    if (profile.type === 'Resource' || profile.type === 'DomainResource') return 'unrestricted';
+    return profile.type;
+  }
+  const cached = sdLoader.getBaseResourceType?.(canonicalBase(canonical));
+  if (cached === 'Resource' || cached === 'DomainResource') return 'unrestricted';
+  return cached || null;
 }
 
 const PRIMITIVE_VALUE_TYPES = new Set([

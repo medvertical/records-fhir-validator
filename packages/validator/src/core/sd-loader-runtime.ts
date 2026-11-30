@@ -1,7 +1,4 @@
 import { getBoundProfileSourceRevision, getProfileSourceCaptureScope, withProfileSourceSnapshot } from '../persistence/profile-source.js';
-import { clearCanonicalPinCaches } from '../package/canonical-pin-context.js';
-import { clearPackageProfileIdentityCache } from './sd-loader-package-profile-reader.js';
-import { clearProfileReferenceFallbackCatalog } from './profile-reference-fallback-catalog.js';
 import type { PackageDownloader } from '../package/package-downloader.js';
 import type { PackageRegistryClient } from '../package/package-registry-client.js';
 import { logger } from '../logger.js';
@@ -24,16 +21,19 @@ import {
 } from './sd-loader-options.js';
 import { PackageProfileIndexCache } from './sd-loader-package-profile-index.js';
 import { ProfileMemoryCache } from './sd-loader-profile-memory-cache.js';
-import { invalidateProfilePolicyCaches } from './sd-loader-policy-cache.js';
+import { clearProfileLookupCaches, invalidateProfilePolicyCaches } from './sd-loader-policy-cache.js';
 import { StructureDefinitionLoaderPolicyState } from './sd-loader-policy-state.js';
 import type { StructureDefinition } from './structure-definition-types.js';
 import { PackageDependencyAliases } from '../package/package-dependency-aliases.js';
+import { isTenantScopedProfileRequest } from './tenant-profile-source-resolution.js';
 
 export type { StructureDefinitionLoaderOptions } from './sd-loader-options.js';
 
 /** Mutable state and lifecycle shared by the StructureDefinitionLoader facade. */
 export class StructureDefinitionLoaderRuntime {
   readonly profileDependencyAliases: PackageDependencyAliases;
+  readonly allowScopedProfileVersionAliases: boolean;
+  private readonly profileRootPackagePins: ReadonlySet<string>;
   readonly cache = new ProfileMemoryCache();
   readonly availableProfiles: Set<string> = new Set();
   readonly profileLoadPromises = new Map<string, Promise<StructureDefinition | null>>();
@@ -48,6 +48,7 @@ export class StructureDefinitionLoaderRuntime {
   private readonly capturedScopes = new WeakMap<object, { policyRevision: number; scope: object }>();
   private profileSourceRevision = getProfileSourceRevision();
   private readonly maxCacheEntries: number;
+  private readonly lazyPackageLookup: boolean;
   private readonly initializationPromise: Promise<void>;
 
   constructor(
@@ -56,14 +57,17 @@ export class StructureDefinitionLoaderRuntime {
     options?: StructureDefinitionLoaderOptions,
   ) {
     const resolved = resolveStructureDefinitionLoaderOptions(cachePath, bundledPath, options);
+    this.allowScopedProfileVersionAliases = options?.allowScopedProfileVersionAliases === true;
+    this.profileRootPackagePins = new Set(options?.profileRootPackagePins);
     this.profileDependencyAliases = new PackageDependencyAliases(options?.profileDependencyAliases, resolved.packageVersionPins);
     this.registryClient = resolved.registryClient;
     this.packageDownloader = resolved.packageDownloader;
     this.maxCacheEntries = resolved.maxCacheEntries;
+    this.lazyPackageLookup = !resolved.preloadPackageInventory;
     this.packageSources = resolved.packageSources;
-    this.policy = new StructureDefinitionLoaderPolicyState(resolved, clearReloadableCache => {
+    this.policy = new StructureDefinitionLoaderPolicyState(resolved, (clearReloadableCache, clearLocalIndexes) => {
       this.autoDownloadState.clear();
-      this.packageProfileIndexCache.clear();
+      if (clearLocalIndexes) this.packageProfileIndexCache.clear();
       invalidateProfilePolicyCaches({
         cache: this.cache,
         externalProfileCacheKeys: this.externalProfileCacheKeys,
@@ -71,7 +75,7 @@ export class StructureDefinitionLoaderRuntime {
       }, clearReloadableCache);
     });
 
-    logLoaderConfiguration(this.packageSources, this.policy);
+    logLoaderConfiguration(this.packageSources, this.policy, this.lazyPackageLookup);
     this.initializationPromise = initializeStructureDefinitionCache({
       packageSources: this.packageSources,
       availableProfiles: this.availableProfiles,
@@ -82,6 +86,12 @@ export class StructureDefinitionLoaderRuntime {
       maxCacheEntries: this.maxCacheEntries,
       externalProfileCacheKeys: this.externalProfileCacheKeys,
     });
+  }
+
+  getProfileDependencyPins(): Record<string, string> {
+    const pins = this.policy.getPackageVersionPins();
+    for (const id of this.profileRootPackagePins) delete pins[id];
+    return pins;
   }
 
   async waitForInitialization(): Promise<void> {
@@ -108,12 +118,17 @@ export class StructureDefinitionLoaderRuntime {
     fhirVersion: 'R4' | 'R5' | 'R6',
     profileSourceContext?: ProfileSourceContext,
     profileResolutionSettings?: ValidationSettings,
+    options?: { bypassScopedLookup?: boolean },
   ): Promise<StructureDefinition | null> {
-    return this.captureProfileResolver(profileSourceContext, profileResolutionSettings)(url, fhirVersion);
+    return this.captureProfileResolver(
+      profileSourceContext,
+      isTenantScopedProfileRequest(url, profileSourceContext) ? profileResolutionSettings : undefined,
+      options,
+    )(url, fhirVersion);
   }
 
   captureProfileResolver(profileSourceContext?: ProfileSourceContext, profileResolutionSettings?: ValidationSettings,
-    options: { refreshHostProfile?: boolean; retainUnavailableFailures?: boolean } = {}) {
+    options: { refreshHostProfile?: boolean; retainUnavailableFailures?: boolean; bypassScopedLookup?: boolean } = {}) {
     const context = { ...this.loadContext(profileSourceContext, profileResolutionSettings), ...options };
     return (url: string, fhirVersion: 'R4' | 'R5' | 'R6') => withProfileSourceSnapshot(() => loadStructureDefinitionProfile(
       context,
@@ -136,15 +151,14 @@ export class StructureDefinitionLoaderRuntime {
     return hasRequiredBaseProfiles(this.availableProfiles);
   }
 
+  isLazyPackageLookupEnabled(): boolean {
+    return this.lazyPackageLookup;
+  }
+
   clearCache(): void {
     this.policy.invalidate();
-    this.cache.clear();
-    this.externalProfileCacheKeys.clear();
-    // Pin caches mirror the on-disk package stores the profile cache was
-    // filled from; both must reset together or pins go stale after installs.
-    clearCanonicalPinCaches();
-    clearPackageProfileIdentityCache();
-    clearProfileReferenceFallbackCatalog();
+    clearProfileLookupCaches({ cache: this.cache, externalProfileCacheKeys: this.externalProfileCacheKeys,
+      profileLoadPromises: this.profileLoadPromises });
     logger.info('[SDLoader] Cache cleared');
   }
 
@@ -157,6 +171,7 @@ export class StructureDefinitionLoaderRuntime {
     const sourceRevision = getBoundProfileSourceRevision();
     return {
       availableProfiles: this.availableProfiles,
+      lazyPackageLookup: this.lazyPackageLookup,
       externalProfileCacheKeys: this.externalProfileCacheKeys,
       packageSources: this.packageSources,
       cache: this.cache,
@@ -183,12 +198,14 @@ export class StructureDefinitionLoaderRuntime {
 function logLoaderConfiguration(
   packageSources: readonly string[],
   policy: StructureDefinitionLoaderPolicyState,
+  lazyPackageLookup: boolean,
 ): void {
-  logger.info('[SDLoader] Package sources configured', {
+  const log = lazyPackageLookup ? logger.debug.bind(logger) : logger.info.bind(logger);
+  log('[SDLoader] Package sources configured', {
     sourceCount: packageSources.length,
     ...sensitiveValueMetadata(...packageSources),
   });
-  logger.info(`[SDLoader] Auto-download: ${policy.autoDownloadEnabled ? 'enabled' : 'disabled'}`);
+  log(`[SDLoader] Auto-download: ${policy.autoDownloadEnabled ? 'enabled' : 'disabled'}`);
   if (policy.autoDownloadEnabled) {
     logger.debug('[SDLoader] Allowed packages configured', {
       packageCount: policy.allowedPackageList.length,

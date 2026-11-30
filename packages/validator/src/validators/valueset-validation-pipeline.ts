@@ -23,6 +23,11 @@ import {
 import { resolveCodeBindingSafely as runSafeBindingResolution } from './valueset-binding-resolution-safety.js';
 import { resolveValueSetCodeBinding, resolveBindingCodeSystemVersion } from './valueset-code-binding-resolver.js';
 import { resolveCodeSystemVersion } from './terminology-config-snapshot.js';
+import { getScopedExpansionCacheKey } from './valueset-server-routing.js';
+import {
+  bindingEvidenceKey,
+  type BindingResolutionEvidence,
+} from './terminology-binding-evidence-context.js';
 import type { ValueSetCodeSystemOperations } from './valueset-code-system-operations.js';
 import { isValueSetAvailable as resolveValueSetAvailability } from './valueset-availability.js';
 import type {
@@ -121,11 +126,16 @@ export class ValueSetValidationPipeline {
       elementPath,
       selectedVersion,
     ));
-    if (outcome === 'unverified' && selectedVersion !== codeSystemVersion) {
-      const key = (version?: string) => this.runtime.cache.contextKey(unverifiedBindingKey(code, system, valueSetUrl, fhirVersion, version));
-      const diagnostic = this.runtime.unverifiedBindingDiagnostics.get(key(selectedVersion));
-      // Publication reads the caller's original request, paired with this same completed resolution.
-      if (diagnostic) this.runtime.unverifiedBindingDiagnostics.set(key(codeSystemVersion), diagnostic);
+    if (selectedVersion !== codeSystemVersion) {
+      if (outcome === 'unverified') {
+        const key = (version?: string) => this.runtime.cache.contextKey(unverifiedBindingKey(code, system, valueSetUrl, fhirVersion, version));
+        const diagnostic = this.runtime.unverifiedBindingDiagnostics.get(key(selectedVersion));
+        // Publication reads the caller's original request, paired with this same completed resolution.
+        if (diagnostic) this.runtime.unverifiedBindingDiagnostics.set(key(codeSystemVersion), diagnostic);
+      }
+      const evidenceKey = (version?: string) => this.runtime.cache.contextKey(bindingEvidenceKey(code, system, valueSetUrl, fhirVersion, version));
+      const evidence = this.runtime.bindingResolutionEvidence.get(evidenceKey(selectedVersion));
+      if (evidence) this.runtime.bindingResolutionEvidence.set(evidenceKey(codeSystemVersion), evidence);
     }
     return outcome;
   }
@@ -223,53 +233,33 @@ export class ValueSetValidationPipeline {
         this.runtime.unverifiedBindingDiagnostics.get(
           this.runtime.cache.contextKey(unverifiedBindingKey(code, system, valueSetUrl, fhirVersion, codeSystemVersion)),
         ),
+      getBindingResolutionEvidence: (code, system, valueSetUrl, fhirVersion, codeSystemVersion) =>
+        this.runtime.bindingResolutionEvidence.get(
+          this.runtime.cache.contextKey(bindingEvidenceKey(code, system, valueSetUrl, fhirVersion, codeSystemVersion)),
+        ),
     };
   }
 
-  private resolveServerForSystem(
-    system?: string,
-    fhirVersion?: FhirVersion,
-    codeSystemVersion?: string,
-  ): TerminologyServerOverride | undefined {
+  private resolveServerForSystem(system?: string, fhirVersion?: FhirVersion, codeSystemVersion?: string): TerminologyServerOverride | undefined {
     return this.getCodeSystems().resolveServer(system, fhirVersion, codeSystemVersion);
   }
 
-  private hasTerminologyServer(
-    override?: { url: string },
-    fhirVersion?: FhirVersion,
-  ): boolean {
+  private hasTerminologyServer(override?: { url: string }, fhirVersion?: FhirVersion): boolean {
     return this.getCodeSystems().hasServer(override, fhirVersion);
   }
 
   private async validateCodeViaTerminologyServer(
-    code: string,
-    system: string | undefined,
-    valueSetUrl: string,
+    code: string, system: string | undefined, valueSetUrl: string,
     bindingStrength: 'required' | 'extensible' | 'preferred' | 'example' | undefined,
-    override: TerminologyServerOverride | undefined,
-    fhirVersion?: FhirVersion,
-    codeSystemVersion?: string,
-    attempts?: TerminologyServerAttempt[],
+    override: TerminologyServerOverride | undefined, fhirVersion?: FhirVersion,
+    codeSystemVersion?: string, attempts?: TerminologyServerAttempt[],
   ): Promise<CodeBindingOutcome> {
-    return this.getCodeSystems().validateViaServer({
-      code,
-      system,
-      valueSetUrl,
-      bindingStrength,
-      override,
-      fhirVersion,
-      codeSystemVersion,
-      attempts,
-    });
+    return this.getCodeSystems().validateViaServer({ code, system, valueSetUrl, bindingStrength, override, fhirVersion, codeSystemVersion, attempts });
   }
 
   private rememberUnverifiedBinding(
-    code: string,
-    system: string | undefined,
-    valueSetUrl: string,
-    fhirVersion: FhirVersion | undefined,
-    codeSystemVersion: string | undefined,
-    diagnostic: UnverifiedBindingDiagnostic,
+    code: string, system: string | undefined, valueSetUrl: string, fhirVersion: FhirVersion | undefined,
+    codeSystemVersion: string | undefined, diagnostic: UnverifiedBindingDiagnostic,
   ): void {
     this.runtime.unverifiedBindingDiagnostics.set(
       this.runtime.cache.contextKey(unverifiedBindingKey(code, system, valueSetUrl, fhirVersion, codeSystemVersion)),
@@ -277,57 +267,56 @@ export class ValueSetValidationPipeline {
     );
   }
 
+  private rememberBindingEvidence(
+    code: string, system: string | undefined, valueSetUrl: string, fhirVersion: FhirVersion | undefined,
+    codeSystemVersion: string | undefined, evidence: BindingResolutionEvidence,
+  ): void {
+    this.runtime.bindingResolutionEvidence.set(
+      this.runtime.cache.contextKey(bindingEvidenceKey(code, system, valueSetUrl, fhirVersion, codeSystemVersion)),
+      evidence,
+    );
+  }
+
   private async resolveCodeBindingSafely(
-    code: string,
-    system: string | undefined,
-    valueSetUrl: string,
-    bindingStrength: BindingStrength,
-    fhirVersion?: FhirVersion,
-    elementPath?: string,
-    codeSystemVersion?: string,
+    code: string, system: string | undefined, valueSetUrl: string, bindingStrength: BindingStrength,
+    fhirVersion?: FhirVersion, elementPath?: string, codeSystemVersion?: string,
   ): Promise<CodeBindingOutcome> {
     return runSafeBindingResolution(
-      () => this.resolveCodeBindingSeam(
-        code,
-        system,
-        valueSetUrl,
-        bindingStrength,
-        fhirVersion,
-        elementPath,
-        codeSystemVersion,
-      ),
+      () => this.resolveCodeBindingSeam(code, system, valueSetUrl, bindingStrength, fhirVersion, elementPath, codeSystemVersion),
       this.runtime.terminologyDiagnostics,
       () => this.rememberUnverifiedBinding(code, system, valueSetUrl, fhirVersion, codeSystemVersion, {
-        cause: 'validation-error',
-        localExpansion: 'none',
-        serverAttempts: [],
+        cause: 'validation-error', localExpansion: 'none', serverAttempts: [],
         packageScope: this.runtime.packageLoader.hasHostPackageScope() ? 'tenant' : 'none',
       }),
     );
   }
 
   async resolveCodeBinding(
-    code: string,
-    system: string | undefined,
-    valueSetUrl: string,
-    bindingStrength: BindingStrength,
-    fhirVersion?: FhirVersion,
-    elementPath?: string,
-    codeSystemVersion?: string,
+    code: string, system: string | undefined, valueSetUrl: string, bindingStrength: BindingStrength,
+    fhirVersion?: FhirVersion, elementPath?: string, codeSystemVersion?: string,
   ): Promise<CodeBindingOutcome> {
     return resolveValueSetCodeBinding({
       getExpandedValueSet: this.getExpandedValueSet.bind(this),
+      getExpansionProvenance: (url, version) => this.runtime.cache.getExpansionProvenance(
+        getScopedExpansionCacheKey(url, this.runtime.resolutionConfig, version ?? this.runtime.cache.sourceContexts.context()?.fhirVersion),
+      ),
+      wasExpansionCached: (url, version) => this.runtime.cache.hasExpandedCodes(
+        getScopedExpansionCacheKey(url, this.runtime.resolutionConfig, version ?? this.runtime.cache.sourceContexts.context()?.fhirVersion),
+      ),
+      getSnapshotSha256: () => this.runtime.cache.sourceContexts.context()?.terminologySnapshotSha256,
       hasTerminologyServer: this.hasTerminologyServer.bind(this),
       packageLoader: this.runtime.packageLoader,
       resolutionConfig: this.runtime.resolutionConfig,
-      validateLocalCodeSystem: (code, system, family, version) => this.getCodeSystems().validateLocal(code, system, undefined, family, version),
+      validateLocalCodeSystem: (c, s, family, version) => this.getCodeSystems().validateLocal(c, s, undefined, family, version),
       resolveServerForSystem: this.resolveServerForSystem.bind(this),
       terminologyDiagnostics: this.runtime.terminologyDiagnostics,
       twoPhaseShadow: this.runtime.twoPhaseShadow,
-      recordUnverifiedBinding: diagnostic => this.rememberUnverifiedBinding(
-        code, system, valueSetUrl, fhirVersion, codeSystemVersion, diagnostic,
-      ),
+      recordUnverifiedBinding: diagnostic => this.rememberUnverifiedBinding(code, system, valueSetUrl, fhirVersion, codeSystemVersion, diagnostic),
+      recordBindingEvidence: evidence => this.rememberBindingEvidence(code, system, valueSetUrl, fhirVersion, codeSystemVersion, evidence),
       validateViaServer: this.validateCodeViaTerminologyServer.bind(this),
+      validateViaServerResult: (c, s, vs, strength, ov, family, ver, att) => this.getCodeSystems().validateViaServerResult({
+        code: c, system: s, valueSetUrl: vs, bindingStrength: strength, override: ov, fhirVersion: family, codeSystemVersion: ver, attempts: att,
+      }),
     }, code, system, valueSetUrl, bindingStrength, fhirVersion, elementPath, codeSystemVersion);
   }
 

@@ -48,7 +48,7 @@ export class MetadataFieldRuleSet {
     }
 
     if (meta.profile !== undefined && meta.profile !== null) {
-      issues.push(...this.profileValidator.validateUrls(meta.profile, resourceType));
+      issues.push(...this.profileValidator.validateUrls(meta.profile, resourceType, meta._profile));
     }
 
     if (meta.security !== undefined && meta.security !== null) {

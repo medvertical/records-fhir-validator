@@ -101,4 +101,64 @@ describe('unavailable CodeSystem validation', () => {
       params: expect.objectContaining({ version }),
     }));
   });
+
+  it('splits a piped version out of system instead of duplicating version on $validate-code', async () => {
+    get.mockResolvedValue({
+      data: { resourceType: 'Parameters', parameter: [{ name: 'result', valueBoolean: true }] },
+    });
+    const client = new TerminologyApiClient({ strategy: 'server-first', serverUrl: 'https://tx.example/fhir' });
+    await client.validateCodeInCodeSystem('410668003', `${system}|${version}`, undefined, undefined, version);
+    expect(get).toHaveBeenCalledWith('https://tx.example/fhir/CodeSystem/$validate-code', expect.objectContaining({
+      params: expect.objectContaining({ url: system, version, code: '410668003' }),
+    }));
+    await client.validateCode('410668003', `${system}|${version}`, 'http://example.org/ValueSet/test', 'required', undefined, version);
+    expect(get).toHaveBeenLastCalledWith('https://tx.example/fhir/ValueSet/$validate-code', expect.objectContaining({
+      params: expect.objectContaining({ system, systemVersion: version, code: '410668003' }),
+    }));
+  });
+
+  it('does not leak primary server Authorization credentials to unauthenticated fallback servers', async () => {
+    const validator = new ValueSetValidator();
+    validator.setResolutionConfig({
+      strategy: 'server-first',
+      serverUrl: 'https://primary-auth.example/fhir',
+      auth: { type: 'bearer', token: 'secret-primary-token' },
+      servers: [
+        {
+          id: 'primary-auth',
+          url: 'https://primary-auth.example/fhir',
+          enabled: true,
+          fhirVersions: ['R4'],
+          authConfig: { type: 'bearer', token: 'secret-primary-token' },
+        },
+        {
+          id: 'public-fallback',
+          url: 'https://public-fallback.example/fhir',
+          enabled: true,
+          fhirVersions: ['R4'],
+        },
+      ],
+    });
+    get
+      .mockResolvedValueOnce({
+        data: {
+          resourceType: 'Parameters',
+          parameter: [
+            { name: 'result', valueBoolean: false },
+            { name: 'message', valueString: 'The code system `http://fhir.de/CodeSystem/bfarm/atc|2026` was not found.' },
+          ],
+        },
+      })
+      .mockResolvedValueOnce({
+        data: { resourceType: 'Parameters', parameter: [{ name: 'result', valueBoolean: true }] },
+      });
+
+    const result = await validator.validateCodeInCodeSystem('C09CA01', 'http://fhir.de/CodeSystem/bfarm/atc', undefined, 'R4', '2026');
+    expect(result).toMatchObject({ valid: true });
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(get.mock.calls[0]?.[0]).toBe('https://primary-auth.example/fhir/CodeSystem/$validate-code');
+    expect(get.mock.calls[0]?.[1]?.headers).toMatchObject({ Authorization: 'Bearer secret-primary-token' });
+    expect(get.mock.calls[1]?.[0]).toBe('https://public-fallback.example/fhir/CodeSystem/$validate-code');
+    expect(get.mock.calls[1]?.[1]?.headers?.Authorization).toBeUndefined();
+  });
 });

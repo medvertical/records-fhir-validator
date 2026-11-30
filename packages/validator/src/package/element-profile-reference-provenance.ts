@@ -1,5 +1,6 @@
 interface ElementType { code: string; profile?: string[]; targetProfile?: string[] }
 interface ProfileSource { url?: string; version?: string }
+type CopySource = (source: ProfileSource) => ProfileSource;
 interface TypeProfileOrigin { code: string; references: readonly string[]; source: ProfileSource }
 const origins = new WeakMap<ElementType, TypeProfileOrigin>();
 function issuedOrigin(type: ElementType): TypeProfileOrigin | undefined {
@@ -15,10 +16,10 @@ export function recordElementTypeProfileSource(type: ElementType, source: Profil
 export function elementTypeProfileSource(type: ElementType): ProfileSource | undefined {
   return issuedOrigin(type)?.source;
 }
-export function copyElementTypeProfileSource(original: ElementType, copy: ElementType): void {
+export function copyElementTypeProfileSource(original: ElementType, copy: ElementType, copySource?: CopySource): void {
   const origin = issuedOrigin(original);
   if (!origin) return;
-  origins.set(copy, origin);
+  origins.set(copy, copySource ? { ...origin, source: copySource(origin.source) } : origin);
   if (!issuedOrigin(copy)) origins.delete(copy);
 }
 const targetOrigins = new WeakMap<ElementType, TypeProfileOrigin>();
@@ -35,10 +36,10 @@ export function recordElementTypeTargetProfileSource(type: ElementType, source: 
 export function elementTypeTargetProfileSource(type: ElementType): ProfileSource | undefined {
   return issuedTargetOrigin(type)?.source;
 }
-export function copyElementTypeTargetProfileSource(original: ElementType, copy: ElementType): void {
+export function copyElementTypeTargetProfileSource(original: ElementType, copy: ElementType, copySource?: CopySource): void {
   const origin = issuedTargetOrigin(original);
   if (!origin) return;
-  targetOrigins.set(copy, origin);
+  targetOrigins.set(copy, copySource ? { ...origin, source: copySource(origin.source) } : origin);
   if (!issuedTargetOrigin(copy)) targetOrigins.delete(copy);
 }
 function object(value: unknown): Record<string, unknown> | undefined {
@@ -50,7 +51,7 @@ function elementType(value: unknown): ElementType | undefined {
     || Array.isArray(type.profile) && type.profile.every(reference => typeof reference === 'string')) ? type as unknown as ElementType : undefined;
 }
 /** Detached profile copies retain issued element origins without trusting JSON-supplied metadata. */
-export function copyNestedElementProfileSources(original: unknown, copy: unknown): void {
+export function copyNestedElementProfileSources(original: unknown, copy: unknown, copySource?: CopySource): void {
   const originalProfile = object(original); const copiedProfile = object(copy);
   if (!originalProfile || !copiedProfile) return;
   for (const section of ['snapshot', 'differential']) {
@@ -65,8 +66,8 @@ export function copyNestedElementProfileSources(original: unknown, copy: unknown
       for (let typeIndex = 0; typeIndex < originalTypes.length; typeIndex++) {
         const sourceType = elementType(originalTypes[typeIndex]); const targetType = elementType(copiedTypes[typeIndex]);
         if (sourceType && targetType) {
-          copyElementTypeProfileSource(sourceType, targetType);
-          copyElementTypeTargetProfileSource(sourceType, targetType);
+          copyElementTypeProfileSource(sourceType, targetType, copySource);
+          copyElementTypeTargetProfileSource(sourceType, targetType, copySource);
         }
       }
     }

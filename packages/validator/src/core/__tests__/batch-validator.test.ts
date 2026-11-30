@@ -310,4 +310,62 @@ describe('batch worker lifecycle', () => {
     expect(validate).toHaveBeenCalledTimes(2);
     expect(callback).not.toHaveBeenCalled();
   });
+
+  it('overlaps async onResourceValidated callbacks with validation and flushes remaining tail items before resolving', async () => {
+    const resources = Array.from({ length: 11 }, (_, i) => patient(`p${i}`, `Family${i}`));
+    const releaseCallbacks = Promise.withResolvers<void>();
+    const callbackGateEntered = Promise.withResolvers<void>();
+    const validatedIds: string[] = [];
+    const callbackIds: string[] = [];
+
+    const ctx = makeContext(async (resource) => {
+      const id = (resource as { id: string }).id;
+      validatedIds.push(id);
+      return [];
+    });
+
+    const pending = executeBatchValidation(
+      resources,
+      {
+        ...BASE_OPTIONS,
+        maxConcurrency: 4,
+        onResourceValidated: async (resource) => {
+          callbackIds.push(String(resource.id));
+          if (callbackIds.length === 1) callbackGateEntered.resolve();
+          await releaseCallbacks.promise;
+        },
+      },
+      ctx,
+    );
+
+    // Wait for the first flushed batch (at 8 resources) to enter the callback gate
+    await callbackGateEntered.promise;
+    // Validation workers must still finish all 11 resources without blocking on callback completion
+    await vi.waitFor(() => expect(validatedIds).toHaveLength(11));
+
+    releaseCallbacks.resolve();
+    const results = await pending;
+    expect(results.size).toBe(11);
+    expect(callbackIds).toHaveLength(11);
+    expect(new Set(callbackIds)).toEqual(new Set(resources.map(r => String(r.id))));
+  });
+
+  it('propagates errors thrown inside coalesced onResourceValidated callbacks', async () => {
+    const resources = Array.from({ length: 10 }, (_, i) => patient(`err${i}`, `ErrFamily${i}`));
+    const ctx = makeContext(async () => []);
+
+    await expect(
+      executeBatchValidation(
+        resources,
+        {
+          ...BASE_OPTIONS,
+          maxConcurrency: 2,
+          onResourceValidated: async (resource) => {
+            if (resource.id === 'err8') throw new Error('progress consumer failed');
+          },
+        },
+        ctx,
+      ),
+    ).rejects.toThrow('progress consumer failed');
+  });
 });

@@ -64,4 +64,23 @@ describe('Independent issued type.profile and type.targetProfile authority', () 
     expect(calls).toEqual(['base', 'child']);
     expect(issues.filter(issue => issue.code === 'reference-target-profile-noncompliant')).toHaveLength(second === false ? 1 : 0);
   });
+
+  it('clones snapshot elements with mutation isolation, undefined-key omission, and provenance parity', () => {
+    const base = source('base');
+    const elements: ElementDefinition[] = [
+      { id: 'Patient', path: 'Patient', min: 0, max: '*', short: undefined },
+      element([inherited], [override]),
+    ];
+    recordSnapshotTypeSources(elements, base);
+    const cloned = cloneSnapshotElements(elements);
+    expect(cloned).not.toBe(elements);
+    expect('short' in cloned[0]).toBe(false);
+    expect(lookupProfilePackageProvenance(snapshotTypeSource(cloned[1].type![0], source('fallback')))).toEqual({ name: 'base', version: '1.0.0' });
+    expect(lookupProfilePackageProvenance(snapshotTargetProfileSource(cloned[1].type![0], source('fallback')))).toEqual({ name: 'base', version: '1.0.0' });
+    cloned[0].min = 1;
+    cloned[1].type![0].code = 'Identifier';
+    expect(elements[0].min).toBe(0);
+    expect(elements[1].type![0].code).toBe('Reference');
+    expect(lookupProfilePackageProvenance(snapshotTypeSource(elements[1].type![0], source('fallback')))).toEqual({ name: 'base', version: '1.0.0' });
+  });
 });

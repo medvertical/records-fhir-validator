@@ -1,3 +1,4 @@
+import type { AppliedProfileBasis } from './batch-validator.js';
 import type { ReferenceResolver } from '../validators/slicing-validator.js';
 import type { ProfileApplicationSource } from '@records-fhir/validation-types';
 import type { MultiAspectDeps } from './multi-aspect-dependencies.js';
@@ -20,6 +21,7 @@ export function buildMultiAspectValidateCallback(
   serverId?: number,
   profileSources?: ReadonlyMap<unknown, ProfileApplicationSource>,
   selectedRelease?: CustomRuleSelectedRelease | null,
+  profileApplications?: ReadonlyMap<unknown, readonly AppliedProfileBasis[]>,
 ): (
   resource: unknown,
   profileUrl: string,
@@ -36,5 +38,6 @@ export function buildMultiAspectValidateCallback(
     serverId,
     profileSources,
     selectedRelease,
+    profileApplications,
   }).validate;
 }

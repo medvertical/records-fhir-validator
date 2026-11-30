@@ -8,6 +8,8 @@ import {
 import { getCompositionEntryTargetProfiles } from './composition-target-profiles.js';
 import { getDeclaredProfiles } from './declared-profile-utils.js';
 import type { BundleDocumentContextChildResult } from './bundle-document-context-types.js';
+import { isIncompleteConformanceIssue } from '../issues/profile-completeness-issues.js';
+import { causalDependency } from './issue-causal-evidence.js';
 
 export type { BundleDocumentContextChildResult } from './bundle-document-context-types.js';
 
@@ -47,19 +49,22 @@ export function buildBundleDocumentContextIssues(
   ];
   if (bundle.type !== 'document') return dedupeDocumentContextIssues(issues);
 
-  let hasCompositionTargetProfileFailure = false;
+  const compositionFailures: ValidationIssue[] = [];
 
   for (const child of childResults) {
     if (child.resourceType !== 'Composition') continue;
     const compositionIssues = buildCompositionTargetProfileIssues(child, byReference);
     if (compositionIssues.length > 0) {
-      hasCompositionTargetProfileFailure = true;
+      compositionFailures.push(...compositionIssues);
       issues.push(...compositionIssues);
     }
   }
 
-  if (hasCompositionTargetProfileFailure) {
-    issues.push(...buildBundleCompositionSliceIssues(bundle, bundleStructureDef));
+  if (compositionFailures.length) {
+    const consequences = buildBundleCompositionSliceIssues(bundle, bundleStructureDef);
+    for (const issue of consequences) issue.details = { ...(typeof issue.details === 'object' ? issue.details : {}),
+      causalDependency: causalDependency('document-composition', compositionFailures) };
+    issues.push(...consequences);
   }
 
   return dedupeDocumentContextIssues(issues);
@@ -90,6 +95,10 @@ function buildCompositionTargetProfileIssues(
   const composition = compositionChild.entryResource;
   const sections = Array.isArray(composition.section) ? composition.section : [];
   if (sections.length === 0) return [];
+  if (!compositionChild.structureDef
+    && compositionChild.issues.some(issue => issue.code === 'profile-not-resolved')) {
+    return [];
+  }
 
   const prefix = bundleEntryResourcePrefix(
     compositionChild.index,
@@ -104,8 +113,8 @@ function buildCompositionTargetProfileIssues(
     const target = byReference.get(reference);
     if (!target) return;
 
-    const blockingIssues = compositionChild.targetProfileIssues?.[entryPath]
-      ?? getTargetProfileBlockingIssues(target.issues);
+    const blockingIssues = getTargetProfileBlockingIssues(compositionChild.targetProfileIssues?.[entryPath]
+      ?? target.issues);
     if (blockingIssues.length === 0) return;
 
     const targetProfiles =
@@ -137,6 +146,7 @@ function buildCompositionTargetProfileIssues(
         referencedResourceType: target.resourceType,
         referencedResourceId: target.entryResource.id,
         causeIssueCodes,
+        causalDependency: causalDependency('document-target', compositionChild.targetProfileCauseIssues?.[entryPath] ?? blockingIssues),
         fixHint:
           `Fix ${targetLabel} so it conforms to one of the allowed targetProfiles, or update ` +
           'Composition.section.entry to reference a resource that does.',
@@ -188,6 +198,7 @@ export function visitCompositionSections(
 
 export function getTargetProfileBlockingIssues(issues: ValidationIssue[]): ValidationIssue[] {
   return issues.filter(issue => {
+    if (isIncompleteConformanceIssue(issue)) return false;
     if (issue.severity !== 'error' && issue.severity !== 'fatal') return false;
     if (issue.ruleId === 'profile-targetprofile-match-failed') return false;
 

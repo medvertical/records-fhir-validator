@@ -15,6 +15,7 @@ import {
   EXTERNAL_CODE_SYSTEMS,
   type CodeBindingOutcome,
   type TerminologyResolutionConfig,
+  type ValueSet,
 } from './valueset-types.js';
 import { ValueSetValidationPipeline } from './valueset-validation-pipeline.js';
 import { ValueSetValidatorRuntime } from './valueset-validator-runtime.js';
@@ -77,6 +78,10 @@ export class ValueSetValidator {
   /** Reference and membership lookups must share this instance's stores and request scope. */
   getDefinitionLookup(): TerminologyDefinitionLookup {
     return { cache: this.runtime.cache, packageLoader: this.runtime.packageLoader };
+  }
+
+  expandValueSetResource(canonical: string): Promise<ValueSet | null> {
+    return this.apiClient.expandValueSetResource(canonical);
   }
 
   getOperationCache(): TerminologyOperationCache {

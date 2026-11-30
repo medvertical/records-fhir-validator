@@ -1,3 +1,4 @@
+import { getValueAtPath as standardGetValueAtPath } from '../validation-utils.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import type { StructureDefinition, ElementDefinition } from '../structure-definition-types.js';
 import type { ProfileReferenceSource } from '../profile-reference-authority.js';
@@ -28,8 +29,11 @@ import {
   elementActuallyExists,
   groupTargetsByContext,
   retargetIssuePath,
+  shouldSkipAbsentPlainElement,
 } from './structural-snapshot-targets.js';
 import { validatePrimitiveValuePresence } from './primitive-value-presence-rules.js';
+import { validateInstanceContentReferenceProfiles } from '../../validators/content-reference-profile-validator.js';
+import type { StructureDefinitionLoader } from '../structure-definition-loader.js';
 
 type FhirVersion = 'R4' | 'R5' | 'R6';
 type ValidationTarget = ReturnType<typeof getValidationTargets>[number];
@@ -47,6 +51,7 @@ interface StructuralSnapshotDeps {
   bundleValidator: BundleValidator;
   questionnaireValidator: QuestionnaireValidator;
   contentReferenceElementsCache?: ContentReferenceElementsCache;
+  sdLoader?: StructureDefinitionLoader;
   /** Resolves the definitions absolute contentReferences name. */
   loadStructureDefinition?(url: string, fhirVersion: FhirVersion): Promise<StructureDefinition | null>;
   /** Resolves a target at the package definer of its actual declaration. */
@@ -68,6 +73,7 @@ interface StructuralSnapshotParams {
   deps: StructuralSnapshotDeps;
   /** Resolves contained / bundle-entry references for reference-target typing. */
   resolveReference?: (reference: string) => unknown;
+  mustSupportSeverity?: 'error' | 'warning' | 'information';
 }
 
 interface SnapshotElementParams extends StructuralSnapshotParams {
@@ -78,10 +84,11 @@ export async function validateStructuralSnapshot(params: StructuralSnapshotParam
   const { resource, structureDef, effectiveProfileUrl, getValueAtPath, fhirVersion, deps, resolveReference } = params;
   const issues: ValidationIssue[] = [];
   const loadDefinition = deps.loadStructureDefinition;
+  const present = instanceElementPaths(resource);
   const snapshotElements = expandContentReferenceElements(
     structureDef.snapshot?.element ?? [],
     deps.contentReferenceElementsCache,
-    instanceElementPaths(resource),
+    present,
     loadDefinition
       ? await loadContentReferenceSources(structureDef, url => loadDefinition(url, fhirVersion))
       : undefined,
@@ -89,23 +96,28 @@ export async function validateStructuralSnapshot(params: StructuralSnapshotParam
   const resourceType = typeof resource.resourceType === 'string'
     ? resource.resourceType
     : 'Unknown';
+  const usePresenceIndex = getValueAtPath === standardGetValueAtPath;
 
   for (const elementDef of snapshotElements) {
     if (elementDef.path === resourceType) continue;
     if (shouldSkipSnapshotElement(elementDef, resourceType)) continue;
+    if (usePresenceIndex && shouldSkipAbsentPlainElement(elementDef, resourceType, present)) continue;
 
     issues.push(...await validateSnapshotElement({
-      resource,
-      structureDef,
-      effectiveProfileUrl,
-      getValueAtPath,
-      fhirVersion,
-      deps,
+      ...params,
       elementDef,
     }));
   }
 
-  issues.push(...await validateMissedMustSupportElements(resource, structureDef, effectiveProfileUrl, getValueAtPath, deps, issues));
+  if (loadDefinition) {
+    issues.push(...await validateInstanceContentReferenceProfiles(
+      resource, structureDef, fhirVersion, loadDefinition, new Map(), deps.sdLoader,
+    ));
+  }
+
+  issues.push(...await validateMissedMustSupportElements(
+    resource, structureDef, effectiveProfileUrl, getValueAtPath, deps, issues, params.mustSupportSeverity,
+  ));
   issues.push(...await deps.detectUnknownElements(resource, structureDef, resourceType, fhirVersion));
   issues.push(...deps.referenceFormatValidator.validateAllReferences(resource, resourceType));
   const targetProfileTypeResolver = deps.loadReferencedProfile
@@ -118,7 +130,11 @@ export async function validateStructuralSnapshot(params: StructuralSnapshotParam
   issues.push(...deps.referenceTargetValidator.validate(resource, structureDef, resolveReference, targetProfileTypeResolver));
 
   if (resourceType === 'Bundle') {
-    issues.push(...await deps.bundleValidator.validateBundle(resource, undefined, fhirVersion));
+    const emptyPaths = new Set(issues.filter(i => i.code === 'structural-empty-value' && i.path).map(i => i.path));
+    const bundleIssues = await deps.bundleValidator.validateBundle(resource, undefined, fhirVersion);
+    issues.push(...bundleIssues.filter(issue => !(
+      issue.code === 'structural-bundle-fullurl-invalid' && issue.path && emptyPaths.has(issue.path)
+    )));
   }
 
   if (resourceType === 'Questionnaire') {
@@ -142,7 +158,7 @@ async function validateSnapshotElement(params: SnapshotElementParams): Promise<V
 }
 
 async function validateElementWithoutTargets(params: SnapshotElementParams): Promise<ValidationIssue[]> {
-  const { resource, elementDef, effectiveProfileUrl, getValueAtPath, structureDef, fhirVersion, deps } = params;
+  const { resource, elementDef, effectiveProfileUrl, getValueAtPath, structureDef, fhirVersion, deps, mustSupportSeverity } = params;
   const path = elementDef.path;
   const value = getValueAtPath(resource, path);
 
@@ -150,7 +166,7 @@ async function validateElementWithoutTargets(params: SnapshotElementParams): Pro
     return [];
   }
 
-  const issues = deps.cardinalityValidator.validate(value, elementDef, path, effectiveProfileUrl, resource);
+  const issues = deps.cardinalityValidator.validate(value, elementDef, path, effectiveProfileUrl, resource, { mustSupportSeverity });
 
   if (value !== undefined && value !== null) {
     issues.push(...await validateExistingValue({
@@ -173,6 +189,7 @@ async function validateElementWithoutTargets(params: SnapshotElementParams): Pro
       effectiveProfileUrl || '',
       resource,
       elementDef,
+      mustSupportSeverity,
     ));
   }
 
@@ -183,7 +200,7 @@ async function validateElementTargets(
   params: SnapshotElementParams,
   validationTargets: ValidationTarget[],
 ): Promise<ValidationIssue[]> {
-  const { resource, elementDef, effectiveProfileUrl, deps } = params;
+  const { resource, elementDef, effectiveProfileUrl, deps, mustSupportSeverity } = params;
   const issues: ValidationIssue[] = [];
 
   for (const group of groupTargetsByContext(validationTargets).values()) {
@@ -200,7 +217,7 @@ async function validateElementTargets(
       validationPath,
       effectiveProfileUrl,
       resource,
-      { parentExists: true },
+      { parentExists: true, mustSupportSeverity },
     );
     issues.push(...cardinalityIssues.map(issue =>
       first.fullPath && first.fullPath !== elementDef.path && issue.path === elementDef.path
@@ -219,7 +236,7 @@ async function validateElementTargets(
         validationPath,
         effectiveProfileUrl,
         resource,
-        { parentExists: true },
+        { parentExists: true, mustSupportSeverity },
       ).filter(issue => issue.code === 'structural-validation-error'));
     }
   }
@@ -312,6 +329,7 @@ async function validateMissedMustSupportElements(
   getValueAtPath: ValueAtPath,
   deps: StructuralSnapshotDeps,
   existingIssues: ValidationIssue[],
+  mustSupportSeverity?: 'error' | 'warning' | 'information',
 ): Promise<ValidationIssue[]> {
   const checkedPaths = new Set<string>();
   for (const issue of existingIssues) {
@@ -326,5 +344,6 @@ async function validateMissedMustSupportElements(
     effectiveProfileUrl || '',
     getValueAtPath,
     checkedPaths,
+    mustSupportSeverity,
   );
 }

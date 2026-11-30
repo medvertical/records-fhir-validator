@@ -1,10 +1,17 @@
-import { createTerminologyEvidencePort } from './terminology-validation-evidence-port.js';
+import { createResourceDisplayReconciler, createTerminologyEvidencePort, type TerminologyDisplayReconciler } from './terminology-validation-evidence-port.js';
 import type { ProfileSourceContext } from '../../persistence/index.js';
-import type { ValidationIssue } from '@records-fhir/validation-types';
+import {
+  dedupeTerminologyBindingEvidence,
+  type TerminologyBindingEvidence,
+  type ValidationIssue,
+} from '@records-fhir/validation-types';
+import { withTerminologyBindingEvidenceCollector } from '../../validators/terminology-binding-evidence-context.js';
 import type { ValueSetCache } from '../../validators/valueset-cache.js';
-import { UcumCodeValidator } from '../../validators/ucum-validator.js';
+import { getDefaultUcumCodeValidator, UCUM_SYSTEM_URL } from '../../validators/ucum-validator.js';
+import { resolveCodeSystemVersion } from '../../validators/terminology-config-snapshot.js';
 import { instanceElementPaths, loadContentReferenceSources } from '../content-reference-elements.js';
 import type { StructureDefinition } from '../structure-definition-types.js';
+import type { SupportingResourceRegistry } from '../supporting-resource-registry.js';
 import { CodeSystemReferenceLookupCache } from './terminology-code-system-reference-rules.js';
 import { TerminologyElementPlanCache } from './terminology-element-plan-cache.js';
 import { validateTerminologyElement } from './terminology-element-validator.js';
@@ -21,6 +28,8 @@ export interface TerminologyValidationContext {
   getValueAtPath: (resource: unknown, path: string) => unknown;
   fhirVersion?: 'R4' | 'R5' | 'R6';
   sourceContext?: ProfileSourceContext;
+  onDisplayEvidence?: (reconcile: TerminologyDisplayReconciler) => void;
+  onBindingEvidence?: (evidence: TerminologyBindingEvidence[]) => void;
 }
 
 /** Resolves the definitions absolute contentReferences name. */
@@ -34,21 +43,25 @@ export class TerminologyValidationPipeline {
   private readonly elementPlanCache = new TerminologyElementPlanCache();
   private readonly slicePlanCache = new TerminologySlicePlanCache();
   private readonly codeSystemReferenceLookupCache = new CodeSystemReferenceLookupCache();
-  private readonly ucumValidator = new UcumCodeValidator();
+  private readonly ucumValidator = getDefaultUcumCodeValidator();
 
   constructor(
     private readonly valueSetValidator: TerminologyValidationPort,
     private readonly valueSetCache: ValueSetCache,
     private readonly loadStructureDefinition?: StructureDefinitionLoad,
+    private readonly supportingResources?: SupportingResourceRegistry,
   ) {}
 
   clearCache(): void {
     this.codeSystemReferenceLookupCache.clear();
-    this.ucumValidator.clear();
   }
 
   async validate(context: TerminologyValidationContext): Promise<ValidationIssue[]> {
-    const run = () => this.validateScoped(context);
+    const run = () => withTerminologyBindingEvidenceCollector(async collector => {
+      const issues = await this.validateScoped(context);
+      context.onBindingEvidence?.(dedupeTerminologyBindingEvidence(collector));
+      return issues;
+    });
     return this.valueSetValidator.withSourceContext?.(context.sourceContext, run) ?? run();
   }
 
@@ -60,6 +73,7 @@ export class TerminologyValidationPipeline {
     this.valueSetValidator.setSourceContext?.(sourceContext);
     const profileUrl = typeof structureDef.url === 'string' ? structureDef.url : undefined;
     const fhirVersion = context.fhirVersion ?? 'R4';
+    const ucumVersion = resolveCodeSystemVersion(this.valueSetValidator.getResolutionConfig?.() ?? {}, UCUM_SYSTEM_URL);
 
     const load = this.loadStructureDefinition;
     const contentReferenceSources = load
@@ -85,6 +99,7 @@ export class TerminologyValidationPipeline {
               slicePlanCache: this.slicePlanCache,
               codeSystemReferenceLookupCache: this.codeSystemReferenceLookupCache,
               ucumValidator: this.ucumValidator,
+              ucumVersion,
             },
           )),
         );
@@ -105,9 +120,11 @@ export class TerminologyValidationPipeline {
       resource,
       existingIssues: issues,
       ucumValidator: this.ucumValidator,
+      ucumVersion,
       valueSetValidator,
       fhirVersion,
       sourceContext,
+      supportingResources: this.supportingResources,
     });
     for (const rule of globalRules) {
       try {
@@ -123,6 +140,7 @@ export class TerminologyValidationPipeline {
         );
       }
     }
+    context.onDisplayEvidence?.(createResourceDisplayReconciler(valueSetValidator, resource, fhirVersion));
     return issues;
   }
 }

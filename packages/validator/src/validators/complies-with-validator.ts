@@ -1,333 +1,347 @@
-/**
- * compliesWithProfile — derived StructureDefinition compliance check.
- *
- * When an SD carries the `structuredefinition-compliesWithProfile` extension,
- * it claims that every constraint of the named parent profile is at least as
- * strictly carried by this derived profile. Java enforces this with one
- * `business-rule` error per detected non-compliance:
- *
- *   "This profile does not comply with claimed profile '<url>' because:
- *    The min value of '0' on the path Patient.name does not comply with the
- *    value '1' from the claimed profile"
- *
- * Records emits the same diagnostics for the conformance fixture set:
- * cardinality (loosened min, widened max, max=0 forcing effective min=0),
- * missing constraints, weakened binding strength, ValueSet inequality
- * for required/extensible bindings (cw-binding-superset, conservative
- * URL-equality heuristic — full expansion intersection is upstream
- * follow-up), slicing rule and presence mismatches, and CodeableConcept
- * pattern/fixed conflicts. The snapshot generator-driven cw-slice-adds
- * remains pending.
- */
-
-import type { ValidationIssue } from '@records-fhir/validation-types';
-import type { StructureDefinition } from '../core/structure-definition-types.js';
+import { stableStringify, type ValidationIssue } from '@records-fhir/validation-types';
+import type { StructureDefinition, ElementDefinition } from '../core/structure-definition-types.js';
 import type { StructureDefinitionLoader } from '../core/structure-definition-loader.js';
+import { profileMatchesCanonical } from '../core/sd-loader-profile-identity.js';
+import { SnapshotGenerator } from '../core/snapshot-generator.js';
 import { createValidationIssue } from '../issues/index.js';
 import { createProfileUnreadable } from '../issues/profile-completeness-issues.js';
+import { profileCanonicalMetadata } from '../utils/sensitive-logging-metadata.js';
+import { bindingStrengthReasons, bindingValueSetReasons, cardinalityReasons, fixedAndPatternEntries, maxLengthReasons, patternFixedReasons, type DiffElement } from './complies-with-element-rules.js';
+import { conflictingConstraintKeys, constraintReasons, hasAdditionalInvariant } from './complies-with-constraints.js';
+import { slicesMayOverlap } from './complies-with-slice-membership.js';
+import { compareElementTypes, comparisonProfileLookup, hasProfileRestriction, readTypes } from './complies-with-types.js';
 import {
-  codeableConceptComplies,
-  formatCodeableConcept,
-} from './complies-with-codeable-concepts.js';
-import {
-  diffSlicing,
-  describeMissingRequiredSlice,
-  describeExtraSlice,
-  describeRulesMismatch,
+  addSliceProjection, diffSlicing, describeMissingRequiredSlice, describeExtraSlice, describeRulesMismatch,
+  elementAncestors, findElementAncestor, isLooserSlicingRule, projectSlicePaths, type SliceRecord,
 } from './complies-with-slicing.js';
-import {
-  formatCodeList,
-  resolveLocalValueSetCodes,
-} from './complies-with-valueset.js';
+import { extractCompliesWithClaims, type ComplianceReason } from './complies-with-result.js';
+import { complianceValueSetLookup, type ComplianceValueSetLookup } from './complies-with-valueset.js';
+import type { ValueSetValidator } from './valueset-validator.js';
 
-const COMPLIES_WITH_EXT_URL =
-  'http://hl7.org/fhir/StructureDefinition/structuredefinition-compliesWithProfile';
-
-const BINDING_STRENGTH_RANK: Record<string, number> = {
-  required: 4,
-  extensible: 3,
-  preferred: 2,
-  example: 1,
-};
-
-interface DiffElement {
-  id?: string;
-  path?: string;
-  min?: number;
-  max?: string;
-  binding?: { strength?: string; valueSet?: string };
-  constraint?: Array<{ key?: string; expression?: string }>;
-  [k: string]: unknown;
-}
-
-type ObjectRecord = Record<string, unknown>;
+type Family = 'R4' | 'R5' | 'R6';
 
 export class CompliesWithValidator {
-  constructor(private sdLoader: StructureDefinitionLoader) {}
+  private readonly snapshots: SnapshotGenerator;
 
-  async validate(
-    sd: unknown,
-    fhirVersion: 'R4' | 'R5' | 'R6' = 'R4',
-  ): Promise<ValidationIssue[]> {
-    if (!isObjectRecord(sd) || sd.resourceType !== 'StructureDefinition') return [];
-    const claimed = extractClaimedProfileUrls(sd);
-    if (claimed.length === 0) return [];
+  constructor(private readonly loader: StructureDefinitionLoader, private readonly terminology?: ValueSetValidator) {
+    this.snapshots = new SnapshotGenerator(loader);
+  }
+
+  async validate(sd: unknown, family: Family = 'R4'): Promise<ValidationIssue[]> {
+    const claims = extractCompliesWithClaims(sd);
+    if (!claims.length) return [];
+    const source = sd as StructureDefinition;
+    const derived = await this.effectiveSnapshot(source, family);
+    const valueSets = complianceValueSetLookup(this.terminology, family);
 
     const issues: ValidationIssue[] = [];
-    for (const url of claimed) {
-      const loaded = await this.loadClaimedProfile(url, fhirVersion);
-      if (loaded.loadFailure) issues.push(loaded.loadFailure);
-      if (!loaded.structureDef) continue;
-      issues.push(...checkCompliance(sd, loaded.structureDef, url));
+    for (const canonical of claims) {
+      let target: StructureDefinition | null;
+      try {
+        target = await this.loader.loadReferencedProfile(canonical, source, family);
+      } catch (error: unknown) {
+        const issue = createProfileUnreadable({
+          profileUrl: canonical, resourceType: 'StructureDefinition', reason: 'claimed-profile', error,
+        });
+        issue.details = { ...(isRecord(issue.details) ? issue.details : {}), complianceStatus: 'unresolved',
+          reasons: [{ code: 'cw-target-unreadable', status: 'unresolved', path: 'StructureDefinition',
+            message: 'The claimed profile could not be read' }] };
+        issues.push(issue);
+        continue;
+      }
+      if (!target || !profileMatchesCanonical(target, canonical, family)) {
+        issues.push(claimIssue(canonical, [{
+          code: 'cw-target-unresolved', status: 'unresolved', path: 'StructureDefinition',
+          message: 'The claimed profile could not be resolved',
+        }]));
+        continue;
+      }
+
+      const base = await this.effectiveSnapshot(target, family);
+      const reasons: ComplianceReason[] = [];
+      if (source.type && target.type && source.type !== target.type) {
+        reasons.push({ code: 'cw-base-type-mismatch', status: 'fail', path: 'StructureDefinition.type',
+          message: `The type '${source.type}' does not comply with the claimed type '${target.type}'` });
+      }
+      for (const [side, basis] of [['derived', derived], ['claimed', base]] as const) {
+        if (!basis) {
+          reasons.push({ code: 'cw-snapshot-unverified', status: 'unknown', path: 'StructureDefinition.snapshot',
+            message: `The ${side} profile has no verified effective snapshot` });
+        } else if (basis.changed) {
+          reasons.push({ code: 'cw-snapshot-differs', status: 'information', path: 'StructureDefinition.snapshot',
+            message: `The rebuilt snapshot of the ${side} profile differs from its supplied snapshot` });
+        }
+      }
+      for (const profile of [source, target]) {
+        const elements = profile.differential?.element;
+        if (!Array.isArray(elements)) continue;
+        for (const element of elements) {
+          if (!Array.isArray(element?.constraint)) continue;
+          for (const key of conflictingConstraintKeys(element.constraint)) {
+            reasons.push({ code: 'cw-constraint-key-conflict', status: 'unknown',
+              path: element.id ?? element.path, message: `The differential contains conflicting definitions of constraint '${key}'` });
+          }
+        }
+      }
+      if (base && derived && !reasons.some(reason => reason.status === 'fail')) {
+        reasons.push(...await this.compareSnapshots(target, source, base.elements, derived.elements, family, valueSets));
+      }
+      issues.push(claimIssue(canonical, reasons));
     }
     return issues;
   }
 
-  /**
-   * A claim this validator cannot load is not a claim it can clear. The loader
-   * answers `null` when the profile is absent, so a throw is a different
-   * outcome and must not silently drop the compliance check.
-   */
-  private async loadClaimedProfile(
-    url: string,
-    fhirVersion: 'R4' | 'R5' | 'R6',
-  ): Promise<{ structureDef: StructureDefinition | null; loadFailure?: ValidationIssue }> {
+  private async effectiveSnapshot(sd: StructureDefinition, family: Family): Promise<{
+    elements: ElementDefinition[]; changed: boolean;
+  } | null> {
     try {
-      return { structureDef: await this.sdLoader.loadProfile(url, fhirVersion) };
-    } catch (error: unknown) {
+      const snapshot = sd.snapshot?.element;
+      const elements = await this.snapshots.generateSnapshot(sd, { fhirVersion: family, requireComplete: true });
+      if (!Array.isArray(elements) || !elements.length || elements.some(element => !element || typeof element.path !== 'string')) return null;
       return {
-        structureDef: null,
-        loadFailure: createProfileUnreadable({
-          profileUrl: url,
-          resourceType: 'StructureDefinition',
-          reason: 'claimed-profile',
-          error,
-        }),
+        elements,
+        changed: Array.isArray(snapshot) && snapshot.length > 0 && elements !== snapshot
+          && stableStringify(snapshot.map(comparisonFields)) !== stableStringify(elements.map(comparisonFields)),
       };
+    } catch {
+      return null;
     }
   }
-}
 
-function extractClaimedProfileUrls(sd: ObjectRecord): string[] {
-  const urls = new Set<string>();
-  const extensions = Array.isArray(sd.extension) ? sd.extension : [];
-  for (const ext of extensions) {
-    if (isObjectRecord(ext) &&
-        ext.url === COMPLIES_WITH_EXT_URL &&
-        typeof ext.valueCanonical === 'string') {
-      const canonical = ext.valueCanonical;
-      if (canonical) urls.add(canonical);
-    }
-  }
-  return [...urls];
-}
+  private async compareSnapshots(
+    base: StructureDefinition, derived: StructureDefinition, baseElements: ElementDefinition[],
+    derivedElements: ElementDefinition[], family: Family, valueSets: ComplianceValueSetLookup,
+  ): Promise<ComplianceReason[]> {
+    const baseById = indexById(baseElements);
+    const derivedById = indexById(derivedElements);
+    const reasons: ComplianceReason[] = [];
+    const optional = new Map<string, { slice: SliceRecord; scopes: string[] }>();
+    const unverifiedOptional = new Set<string>();
+    const sliceMatches = new Map<string, string[]>();
+    const partitionRoots = new Set<string>();
+    const resolveProfile = comparisonProfileLookup(this.loader, family);
+    const compareTypes: CompareTypes = (path, expected, actual) =>
+      compareElementTypes(path, expected, actual, base, derived, resolveProfile);
 
-function checkCompliance(
-  derived: ObjectRecord,
-  base: StructureDefinition,
-  claimedUrl: string,
-): ValidationIssue[] {
-  const baseElements = getStructureDefinitionElements(base);
-  const derivedElements = getStructureDefinitionElements(derived);
-
-  const baseById = indexById(baseElements);
-  const derivedById = indexById(derivedElements);
-
-  const reasons: string[] = [];
-
-  for (const [id, baseElem] of baseById) {
-    const derivedElem = derivedById.get(id);
-    const reportPath = baseElem.id || baseElem.path || '';
-    reasons.push(...cardinalityReasons(reportPath, baseElem, derivedElem));
-    reasons.push(...constraintReasons(baseElem, derivedElem));
-    reasons.push(...bindingStrengthReasons(reportPath, baseElem, derivedElem));
-    reasons.push(...bindingValueSetReasons(reportPath, baseElem, derivedElem, base, derived));
-    reasons.push(...patternFixedReasons(reportPath, baseElem, derivedElem));
-  }
-
-  for (const slicingDiff of diffSlicing(baseElements, derivedElements)) {
-    if (slicingDiff.rulesMismatchPath) {
-      reasons.push(describeRulesMismatch(slicingDiff));
-    }
-    for (const missing of slicingDiff.missingRequiredSlices) {
-      reasons.push(describeMissingRequiredSlice(missing));
-    }
-    if (slicingDiff.extraInClosedSlices.length > 0) {
-      const parent = slicingDiff.extraInClosedSlices[0].parentPath;
-      for (const extra of slicingDiff.extraInClosedSlices) {
-        reasons.push(describeExtraSlice(parent, extra));
+    for (const diff of diffSlicing(baseElements, derivedElements)) {
+      if (isProhibited(diff.derivedParentPath, derivedById)) continue;
+      const parent = derivedById.get(diff.derivedParentPath);
+      if (diff.rulesMismatchPath) reasons.push(failure('cw-slicing-rules-mismatch', diff.rulesMismatchPath, describeRulesMismatch(diff)));
+      if (diff.orderingReason && parent?.max !== '1') reasons.push(diff.orderingReason);
+      for (const slice of diff.missingRequiredSlices) {
+        addSliceProjection(sliceMatches, slice.id, []);
+        reasons.push(failure('cw-slice-required-missing', slice.id, describeMissingRequiredSlice(slice)));
+      }
+      for (const slice of diff.missingOptionalSlices) {
+        addSliceProjection(sliceMatches, slice.id, []);
+        if (excludesSliceType(slice, parent)) continue;
+        const closed = parent?.slicing?.rules === 'closed';
+        const reachable = closed ? diff.derivedSlices.filter(candidate =>
+          !isProhibited(candidate.id, derivedById) && slicesMayOverlap(slice, candidate)) : [];
+        if (closed && !reachable.length) continue;
+        const scopes = closed ? reachable.map(candidate => candidate.id) : [diff.derivedParentPath];
+        const existing = optional.get(slice.id);
+        if (existing) existing.scopes.push(...scopes);
+        else optional.set(slice.id, { slice, scopes });
+        if (sliceMaximumUnverified(slice, parent, reachable)) unverifiedOptional.add(slice.id);
+      }
+      for (const slice of diff.changedOptionalSlices) {
+        addSliceProjection(sliceMatches, slice.id, []);
+        reasons.push({ code: 'cw-slice-discriminator-unverified', status: 'unknown', path: slice.id,
+          message: `The derived slice at ${slice.id} no longer has verifiable membership for the claimed slice` });
+      }
+      for (const [path, matches] of diff.sliceMatches) {
+        addSliceProjection(sliceMatches, path, matches);
+        if (matches.length < 2) continue;
+        for (const match of matches) partitionRoots.add(match);
+        const branches = diff.derivedSlices.filter(slice => matches.includes(slice.id));
+        const outside = diff.derivedSlices.filter(slice => slice.max !== '0' && !matches.includes(slice.id));
+        const combined = partitionCardinality(parent, branches, outside);
+        const expected = baseById.get(path);
+        if (expected) reasons.push(...cardinalityComplianceReasons(path, expected, combined));
+      }
+      for (const slice of diff.extraInClosedSlices) {
+        if (!isProhibited(slice.id, derivedById)) reasons.push(failure('cw-slice-extra-closed', slice.id, describeExtraSlice(diff.parentPath, slice)));
       }
     }
-  }
 
-  if (reasons.length === 0) return [];
-  // Java emits a single OperationOutcome.issue per claimed profile, with
-  // every reason joined by " and ".
-  return [buildIssue(claimedUrl, reasons.join(' and '))];
+    for (const [path, expected] of baseById) {
+      for (const omitted of elementAncestors(path)) {
+        const scope = optional.get(omitted);
+        if (scope && !unverifiedOptional.has(omitted)
+          && await omittedSliceNeedsAssessment(path, expected, scope, derivedById, compareTypes)) {
+          unverifiedOptional.add(omitted);
+        }
+      }
+      for (const selectedPath of projectSlicePaths(path, sliceMatches)) {
+        const actual = derivedById.get(selectedPath);
+        if (isProhibited(selectedPath, derivedById, false)) continue;
+        if (!actual) {
+          if ((expected.min ?? 0) > 0 || hasAdditionalInvariant(expected, undefined)
+            || expected.binding?.valueSet || fixedAndPatternEntries(expected).length
+            || typeof expected.maxLength === 'number' || readTypes(expected.type).some(hasProfileRestriction)) {
+            reasons.push({ code: 'cw-element-unverified', status: 'unknown', path,
+              message: `The restrictions at ${path} could not be verified because the derived snapshot omits the element` });
+          }
+          continue;
+        }
+        if (!partitionRoots.has(selectedPath)) reasons.push(...cardinalityComplianceReasons(path, expected, actual));
+        if (actual.max === '0') continue;
+        reasons.push(...constraintReasons(path, expected, actual, derivedById));
+        for (const message of bindingStrengthReasons(path, expected, actual)) reasons.push(failure('cw-binding-strength-weaker', path, message));
+        reasons.push(...await bindingValueSetReasons(path, expected, actual, base, derived, valueSets));
+        reasons.push(...patternFixedReasons(path, expected, actual));
+        reasons.push(...maxLengthReasons(path, expected, actual));
+        reasons.push(...await compareTypes(path, expected, actual));
+      }
+    }
+    for (const path of unverifiedOptional) reasons.push({
+      code: 'cw-slice-unverified', status: 'unknown', path,
+      message: `Constraints on the omitted slice at ${path} could not be verified`,
+    });
+    return reasons;
+  }
 }
 
-function indexById(elements: DiffElement[]): Map<string, DiffElement> {
+function excludesSliceType(slice: SliceRecord, parent: DiffElement | undefined): boolean {
+  const discriminator = slice.discriminatorValues.find(value => value.type === 'type' && value.path === '$this');
+  if (!discriminator || !Array.isArray(parent?.type) || !parent.type.length) return false;
+  const sliceTypes = discriminator.value.split(',');
+  return parent.type.every(type => type && typeof type.code === 'string' && !sliceTypes.includes(type.code));
+}
+
+function sliceMaximumUnverified(
+  slice: SliceRecord, parent: DiffElement | undefined, reachable: SliceRecord[],
+): boolean {
+  if (reachable.length < 2 || !slice.max || slice.max === '*') return false;
+  return Math.min(maximumCount(parent?.max), totalSliceMaximum(reachable)) > maximumCount(slice.max);
+}
+
+function partitionCardinality(
+  parent: DiffElement | undefined, branches: SliceRecord[], outside: SliceRecord[],
+): { min: number; max: string } {
+  const minimum = Math.max(totalSliceMinimum(branches), (parent?.min ?? 0) - totalSliceMaximum(outside));
+  const maximum = Math.min(totalSliceMaximum(branches), maximumCount(parent?.max) - totalSliceMinimum(outside));
+  return { min: minimum, max: Number.isFinite(maximum) ? String(maximum) : '*' };
+}
+
+function totalSliceMinimum(slices: SliceRecord[]): number {
+  return slices.reduce((sum, slice) => sum + (slice.min ?? 0), 0);
+}
+
+function totalSliceMaximum(slices: SliceRecord[]): number {
+  return slices.reduce((sum, slice) => sum + maximumCount(slice.max), 0);
+}
+
+function cardinalityComplianceReasons(path: string, expected: DiffElement, actual: DiffElement): ComplianceReason[] {
+  return cardinalityReasons(path, expected, actual).map(message =>
+    failure(message.startsWith('The min') ? 'cw-cardinality-loosened-min' : 'cw-cardinality-widened-max', path, message));
+}
+
+function maximumCount(maximum: string | undefined): number {
+  const count = Number(maximum);
+  return Number.isFinite(count) ? count : Infinity;
+}
+
+type CompareTypes = (path: string, expected: DiffElement, actual: DiffElement) => Promise<ComplianceReason[]>;
+
+async function omittedSliceNeedsAssessment(
+  path: string, expected: DiffElement, { slice, scopes }: { slice: SliceRecord; scopes: string[] },
+  derived: ReadonlyMap<string, DiffElement>, compareTypes: CompareTypes,
+): Promise<boolean> {
+  const suffix = path.slice(slice.id.length);
+  for (const scope of scopes) {
+    const projectedPath = scope + suffix;
+    if (!isProhibited(projectedPath, derived)
+      && await projectedSliceNeedsAssessment(path, suffix, slice, expected, derived.get(projectedPath), compareTypes)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function projectedSliceNeedsAssessment(
+  path: string, suffix: string, slice: SliceRecord, expected: DiffElement, generic: DiffElement | undefined,
+  compareTypes: CompareTypes,
+): Promise<boolean> {
+  if (hasAdditionalInvariant(expected, generic)) return true;
+  if (isLooserSlicingRule(expected.slicing?.rules, generic?.slicing?.rules ?? 'open')) return true;
+  if (expected.slicing?.ordered && !generic?.slicing?.ordered && generic?.max !== '1') return true;
+  const relativePath = suffix.slice(1) || '$this';
+  const discriminators = slice.discriminatorValues.filter(value => value.path.replace(/^\$this\./, '') === relativePath);
+  const bindingOnlyDefinesMembership = discriminators.some(value =>
+    value.fhirType === 'ValueSet' && value.value === expected.binding?.valueSet);
+  if (!bindingOnlyDefinesMembership && expected.binding?.valueSet && (expected.binding.valueSet !== generic?.binding?.valueSet
+    || bindingStrengthReasons(path, expected, generic).length > 0)) return true;
+  if (!discriminators.some(value => value.type === 'exists')
+    && ((expected.min ?? 0) > (generic?.min ?? 0) || cardinalityReasons(path, expected, generic).length)) return true;
+  const fixedDefinesMembership = discriminators.some(value =>
+    value.fhirType !== 'ValueSet' && (value.type === 'value' || value.type === 'pattern'));
+  if (!fixedDefinesMembership && patternFixedReasons(path, expected, generic ?? {}).length) return true;
+  if (maxLengthReasons(path, expected, generic ?? {}).length) return true;
+
+  const expectedTypes = readTypes(expected.type);
+  if (!expectedTypes.length) return false;
+  const genericTypes = readTypes(generic?.type);
+  if (!generic || !genericTypes.length) return expectedTypes.some(hasProfileRestriction);
+  // A type discriminator selects the relevant alternatives. Profiles on
+  // those alternatives still constrain the instances selected by that type.
+  const typeLocal = discriminators.some(value => value.type === 'type');
+  const possibleTypes = typeLocal
+    ? genericTypes.filter(type => expectedTypes.some(allowed => type.code === allowed.code))
+    : genericTypes;
+  return possibleTypes.length > 0 && (await compareTypes(path, expected, { ...generic, type: possibleTypes })).length > 0;
+}
+
+function claimIssue(canonical: string, reasons: ComplianceReason[]): ValidationIssue {
+  const violations = reasons.filter(reason => reason.status === 'fail');
+  const unresolved = reasons.some(reason => reason.status === 'unresolved');
+  const unknown = reasons.some(reason => reason.status === 'unknown');
+  const status = violations.length ? 'fail' : unresolved ? 'unresolved' : unknown ? 'unknown' : 'pass';
+  let suffix = 'pass';
+  let message = `The assessed rules comply with claimed profile '${canonical}'`;
+  if (status === 'fail') {
+    suffix = 'violation';
+    message = `This profile does not comply with claimed profile '${canonical}' because: ${violations.map(reason => reason.message).join(' and ')}`;
+  } else if (status !== 'pass') {
+    suffix = unresolved ? 'unresolved' : 'unverified';
+    const reason = reasons.find(item => item.status === status);
+    message = `Compliance with '${canonical}' could not be verified: ${reason?.message}`;
+  }
+  return createValidationIssue({
+    code: `sd-complies-with-${suffix}`, resourceType: 'StructureDefinition', path: 'StructureDefinition',
+    customMessage: message, severityOverride: violations.length || unresolved ? 'error' : unknown ? 'warning' : 'information',
+    details: {
+      ...profileCanonicalMetadata(canonical), complianceStatus: status, reasons,
+      ...(unresolved || unknown ? { validationStatus: 'incomplete' } : {}),
+    },
+  });
+}
+
+function failure(code: string, path: string, message: string): ComplianceReason {
+  return { code, status: 'fail', path, message };
+}
+
+function indexById(elements: ElementDefinition[]): Map<string, DiffElement> {
   const map = new Map<string, DiffElement>();
-  for (const el of elements) {
-    const key = typeof el.id === 'string'
-      ? el.id
-      : typeof el.path === 'string' ? el.path : undefined;
-    if (!key) continue;
-    if (!map.has(key)) map.set(key, el);
+  for (const element of elements) {
+    const id = element.id ?? element.path;
+    if (!map.has(id)) map.set(id, element);
   }
   return map;
 }
 
-function cardinalityReasons(
-  path: string,
-  base: DiffElement,
-  derived: DiffElement | undefined,
-): string[] {
-  const out: string[] = [];
-  if (typeof base.min === 'number') {
-    // max="0" prohibits the element, which forces the effective min to 0
-    // even when the derived differential omits an explicit min override.
-    const derivedMin = derived?.max === '0'
-      ? 0
-      : (typeof derived?.min === 'number' ? derived.min : undefined);
-    if (derivedMin !== undefined && derivedMin < base.min) {
-      out.push(
-        `The min value of '${derivedMin}' on the path ${path} does not comply with the value '${base.min}' from the claimed profile`,
-      );
-    }
-  }
-  if (typeof base.max === 'string' && base.max.length > 0) {
-    const derivedMax = typeof derived?.max === 'string' ? derived.max : undefined;
-    if (derivedMax !== undefined && !isMaxAtLeastAsTight(derivedMax, base.max)) {
-      out.push(
-        `The max value of '${derivedMax}' on the path ${path} does not comply with the value '${base.max}' from the claimed profile`,
-      );
-    }
-  }
-  return out;
+function isProhibited(path: string, elements: ReadonlyMap<string, DiffElement>, includeSelf = true): boolean {
+  return Boolean(findElementAncestor(path, id => (includeSelf || id !== path) && elements.get(id)?.max === '0'));
 }
 
-function isMaxAtLeastAsTight(derivedMax: string, baseMax: string): boolean {
-  if (baseMax === '*') return true;
-  const baseN = parseInt(baseMax, 10);
-  if (Number.isNaN(baseN)) return true;
-  if (derivedMax === '*') return false;
-  const derivedN = parseInt(derivedMax, 10);
-  if (Number.isNaN(derivedN)) return false;
-  return derivedN <= baseN;
+function comparisonFields(element: ElementDefinition): Record<string, unknown> {
+  const { id, path, min, max, maxLength, type, constraint, binding, slicing, sliceName } = element;
+  return { id, path, min, max, maxLength, type, constraint: constraint?.map(({ key, expression, severity }) => ({ key, expression, severity })),
+    binding: binding && { strength: binding.strength, valueSet: binding.valueSet }, slicing, sliceName,
+    ...Object.fromEntries(fixedAndPatternEntries(element)) };
 }
 
-function constraintReasons(
-  base: DiffElement,
-  derived: DiffElement | undefined,
-): string[] {
-  if (!Array.isArray(base.constraint) || base.constraint.length === 0) return [];
-  const derivedKeys = new Set(
-    (derived?.constraint || []).map((c) => c?.key).filter(Boolean) as string[],
-  );
-  const out: string[] = [];
-  for (const c of base.constraint) {
-    if (!c?.key || derivedKeys.has(c.key)) continue;
-    const label = c.expression || c.key;
-    out.push(`The constraint '${label}' is defined in the claimed profile, but missing`);
-  }
-  return out;
-}
-
-function bindingStrengthReasons(
-  path: string,
-  base: DiffElement,
-  derived: DiffElement | undefined,
-): string[] {
-  const baseStrength = base.binding?.strength;
-  const derivedStrength = derived?.binding?.strength;
-  if (!baseStrength || !derivedStrength) return [];
-  const baseRank = BINDING_STRENGTH_RANK[baseStrength];
-  const derivedRank = BINDING_STRENGTH_RANK[derivedStrength];
-  if (!baseRank || !derivedRank) return [];
-  if (derivedRank >= baseRank) return [];
-  return [`The binding.strength value of '${derivedStrength.toUpperCase()}' on the path ${path} does not comply with the value '${baseStrength.toUpperCase()}' from the claimed profile`];
-}
-
-/**
- * Binding-valueSet compliance check (cw-binding-superset / subset).
- *
- * Java's full check intersects the two ValueSet expansions and rejects
- * when the derived expansion contains codes not in the base expansion.
- * For inline/contained ValueSets with simple concept lists, Records can
- * make that subset decision directly. If either side needs full expansion
- * (filters, compose imports, entire CodeSystems), it falls back to the
- * conservative URL inequality signal.
- */
-function bindingValueSetReasons(
-  path: string,
-  base: DiffElement,
-  derived: DiffElement | undefined,
-  baseSd: StructureDefinition,
-  derivedSd: ObjectRecord,
-): string[] {
-  const baseStrength = base.binding?.strength;
-  const baseValueSet = base.binding?.valueSet;
-  const derivedValueSet = derived?.binding?.valueSet;
-  if (!baseStrength || !baseValueSet || !derivedValueSet) return [];
-  if (derived?.binding?.strength !== baseStrength) return [];
-  // Only enforce on bindings strong enough to constrain the instance.
-  if (baseStrength !== 'required' && baseStrength !== 'extensible') return [];
-  // Strip version anchors (`|<version>`) so `vs|1.0.0` and `vs|2.0.0`
-  // count as the same canonical for compliance purposes.
-  const baseCanonical = baseValueSet.split('|')[0];
-  const derivedCanonical = derivedValueSet.split('|')[0];
-  if (baseCanonical === derivedCanonical) return [];
-
-  const baseCodes = resolveLocalValueSetCodes(baseValueSet, baseSd);
-  const derivedCodes = resolveLocalValueSetCodes(derivedValueSet, derivedSd);
-  if (baseCodes && derivedCodes) {
-    const extraCodes = [...derivedCodes].filter(code => !baseCodes.has(code));
-    if (extraCodes.length === 0) return [];
-    return [`The valueSet ${derivedValueSet} includes codes not allowed in the claimed profile which has value set ${baseValueSet} (codes: ${formatCodeList(extraCodes)})`];
-  }
-
-  return [`The binding.valueSet value of '${derivedValueSet}' on the path ${path} does not comply with the value '${baseValueSet}' from the claimed profile`];
-}
-
-function patternFixedReasons(
-  path: string,
-  base: DiffElement,
-  derived: DiffElement | undefined,
-): string[] {
-  if (!derived) return [];
-  // Only CodeableConcept pattern/fixed comparisons are needed for the
-  // current conformance fixtures; other types fall through silently.
-  const basePattern =
-    base.patternCodeableConcept ?? base.fixedCodeableConcept;
-  const derivedPattern =
-    derived.patternCodeableConcept ?? derived.fixedCodeableConcept;
-  if (!basePattern || !derivedPattern) return [];
-  if (codeableConceptComplies(derivedPattern, basePattern)) return [];
-  return [`The pattern value of '${formatCodeableConcept(derivedPattern)}' on the path ${path} does not comply with the value '${formatCodeableConcept(basePattern)}' from the claimed profile`];
-}
-
-function buildIssue(claimedUrl: string, reason: string): ValidationIssue {
-  return createValidationIssue({
-    code: 'sd-complies-with-violation',
-    path: 'StructureDefinition',
-    resourceType: 'StructureDefinition',
-    customMessage:
-      `This profile does not comply with claimed profile '${claimedUrl}' because: ${reason}`,
-    severityOverride: 'error',
-  });
-}
-
-function getStructureDefinitionElements(sd: unknown): DiffElement[] {
-  if (!isObjectRecord(sd)) return [];
-  const snapshot = isObjectRecord(sd.snapshot) ? sd.snapshot : null;
-  const differential = isObjectRecord(sd.differential) ? sd.differential : null;
-  const elements = Array.isArray(snapshot?.element)
-    ? snapshot.element
-    : Array.isArray(differential?.element) ? differential.element : [];
-  return elements.filter(isObjectRecord);
-}
-
-function isObjectRecord(value: unknown): value is ObjectRecord {
+function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

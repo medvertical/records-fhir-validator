@@ -1,9 +1,17 @@
-import { promises as fs, type Dirent } from 'fs';
+import { preparedPackageCatalog } from './package-catalog-preparation.js';
+import { promises as fs } from 'fs';
 import * as path from 'path';
 import type { StructureDefinition } from './structure-definition-types.js';
 import { logger } from '../logger.js';
 import { recordProfilePackageProvenance } from '../package/canonical-pin-provenance.js';
 import { matchesPackageVersionPin } from './sd-loader-package-version-pin.js';
+import {
+  buildLocalProfileCacheKey,
+  needsPreparationBasisRefresh,
+  resolveCachedLocalProfile,
+  type LocalProfileMatch,
+} from './sd-loader-verified-local-cache.js';
+export { needsPreparationBasisRefresh };
 import { crossVersionExtensionSourceRelease, isPartialCanonicalVersion, parseProfileCanonical } from './sd-loader-version-utils.js';
 import {
   loadPackageProfileIndex,
@@ -140,8 +148,14 @@ export async function loadFromLocalCache(
     const request: CanonicalRequest = { targetUrl, targetVersion, resourceType, fhirVersion, packageVersionPins, indexCache };
     const preferred = (packageName: string) =>
       isRelevantPackage(packageName, targetUrl, fhirVersion, selectedCorePackageId);
-
-    return await searchPackageSources(packageSources, request, preferred, url);
+    const localKey = buildLocalProfileCacheKey(url, fhirVersion, selectedCorePackageId, packageVersionPins, packageSources);
+    return await resolveCachedLocalProfile(
+      localKey,
+      indexCache.verifiedLocalProfiles,
+      packageSources,
+      () => searchPackageSources(packageSources, request, preferred, url),
+      packageDirectory => indexCache.invalidateDirectory(packageDirectory),
+    );
   } catch (error) {
     logger.error(
       '[SDLoader] Local profile cache load failed',
@@ -156,11 +170,14 @@ async function searchPackageSources(
   request: CanonicalRequest,
   preferred: (packageName: string) => boolean,
   url: string,
-): Promise<StructureDefinition | null> {
-  let best: { sd: StructureDefinition; packageName: string; packageDirectory: string } | null = null;
+): Promise<LocalProfileMatch | null> {
+  let best: LocalProfileMatch | null = null;
   for (const source of packageSources) {
     try {
-      const entries = await fs.readdir(source, { withFileTypes: true });
+      const entries = await preparedPackageCatalog(`directory:${path.resolve(source)}`, async () =>
+        (await fs.readdir(source, { withFileTypes: true }))
+          .filter(entry => entry.isDirectory() || entry.isSymbolicLink())
+          .map(entry => ({ name: entry.name })));
       // The name heuristics route a canonical to the package that owns it;
       // one they send elsewhere (ig.fhir.de/igs/medication is not
       // de.basisprofil) is still found in whichever package declares it.
@@ -179,7 +196,7 @@ async function searchPackageSources(
         );
         if (!isPartialCanonicalVersion(request.targetVersion, request.fhirVersion)) {
           recordProfilePackageProvenance(match.sd, match.packageName, match.packageDirectory);
-          return match.sd;
+          return match;
         }
         const selected = selectBetterUnversionedProfile(
           best ? { sd: best.sd, sourceName: best.packageName } : null,
@@ -192,7 +209,7 @@ async function searchPackageSources(
     }
   }
   if (best) recordProfilePackageProvenance(best.sd, best.packageName, best.packageDirectory);
-  return best?.sd ?? null;
+  return best;
 }
 
 interface CanonicalRequest {
@@ -206,15 +223,14 @@ interface CanonicalRequest {
 
 async function findInPackages(
   source: string,
-  entries: Dirent[],
+  entries: Array<{ name: string }>,
   accepts: (packageName: string) => boolean,
   request: CanonicalRequest,
-): Promise<{ sd: StructureDefinition; packageName: string; packageDirectory: string } | null> {
+): Promise<LocalProfileMatch | null> {
   const { targetUrl, targetVersion, resourceType, fhirVersion, packageVersionPins, indexCache } = request;
   let sourceMatch: IndexedProfile | null = null;
   let sourceMatchDirectory = "";
   for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
     if (!matchesPackageVersionPin(entry.name, packageVersionPins)) continue;
     if (!accepts(entry.name)) continue;
 
@@ -231,7 +247,15 @@ async function findInPackages(
           ?? await loadPackageProfileIndex(packagePath, entry.name, resourceType, indexCache);
         const exact = selectExactProfile(index, targetUrl, targetVersion, fhirVersion, packageVersionPins);
         if (exact) {
-          if (targetVersion && !isPartialCanonicalVersion(targetVersion, fhirVersion)) return { sd: exact.sd, packageName: entry.name, packageDirectory: packagePath };
+          if (targetVersion && !isPartialCanonicalVersion(targetVersion, fhirVersion)) {
+            return {
+              sd: exact.sd,
+              packageName: entry.name,
+              packageDirectory: packagePath,
+              filename: exact.sourceName.slice(entry.name.length + 1),
+              sha256: exact.sha256,
+            };
+          }
           const selected: IndexedProfile | null = selectBetterUnversionedProfile(sourceMatch, exact);
           if (selected !== sourceMatch) sourceMatchDirectory = packagePath;
           sourceMatch = selected;
@@ -250,6 +274,14 @@ async function findInPackages(
       }
     }
   }
-  return sourceMatch ? { sd: sourceMatch.sd, packageName: sourceMatch.sourceName.split('/')[0], packageDirectory: sourceMatchDirectory } : null;
+  if (!sourceMatch) return null;
+  const packageName = sourceMatch.sourceName.split('/')[0];
+  return {
+    sd: sourceMatch.sd,
+    packageName,
+    packageDirectory: sourceMatchDirectory,
+    filename: sourceMatch.sourceName.slice(packageName.length + 1),
+    sha256: sourceMatch.sha256,
+  };
 }
 

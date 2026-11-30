@@ -78,24 +78,16 @@ function partialValueSet(): ValueSet {
 
 describe('ValueSet filtered include server delegation', () => {
   let tempDir: string;
-  let previousCachePath: string | undefined;
 
   beforeEach(async () => {
     vi.resetModules();
-    previousCachePath = process.env.FHIR_PACKAGE_CACHE_PATH;
     tempDir = await mkdtemp(path.join(os.tmpdir(), 'records-filtered-vs-'));
-    process.env.FHIR_PACKAGE_CACHE_PATH = tempDir;
     await writePackage(tempDir, filteredValueSet());
     await writePackage(tempDir, unsupportedFilteredValueSet());
     await writePackage(tempDir, partialValueSet());
   });
 
   afterEach(async () => {
-    if (previousCachePath === undefined) {
-      delete process.env.FHIR_PACKAGE_CACHE_PATH;
-    } else {
-      process.env.FHIR_PACKAGE_CACHE_PATH = previousCachePath;
-    }
     vi.doUnmock('axios');
     await rm(tempDir, { recursive: true, force: true });
   });
@@ -117,7 +109,7 @@ describe('ValueSet filtered include server delegation', () => {
     });
 
     const { ValueSetValidator } = await import('../valueset-validator');
-    const validator = new ValueSetValidator();
+    const validator = new ValueSetValidator(undefined, undefined, [tempDir]);
     validator.clearCache();
     validator.setResolutionConfig({
       strategy: 'local-first',
@@ -181,7 +173,7 @@ describe('ValueSet filtered include server delegation', () => {
     });
 
     const { ValueSetValidator } = await import('../valueset-validator');
-    const validator = new ValueSetValidator();
+    const validator = new ValueSetValidator(undefined, undefined, [tempDir]);
     validator.clearCache();
     validator.setResolutionConfig({
       strategy: 'local-first',
@@ -234,7 +226,7 @@ describe('ValueSet filtered include server delegation', () => {
     });
 
     const { ValueSetValidator } = await import('../valueset-validator');
-    const validator = new ValueSetValidator();
+    const validator = new ValueSetValidator(undefined, undefined, [tempDir]);
     validator.setResolutionConfig({
       strategy: 'server-first',
       servers: [{
@@ -297,7 +289,7 @@ describe('ValueSet filtered include server delegation', () => {
     });
 
     const { ValueSetValidator } = await import('../valueset-validator');
-    const validator = new ValueSetValidator();
+    const validator = new ValueSetValidator(undefined, undefined, [tempDir]);
     validator.clearCache();
     validator.setResolutionConfig({
       strategy: 'local-first',
@@ -332,7 +324,7 @@ describe('ValueSet filtered include server delegation', () => {
     });
 
     const { ValueSetValidator } = await import('../valueset-validator');
-    const validator = new ValueSetValidator();
+    const validator = new ValueSetValidator(undefined, undefined, [tempDir]);
     validator.clearCache();
     validator.setResolutionConfig({
       strategy: 'local-first',
@@ -385,7 +377,7 @@ describe('ValueSet filtered include server delegation', () => {
     });
 
     const { ValueSetValidator } = await import('../valueset-validator');
-    const validator = new ValueSetValidator();
+    const validator = new ValueSetValidator(undefined, undefined, [tempDir]);
     validator.clearCache();
     validator.setResolutionConfig({
       strategy: 'local-first',
@@ -417,7 +409,7 @@ describe('ValueSet filtered include server delegation', () => {
     });
 
     const { ValueSetValidator } = await import('../valueset-validator');
-    const validator = new ValueSetValidator();
+    const validator = new ValueSetValidator(undefined, undefined, [tempDir]);
     validator.clearCache();
     validator.setResolutionConfig({
       strategy: 'local-first',
@@ -453,7 +445,7 @@ describe('ValueSet filtered include server delegation', () => {
     });
 
     const { ValueSetValidator } = await import('../valueset-validator');
-    const validator = new ValueSetValidator();
+    const validator = new ValueSetValidator(undefined, undefined, [tempDir]);
     validator.clearCache();
     validator.setResolutionConfig({
       strategy: 'local-first',
@@ -489,7 +481,7 @@ describe('ValueSet filtered include server delegation', () => {
     });
 
     const { ValueSetValidator } = await import('../valueset-validator');
-    const validator = new ValueSetValidator();
+    const validator = new ValueSetValidator(undefined, undefined, [tempDir]);
     validator.clearCache();
     validator.setResolutionConfig({
       strategy: 'local-first',

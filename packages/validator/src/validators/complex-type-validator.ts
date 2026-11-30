@@ -1,6 +1,8 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import type { TypeValidator } from './type-validator.js';
 import { ValueSetValidator, type TerminologyResolutionConfig } from './valueset-validator.js';
+import type { ValueSetPackageLoader } from './valueset-package-loader.js';
+import type { ValueSetLoaderLike } from './slice-info-extractor.js';
 import type { StructureDefinition, ElementDefinition } from '../core/structure-definition-types.js';
 import type { StructureDefinitionLoader } from '../core/structure-definition-loader.js';
 import { logger } from '../logger.js';
@@ -62,15 +64,16 @@ export class ComplexTypeValidator {
             // A concrete choice property (`valueQuantity`) already names its type;
             // key-shape matching across all value[x] candidates may otherwise pick
             // a wrong lookalike (e.g. `{value: 2}` matching `uuid.value`).
-            const effectiveTypes = narrowChoiceTypeForConcreteSegment(
+            if (typeof value !== 'object' || value === null) return issues;
+            const effectiveTypes = elementDef.type.length === 1 ? elementDef.type : narrowChoiceTypeForConcreteSegment(
                 elementDef,
                 elementDef.path?.split('.').pop() ?? '',
                 (basePath.split('.').pop() ?? '').replace(/\[\d+\]$/, ''),
             ).type ?? elementDef.type;
-            const primaryType = await this.definitionResolver.resolveMatchingType(value, effectiveTypes, fhirVersion);
+            const primaryType = effectiveTypes.length === 1 ? effectiveTypes[0]
+                : await this.definitionResolver.resolveMatchingType(value, effectiveTypes, fhirVersion);
             if (!primaryType) return issues;
             if (isPrimitiveType(primaryType.code)) return issues;
-            if (typeof value !== 'object' || value === null) return issues;
             if (shouldSkipComplexDeepValidation(basePath)) return issues;
 
             basePath = rewriteChoiceTypeBasePath(basePath, primaryType.code);
@@ -132,10 +135,22 @@ export class ComplexTypeValidator {
             );
             if (!effectiveElements) return issues;
 
-            const selectBinding = createProfileBindingSelector({ profile: parentStructureDef, rootResource, basePath, value, fhirVersion, loader: this.sdLoader });
+            const selectBinding = createProfileBindingSelector({
+                profile: parentStructureDef,
+                rootResource,
+                basePath,
+                value,
+                fhirVersion,
+                loader: this.sdLoader,
+                valueSetLoader: this.getSliceValueSetLoader(fhirVersion),
+            });
 
+            const typePrefix = `${primaryType.code}.`;
+            const proto = Object.getPrototypeOf(value);
+            const isPlainRecord = proto === Object.prototype || proto === null;
             for (const [elementPath, subElementDef] of effectiveElements.entries()) {
                 if (subElementDef.path === primaryType.code) continue;
+                if (isPlainRecord && isAbsentOptionalDirectProperty(value, elementPath, typePrefix, subElementDef)) continue;
                 const subIssues = await validateComplexTypeSubElement({
                     value,
                     elementPath,
@@ -165,4 +180,34 @@ export class ComplexTypeValidator {
         return issues;
     }
 
+    private getSliceValueSetLoader(fhirVersion: 'R4' | 'R5' | 'R6'): ValueSetLoaderLike | null {
+        const loader = this.valueSetValidator.getDefinitionLookup?.().packageLoader as Partial<ValueSetPackageLoader> | undefined;
+        if (typeof loader?.loadValueSet !== 'function') return null;
+        return {
+            loadValueSet: async (url: string) => {
+                const codes = await loader.loadValueSet!(url, fhirVersion);
+                if (!codes || codes.length === 0) return null;
+                if (typeof loader.hasIncompleteExpansion === 'function' && await loader.hasIncompleteExpansion(url, fhirVersion)) return null;
+                if (typeof loader.getUnenumerableSystemIncludes === 'function' && (await loader.getUnenumerableSystemIncludes(url, fhirVersion)).length > 0) return null;
+                if (typeof loader.getIncludeConceptFilters === 'function' && (await loader.getIncludeConceptFilters(url, fhirVersion)).length > 0) return null;
+                return codes;
+            },
+        };
+    }
+
+}
+
+function isAbsentOptionalDirectProperty(
+    value: object,
+    elementPath: string,
+    typePrefix: string,
+    subElementDef: ElementDefinition,
+): boolean {
+    if ((subElementDef.min ?? 0) !== 0 || !elementPath.startsWith(typePrefix)) return false;
+    const directName = elementPath.slice(typePrefix.length);
+    return !directName.includes('.')
+        && !directName.includes('[')
+        && !directName.includes(':')
+        && !(directName in value)
+        && !(`_${directName}` in value);
 }

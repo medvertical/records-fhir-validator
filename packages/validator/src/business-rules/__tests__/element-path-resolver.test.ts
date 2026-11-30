@@ -525,6 +525,16 @@ describe('Element Path Resolver', () => {
         expect(targets[2].value).toBe('email');
       });
 
+      it('preserves the innermost explicit index when a relative path expands an outer array', () => {
+        const patient = { resourceType: 'Patient', contact: [
+          { telecom: [{ system: 'phone' }] }, { telecom: [{ system: 'email' }] },
+        ] };
+        expect(getValidationTargets(patient, 'contact.telecom[00].system')).toEqual([
+          { value: 'phone', fullPath: 'contact[0].telecom[0].system', contextPath: 'contact[0].telecom[0]', isArrayElement: true, arrayIndex: 0 },
+          { value: 'email', fullPath: 'contact[1].telecom[0].system', contextPath: 'contact[1].telecom[0]', isArrayElement: true, arrayIndex: 0 },
+        ]);
+      });
+
       it('should handle empty arrays', () => {
         const patient = {
           resourceType: 'Patient',

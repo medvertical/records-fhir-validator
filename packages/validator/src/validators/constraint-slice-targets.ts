@@ -57,6 +57,7 @@ function indexSliceChildPatterns(
   slicesById: Map<string, ElementDefinition[]>,
 ): Map<string, SliceChildPattern[]> {
   const children = new Map<string, SliceChildPattern[]>();
+  if (slicesById.size === 0) return children;
   for (const candidate of elements) {
     if (!isElementDefinition(candidate) || typeof candidate.id !== 'string') continue;
     const parents: Array<{ id: string; relativePath: string }> = [];

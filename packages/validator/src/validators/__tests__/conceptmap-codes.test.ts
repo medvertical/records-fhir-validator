@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadConceptMapCodeSystems } from '../conceptmap-resource-validator';
 import { TerminologyResourceValidator } from '../terminology-resource-validator';
 import { ValueSetCache } from '../valueset-cache';
+import { ValueSetPackageResourceAccess } from '../valueset-package-resource-access';
 
 // Core example cm-administrative-gender-v3 maps 'unknown' to 'UNK', which
 // v3-AdministrativeGender does not define (F, M, UN).
@@ -27,7 +28,7 @@ const genderMap = conceptMap({
 describe('ConceptMap codes', () => {
   const roots: string[] = [];
   afterEach(async () => {
-    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
     await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })));
   });
 
@@ -63,7 +64,9 @@ describe('ConceptMap codes', () => {
     const unnamed = validatorWith().validate(conceptMap({ element: [{ code: 'a', target: [{ code: 'b' }] }] }));
     const snomed = validatorWith().validate(conceptMap({ source: FHIR_GENDER, target: 'http://snomed.info/sct', element: [] }));
 
-    expect(fragment).toEqual([]);
+    expect(fragment.map(issue => [issue.code, issue.severity])).toEqual([
+      ['tx-conceptmap-target-incomplete', 'warning'],
+    ]);
     expect(unnamed.map(issue => [issue.code, issue.severity])).toEqual([
       ['tx-conceptmap-source-missing', 'warning'],
       ['tx-conceptmap-target-missing', 'warning'],
@@ -79,7 +82,7 @@ describe('ConceptMap codes', () => {
     await writeFile(join(packageDir, 'package.json'), JSON.stringify({ name: 'hl7.terminology.r4', version: '9.9.9', fhirVersions: ['4.0.1'] }));
     await writeFile(join(packageDir, 'CodeSystem-v3-AdministrativeGender.json'),
       JSON.stringify(codeSystem(V3_GENDER, 'complete', [['F', 'Female'], ['M', 'Male'], ['UN', 'Undifferentiated']])));
-    vi.stubEnv('FHIR_PACKAGE_CACHE_PATH', root);
+    vi.spyOn(ValueSetPackageResourceAccess.prototype, 'getPackageDirectories').mockReturnValue([root]);
 
     const codeSystems = await loadConceptMapCodeSystems(genderMap, 'R4');
     const issues = new TerminologyResourceValidator(new ValueSetCache()).validate(genderMap, 'R4', codeSystems);

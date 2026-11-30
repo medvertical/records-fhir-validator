@@ -169,9 +169,7 @@ async function validateExtensionUrlRules({
   } else if (!isNested && url.includes('|')) {
     issues.push(...createVersionedUrlIssues(url, path, resourceType));
   } else if (!isNested && !knownUrls.has(url) && shouldReportUnresolvableExtensionUrl(url)) {
-    // `undetermined` means the loader failed, which says nothing about whether
-    // the extension exists. Reporting it here would accuse a valid extension —
-    // an error for a modifierExtension — on the strength of an outage.
+    // A failed lookup establishes neither absence nor successful validation.
     const resolution = await resolveExtensionUrl(url, context.fhirVersion);
     const unsupportedRelease = resolution === 'unresolvable' ? unsupportedCrossVersionRelease(url) : undefined;
     const resolvable = resolution === 'resolvable'
@@ -185,6 +183,14 @@ async function validateExtensionUrlRules({
       }));
     } else if (!resolvable && resolution !== 'undetermined') {
       issues.push(createUnresolvedExtensionIssue(url, extensionType, path, resourceType));
+    } else if (!resolvable) {
+      issues.push(createValidationIssue({
+        code: 'profile-extension-validation-error', path, resourceType,
+        severityOverride: extensionType === 'modifierExtension' ? 'error' : 'information',
+        customMessage: `The definition of ${extensionType} ${url} could not be checked because its loader failed. Extension conformance remains undetermined.`,
+        details: { checkOutcome: 'execution-failure', validationComplete: false, validationStatus: 'incomplete',
+          reason: 'extension-resolution-undetermined', extensionType, url },
+      }));
     }
   }
   if (url && !isNested) {
@@ -214,6 +220,11 @@ function createUnresolvedExtensionIssue(
     resourceType,
     messageParams: { url },
     severityOverride: 'error',
+    details: { checkOutcome: 'unverified', validationComplete: false, validationStatus: 'incomplete',
+      reason: 'extension-definition-unavailable', extensionType, url },
+    ...(!isModifier && {
+      customMessage: `The definition of extension ${url} is unavailable in the selected profile sources; its conformance could not be determined. Verify its StructureDefinition or package availability.`,
+    }),
     ...(isModifier && {
       customMessage: `The modifier extension ${url} could not be resolved; unrecognised modifier extensions cannot be safely ignored — verify its StructureDefinition or package availability`,
     }),

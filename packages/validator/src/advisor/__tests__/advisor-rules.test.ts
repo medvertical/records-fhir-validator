@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { applyAdvisorRules, type AdvisorRule } from '../advisor-rules';
+import { applyAdvisorRules, convertGematikRules, type AdvisorRule } from '../advisor-rules';
 import type { ValidationIssue } from '@records-fhir/validation-types';
 
 const issue = (overrides: Partial<ValidationIssue> = {}): ValidationIssue => ({
@@ -173,5 +173,138 @@ describe('applyAdvisorRules', () => {
       issueCode: 'test-code',
       action: 'message-override',
     }]);
+  });
+
+  it('normalizes info and information severity aliases during rule matching', () => {
+    const infoRule: AdvisorRule = {
+      id: 'match-information',
+      action: 'suppress',
+      match: { severity: 'information', code: 'test-code' },
+      enabled: true,
+    };
+    const shortRule: AdvisorRule = {
+      id: 'match-info',
+      action: 'suppress',
+      match: { severity: 'info', code: 'test-code' },
+      enabled: true,
+    };
+
+    expect(applyAdvisorRules([issue({ severity: 'info' })], [infoRule]).suppressedCount).toBe(1);
+    expect(applyAdvisorRules([issue({ severity: 'information' })], [shortRule]).suppressedCount).toBe(1);
+    expect(applyAdvisorRules([issue({ severity: 'warning' })], [infoRule]).suppressedCount).toBe(0);
+  });
+
+  it('matches issue paths via pathRegex', () => {
+    const regexRule: AdvisorRule = {
+      id: 'path-regex',
+      action: 'suppress',
+      match: { pathRegex: '^DocumentReference\\.content\\[\\d+\\]\\.format$' },
+      enabled: true,
+    };
+
+    const result = applyAdvisorRules([
+      issue({ path: 'DocumentReference.content[0].format' }),
+      issue({ path: 'DocumentReference.content[12].format' }),
+      issue({ path: 'DocumentReference.content[0].attachment' }),
+    ], [regexRule]);
+
+    expect(result.suppressedCount).toBe(2);
+    expect(result.resultIssues).toHaveLength(1);
+    expect(result.resultIssues[0].path).toBe('DocumentReference.content[0].attachment');
+  });
+});
+
+describe('convertGematikRules', () => {
+  it('converts gematik RefV v3.x validationOptions.messageTransformations including Unknown_Code_in_Version', () => {
+    const rules = convertGematikRules({
+      configSpecVersion: '3.0',
+      validationOptions: {
+        validationMessagesFilterStrategy: 'KEEP_ALL',
+        profileValidityPeriodCheckStrategy: 'VALIDATE',
+        messageTransformations: [
+          {
+            severityLevelFrom: 'error',
+            severityLevelTo: 'info',
+            locatorString: 'http://hl7.org/fhir/encounter-status#finished',
+            messageId: 'Unknown_Code_in_Version',
+          },
+          {
+            severityLevelFrom: 'warning',
+            severityLevelTo: 'ignore',
+            locatorString: 'http://TA1.abda.de',
+          },
+        ],
+      },
+    });
+
+    expect(rules).toHaveLength(2);
+    expect(rules[0]).toMatchObject({
+      id: 'gematik-1',
+      action: 'override-severity',
+      origin: 'pack',
+      match: {
+        severity: 'error',
+        message: 'http://hl7.org/fhir/encounter-status#finished',
+      },
+      transform: { severity: 'information' },
+    });
+    expect(rules[0].match.code).toEqual(expect.arrayContaining([
+      'Unknown_Code_in_Version',
+      'terminology-code-invalid',
+      'terminology-code-not-in-valueset',
+    ]));
+    expect(rules[1]).toMatchObject({
+      id: 'gematik-2',
+      action: 'suppress',
+      match: {
+        severity: 'warning',
+        message: 'http://TA1.abda.de',
+      },
+    });
+  });
+
+  it('retains v2.0 validationMessageTransformations compatibility', () => {
+    const rules = convertGematikRules({
+      configSpecVersion: '2.0',
+      validationMessageTransformations: [{
+        severityLevelFrom: 'ERROR',
+        severityLevelTo: 'WARNING',
+        locatorString: 'sample locator',
+        messageId: 'Terminology_TX_Confirm_4a',
+      }],
+    });
+
+    expect(rules).toHaveLength(1);
+    expect(rules[0]).toMatchObject({
+      action: 'override-severity',
+      match: { severity: 'error', message: 'sample locator' },
+      transform: { severity: 'warning' },
+    });
+  });
+
+  it('maps messageLocationRegex to pathRegex and matches info/information equivalently', () => {
+    const rules = convertGematikRules({
+      configSpecVersion: '3.0',
+      validationOptions: {
+        messageTransformations: [{
+          severityLevelFrom: 'info',
+          severityLevelTo: 'ignore',
+          messageLocationRegex: '^Patient\\.identifier\\[\\d+\\]\\.system$',
+        }],
+      },
+    });
+
+    expect(rules[0].match.path).toBeUndefined();
+    expect(rules[0].match.pathRegex).toBe('^Patient\\.identifier\\[\\d+\\]\\.system$');
+
+    const result = applyAdvisorRules([
+      issue({ severity: 'info', path: 'Patient.identifier[0].system' }),
+      issue({ severity: 'information', path: 'Patient.identifier[2].system' }),
+      issue({ severity: 'info', path: 'Patient.name[0].family' }),
+    ], rules);
+
+    expect(result.suppressedCount).toBe(2);
+    expect(result.resultIssues).toHaveLength(1);
+    expect(result.resultIssues[0].path).toBe('Patient.name[0].family');
   });
 });

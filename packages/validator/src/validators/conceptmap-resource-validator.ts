@@ -9,6 +9,7 @@ import {
 import { ValueSetCache } from './valueset-cache.js';
 import { ValueSetPackageLoader } from './valueset-package-loader.js';
 import type { CodeSystem } from './valueset-types.js';
+import { validateConceptMapSemantics } from './conceptmap-semantic-rules.js';
 
 /**
  * Validate ConceptMap source and target codes and displays against their
@@ -16,10 +17,18 @@ import type { CodeSystem } from './valueset-types.js';
  * Codes are only judged against a CodeSystem whose content is complete; the
  * reference validator leaves the others unchecked as well.
  */
+export interface ConceptMapValidationOptions {
+  /** True when running without a terminology server (e.g. `local-only` / `-tx n/a`). */
+  noTerminologyServer?: boolean;
+  /** Supporting ConceptMaps registered alongside this run (for reverse-map checks). */
+  otherConceptMaps?: readonly Record<string, unknown>[];
+}
+
 export function validateConceptMapResource(
   cm: unknown,
   cache: ValueSetCache = new ValueSetCache(),
   codeSystems: ReadonlyMap<string, CodeSystem> = new Map(),
+  options: ConceptMapValidationOptions = {},
 ): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   const conceptMap = asRecord(cm);
@@ -36,7 +45,10 @@ export function validateConceptMapResource(
     const sourceSystem = typeof group?.source === 'string' ? group.source : undefined;
     const targetSystem = typeof group?.target === 'string' ? group.target : undefined;
 
-    issues.push(...describeUncheckedSide(sourceSystem, gi, 'source'), ...describeUncheckedSide(targetSystem, gi, 'target'));
+    issues.push(
+      ...describeUncheckedSide(sourceSystem, group?.sourceVersion, gi, 'source', options.noTerminologyServer === true),
+      ...describeUncheckedSide(targetSystem, group?.targetVersion, gi, 'target', options.noTerminologyServer === true),
+    );
 
     const sourceCs = sourceSystem && !isTxOnlySystem(sourceSystem) ? codeSystemFor(sourceSystem, group?.sourceVersion) : undefined;
     const targetCs = targetSystem && !isTxOnlySystem(targetSystem) ? codeSystemFor(targetSystem, group?.targetVersion) : undefined;
@@ -55,11 +67,21 @@ export function validateConceptMapResource(
     }
   }
 
+  if (conceptMap) {
+    issues.push(...validateConceptMapSemantics(conceptMap, codeSystemFor, options.otherConceptMaps));
+  }
+
   return issues;
 }
 
 /** Why the codes on one side of a group go unchecked, as the reference validator says it. */
-function describeUncheckedSide(system: string | undefined, gi: number, side: 'source' | 'target'): ValidationIssue[] {
+function describeUncheckedSide(
+  system: string | undefined,
+  version: unknown,
+  gi: number,
+  side: 'source' | 'target',
+  noTerminologyServer: boolean,
+): ValidationIssue[] {
   const label = side === 'source' ? 'Source' : 'Target';
   if (!system) {
     return [createValidationIssue({
@@ -71,6 +93,18 @@ function describeUncheckedSide(system: string | undefined, gi: number, side: 'so
     })];
   }
   if (!isTxOnlySystem(system)) return [];
+  if (noTerminologyServer) {
+    const identity = systemIdentity(system, version);
+    const qualified = identity?.key ?? system;
+    return [createValidationIssue({
+      code: 'tx-conceptmap-no-tx-server',
+      path: `ConceptMap.group[${gi}]`,
+      resourceType: 'ConceptMap',
+      customMessage:
+        `The codes from the CodeSystem ${qualified} have not been validated because there is no terminology server`,
+      severityOverride: 'warning',
+    })];
+  }
   return [createValidationIssue({
     code: `tx-conceptmap-${side}-tx-only`,
     path: `ConceptMap.group[${gi}].${side}`,

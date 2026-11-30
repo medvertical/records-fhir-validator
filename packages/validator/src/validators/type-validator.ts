@@ -30,6 +30,7 @@ import {
 import { getResolvedPrimitiveSidecarType, isResolvedPrimitiveSidecarValue } from '../core/fhir-primitive-sidecar.js';
 import {
   buildDateTimeFormatDetails,
+  validateBase64BinaryIssues,
   validateDateYearPlausibility,
   validatePrimitiveStringFormat,
 } from './primitive-string-format-validator.js';
@@ -84,7 +85,6 @@ export class TypeValidator {
   ): Promise<ValidationIssue[]> {
     const issues: ValidationIssue[] = [];
     const effectiveTypes = narrowTypesForConcreteChoicePath(types, path);
-    const resourceType = inferResourceTypeFromPath(path);
 
     // Try each allowed type
     let matchedType = false;
@@ -93,34 +93,39 @@ export class TypeValidator {
       const typeCode = type.code;
 
       // Check if value matches this type
-      if (await this.matchesType(value, typeCode)) {
+      if (this.matchesType(value, typeCode)) {
         matchedType = true;
 
-        // Additional format validation for URIs
-        const normalizedType = normalizeFhirType(typeCode);
-        const effectiveType = normalizedType || typeCode;
+        const effectiveType = normalizeFhirType(typeCode) || typeCode;
 
-        if (typeof value === 'string' && ['uri', 'canonical'].includes(effectiveType)) {
-          const uriIssue = validateUriFormat(value, path, resourceType, profileUrl, effectiveType as 'uri' | 'canonical');
-          if (uriIssue) {
-            issues.push(uriIssue);
+        if (typeof value === 'string' && (effectiveType === 'uri' || effectiveType === 'url' || effectiveType === 'canonical')) {
+          const resourceType = inferResourceTypeFromPath(path);
+          if (effectiveType !== 'url') {
+            const uriIssue = validateUriFormat(value, path, resourceType, profileUrl, effectiveType);
+            if (uriIssue) {
+              issues.push(uriIssue);
+            }
           }
+
+          const exampleUrlIssue = await unlessPackageDefined(validateExampleUrl(value, effectiveType, path, resourceType, profileUrl), value)
+            ?? validateSpecificationPageUrl(value, effectiveType, path, resourceType, profileUrl)
+            ?? await validateHl7SidUri(value, effectiveType, path, profileUrl)
+            ?? await validateUnresolvedHl7Url(value, effectiveType, path, resourceType, profileUrl);
+          if (exampleUrlIssue) issues.push(exampleUrlIssue);
         }
 
-        const exampleUrlIssue = await unlessPackageDefined(validateExampleUrl(value, effectiveType, path, resourceType, profileUrl), value)
-          ?? validateSpecificationPageUrl(value, effectiveType, path, resourceType, profileUrl)
-          ?? await validateHl7SidUri(value, effectiveType, path, profileUrl)
-          ?? await validateUnresolvedHl7Url(value, effectiveType, path, resourceType, profileUrl);
-        if (exampleUrlIssue) issues.push(exampleUrlIssue);
-
         if (typeof value === 'string') {
-          const formatIssue = validatePrimitiveStringFormat(value, effectiveType, path, profileUrl, fhirVersion);
-          if (formatIssue) {
-            issues.push(formatIssue);
+          if (effectiveType === 'base64Binary') {
+            issues.push(...validateBase64BinaryIssues(value, path, profileUrl, fhirVersion));
           } else {
-            const plausibilityIssue = validateDateYearPlausibility(value, effectiveType, path, profileUrl);
-            if (plausibilityIssue) {
-              issues.push(plausibilityIssue);
+            const formatIssue = validatePrimitiveStringFormat(value, effectiveType, path, profileUrl, fhirVersion);
+            if (formatIssue) {
+              issues.push(formatIssue);
+            } else {
+              const plausibilityIssue = validateDateYearPlausibility(value, effectiveType, path, profileUrl);
+              if (plausibilityIssue) {
+                issues.push(plausibilityIssue);
+              }
             }
           }
         }
@@ -154,6 +159,7 @@ export class TypeValidator {
 
     // If no type matched, add error
     if (!matchedType) {
+      const resourceType = inferResourceTypeFromPath(path);
       // Special case: dateTime/instant without timezone
       const hasDateTimeType = effectiveTypes.some(t => t.code === 'dateTime' || t.code === 'instant');
       if (hasDateTimeType && typeof value === 'string' && value.includes('T') && !/[Z+-]/.test(value.split('T')[1] || '')) {
@@ -202,7 +208,7 @@ export class TypeValidator {
    * - FHIRPath types: 'http://hl7.org/fhirpath/System.String', etc.
    * - Complex types: 'CodeableConcept', 'Reference', etc.
    */
-  private async matchesType(value: unknown, typeCode: string): Promise<boolean> {
+  private matchesType(value: unknown, typeCode: string): boolean {
     const normalizedType = normalizeFhirType(typeCode);
     const effectiveType = normalizedType || typeCode;
 

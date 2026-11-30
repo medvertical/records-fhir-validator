@@ -20,11 +20,10 @@ export async function validateExtensionValueSlicing(
   slicing.setTypeProfileResolver((url, version, source) =>
     loader.loadReferencedProfile(url, source ?? definition, version ?? context.fhirVersion));
   const validation = new ProfileSlicingValidation(slicing);
-  validation.setMustSupportSeverity(context.strictMode ? 'warning' : 'information');
   return validation.validate({
     extensionIssues: [], resource: extension, structureDef: definition,
     getValueAtPath: context.getValueAtPath, fhirVersion: context.fhirVersion,
     referenceResolver: context.referenceResolver, profileConformance: context.profileConformance,
-    elementPaths,
+    elementPaths, mustSupportSeverity: context.strictMode ? 'warning' : 'information',
   });
 }

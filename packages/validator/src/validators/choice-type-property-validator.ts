@@ -55,6 +55,8 @@ interface ChoiceSlot {
   allowedSuffixes: string[];
   /** Raw type codes from the SD (preserves lowercase primitives). */
   allowedTypes: string[];
+  /** Non-choice sibling property names declared directly under `parentPath` (e.g. `participantEffectiveDescription`). */
+  siblingNames: ReadonlySet<string>;
   min: number;
 }
 
@@ -64,6 +66,22 @@ interface ChoiceSlot {
 export function extractChoiceSlots(sd: StructureDefinition | undefined): ChoiceSlot[] {
   const elements: ElementDefinition[] =
     sd?.snapshot?.element || sd?.differential?.element || [];
+  const siblingsByParent = new Map<string, Set<string>>();
+  for (const el of elements) {
+    const path = el.path ?? '';
+    if (!path || path.endsWith('[x]')) continue;
+    const dot = path.lastIndexOf('.');
+    if (dot <= 0) continue;
+    const parentPath = path.slice(0, dot);
+    const propName = path.slice(dot + 1);
+    let set = siblingsByParent.get(parentPath);
+    if (!set) {
+      set = new Set<string>();
+      siblingsByParent.set(parentPath, set);
+    }
+    set.add(propName);
+  }
+
   const slots: ChoiceSlot[] = [];
   for (const el of elements) {
     const path = el.path ?? '';
@@ -80,6 +98,7 @@ export function extractChoiceSlots(sd: StructureDefinition | undefined): ChoiceS
       parentPath,
       allowedSuffixes,
       allowedTypes,
+      siblingNames: siblingsByParent.get(parentPath) ?? new Set<string>(),
       min: el.min ?? 0,
     });
   }
@@ -104,7 +123,7 @@ export function validateChoiceTypeProperties(
     for (const { instance, path: instancePath } of parents) {
       const keys = Object.keys(instance);
       const baseMatch = keys.includes(slot.baseName);
-      const populatedChoiceVariants = collectPopulatedChoiceVariants(instance, slot.baseName);
+      const populatedChoiceVariants = collectPopulatedChoiceVariants(instance, slot.baseName, slot.siblingNames);
       if (populatedChoiceVariants.length > 1) {
         const choicePath = `${instancePath}.${slot.baseName}[x]`;
         issues.push(createValidationIssue({
@@ -157,10 +176,12 @@ export function validateChoiceTypeProperties(
 function collectPopulatedChoiceVariants(
   instance: Record<string, unknown>,
   baseName: string,
+  siblingNames: ReadonlySet<string> = new Set(),
 ): string[] {
   const variants = new Set<string>();
   for (const key of Object.keys(instance)) {
     const valueKey = key.startsWith('_') ? key.slice(1) : key;
+    if (siblingNames.has(valueKey)) continue;
     if (
       !valueKey.startsWith(baseName) ||
       valueKey.length <= baseName.length ||

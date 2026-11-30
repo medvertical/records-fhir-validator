@@ -12,10 +12,12 @@ import type { PackageDependencyAlias } from '../package/package-dependency-alias
 export interface StructureDefinitionLoaderOptions {
   profileDependencyAliases?: readonly PackageDependencyAlias[];
   profileVersionAliases?: readonly ProfileVersionAlias[];
+  allowScopedProfileVersionAliases?: boolean;
   autoDownload?: boolean;
   profileSourcesConfig?: ProfileSourcesConfig;
   allowedPackages?: string[];
   packageVersionPins?: Record<string, string>;
+  profileRootPackagePins?: readonly string[];
   packageDownloader?: PackageDownloader;
   registryClient?: PackageRegistryClient;
   maxCacheEntries?: number;

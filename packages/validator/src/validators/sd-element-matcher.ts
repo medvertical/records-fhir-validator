@@ -13,7 +13,7 @@
  */
 
 import type { StructureDefinition, ElementDefinition } from '../core/structure-definition-types.js';
-import { isConcreteChoiceProperty } from '../core/fhir-choice-property.js';
+import { splitConcreteChoiceProperty } from '../core/fhir-choice-property.js';
 import { getPrimitiveSidecar } from '../core/fhir-primitive-sidecar.js';
 import { PRIMITIVE_TYPE_CODES } from './type-matching-helpers.js';
 import { logger } from '../logger.js';
@@ -56,7 +56,7 @@ export class SDElementMatcher {
     /**
      * Match all resource data to SD elements
      */
-    match(resource: unknown, structureDef: StructureDefinition): MatchResult {
+    match(resource: unknown, structureDef: StructureDefinition, constraintParents?: ReadonlySet<string>): MatchResult {
         const matches: MatchedElement[] = [];
         const unmatchedPaths: string[] = [];
 
@@ -82,6 +82,7 @@ export class SDElementMatcher {
             matches,
             unmatchedPaths,
             new WeakSet<object>(),
+            constraintParents,
         );
 
         // Filter to elements with constraints
@@ -138,6 +139,7 @@ export class SDElementMatcher {
         matches: MatchedElement[],
         unmatchedPaths: string[],
         ancestors: WeakSet<object>,
+        constraintParents?: ReadonlySet<string>,
     ): void {
         if (obj === undefined || obj === null) return;
         if (isObjectLike(obj) && ancestors.has(obj)) return;
@@ -158,6 +160,9 @@ export class SDElementMatcher {
         }
 
         if (!isObjectLike(obj)) return;
+        // Array items match their array's definition even if none of their children do.
+        const visitChildren = !constraintParents || constraintParents.has(currentPath.replace(/\[\d+\]/g, ''));
+        if (!visitChildren && !Array.isArray(obj)) return;
         ancestors.add(obj);
 
         try {
@@ -180,7 +185,7 @@ export class SDElementMatcher {
 
                     // Recurse into array items while treating the item itself as
                     // an ancestor, so a self-reference cannot re-enter it.
-                    if (isObjectLike(item) && !ancestors.has(item)) {
+                    if (visitChildren && isObjectLike(item) && !ancestors.has(item)) {
                         ancestors.add(item);
                         for (const [key, value] of this.childEntries(item, itemPath, elementMap)) {
                             this.traverseAndMatch(
@@ -190,6 +195,7 @@ export class SDElementMatcher {
                                 matches,
                                 unmatchedPaths,
                                 ancestors,
+                                constraintParents,
                             );
                         }
                         ancestors.delete(item);
@@ -205,6 +211,7 @@ export class SDElementMatcher {
                         matches,
                         unmatchedPaths,
                         ancestors,
+                        constraintParents,
                     );
                 }
             }
@@ -250,16 +257,8 @@ export class SDElementMatcher {
             const parent = normalizedPath.substring(0, lastDot);
             const prop = normalizedPath.substring(lastDot + 1);
 
-            const parentPrefix = `${parent}.`;
-            for (const [candidatePath, candidateElement] of elementMap) {
-                if (!candidatePath.startsWith(parentPrefix) || !candidatePath.endsWith('[x]')) {
-                    continue;
-                }
-                const prefix = candidatePath.slice(parentPrefix.length, -3);
-                if (isConcreteChoiceProperty(prop, prefix)) {
-                    return candidateElement;
-                }
-            }
+            const choice = splitConcreteChoiceProperty(prop);
+            if (choice) return elementMap.get(`${parent}.${choice.baseName}[x]`);
         }
 
         return undefined;

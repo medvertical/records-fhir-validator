@@ -54,5 +54,21 @@ describe('top-level resources with several declared profiles', () => {
     expect(errors.some(issue => issue.profile === 'http://hl7.org/fhir/StructureDefinition/bodyweight'
       || String(issue.message).includes('bodyweight')
       || String(issue.path).startsWith('Observation.category'))).toBe(true);
+
+    const single = await validator.validate(observation, undefined, 'R4', effectiveSettings);
+    expect(single.filter(issue => issue.code === 'structural-cardinality-min' && issue.path === 'Observation.category')).toHaveLength(1);
+
+    const explicitBase = await validator.validate(observation, observation.meta.profile[0], 'R4', effectiveSettings);
+    expect(explicitBase.some(issue => issue.code === 'structural-cardinality-min' && issue.path === 'Observation.category')).toBe(false);
   }, 120_000);
+
+  it('reports an unresolved secondary claim once and retains its incomplete assessment', async () => {
+    const missing = 'https://example.test/StructureDefinition/unavailable-secondary';
+    const resource = { resourceType: 'Observation', status: 'final', code: { text: 'synthetic' },
+      meta: { profile: ['http://hl7.org/fhir/StructureDefinition/Observation', missing, missing] } };
+    const issues = await validator.validate(resource, undefined, 'R4');
+    expect(issues.filter(issue => issue.code === 'profile-not-resolved')).toEqual([
+      expect.objectContaining({ profile: missing, details: expect.objectContaining({ validationComplete: false }) }),
+    ]);
+  });
 });

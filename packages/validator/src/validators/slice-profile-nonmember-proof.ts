@@ -1,8 +1,7 @@
 import { localDatatypeConstraintsReject, partialDatatypeMembership, partialProfileMembership } from './slice-datatype-conformance.js';
 import type { SlicingDefinition } from '../core/structure-definition-types.js';
 import { KNOWN_FHIR_RESOURCE_TYPES } from '../reference/reference-resource-types.js';
-import { normalizeDiscriminatorPath } from './slice-discriminator-constraints.js';
-import { splitResolveDiscriminatorPath } from './slice-discriminator-path.js';
+import { normalizeDiscriminatorPath, splitResolveDiscriminatorPath } from './slice-discriminator-path.js';
 import { getTypeSpecsForDiscriminator, matchTypeDiscriminator } from './slice-type-discriminator.js';
 import { getValueAtPath } from './slice-utils.js';
 import type { ReferenceResolver, SliceDefinition } from './slice-types.js';
@@ -79,8 +78,15 @@ export function directProfileSliceStates(
   const partial = partialProfileMembership(target);
   if (!partial && !slices.every(slice => slice.validatedProfileConformanceEvidence)) return null;
   return new Map(slices.map(slice => {
-    const profiles = getTypeSpecsForDiscriminator(slice, path)
+    const specs = getTypeSpecsForDiscriminator(slice, path);
+    const profiles = specs
       .flatMap(spec => [...(spec.profile ?? []), ...(spec.targetProfile ?? [])]);
+    // In a TYPE + PROFILE group, a concrete unprofiled alternative adds no
+    // profile constraint. Its type still decides membership (e.g. EPS CarePlan).
+    if (direct.requiresType && profiles.length === 0
+      && specs.every(spec => spec.code !== 'Resource' && spec.code !== 'DomainResource')) {
+      return [slice, matchTypeDiscriminator(element, slice, path)];
+    }
     // A supplied conformance receipt, including U, owns membership before local preparation.
     const profileState = profiles.length === 0 ? undefined : slice.validatedProfileConformanceEvidence
       ? slice.validatedProfileConformanceEvidence(target, profiles)

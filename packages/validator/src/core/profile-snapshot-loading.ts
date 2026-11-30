@@ -1,7 +1,8 @@
-import { copyProfilePackageProvenance } from '../package/canonical-pin-provenance.js';
+import { copyProfilePackageProvenance, lookupProfilePackageProvenance } from '../package/canonical-pin-provenance.js';
+import { transformedPreparedProfileDefinition } from './prepared-profile-definitions.js';
 import { profileDefinitionSourceKey, profileResolutionOwnerKey, selectedProfileIdentity } from './profile-reference-authority.js';
 import { withProfileSourceSnapshot } from '../persistence/profile-source.js';
-import { captureValidationDependency } from '../validation-dependency-snapshot.js';
+import { captureValidationDependency, isFullValidationDependencySnapshotActive } from '../validation-dependency-snapshot.js';
 import type { ProfileCache } from '../cache/profile-cache.js';
 import { logger } from '../logger.js';
 import type { ProfileSourceContext } from '../persistence/index.js';
@@ -60,10 +61,12 @@ export async function loadProfileForValidation(
   const captureScope = sdLoader.getDependencyCaptureScope?.();
   const context = structuredClone(resolutionContext ?? sdLoader.getProfileResolutionContext?.());
   if (context && settings?.terminologyResolution?.snapshot) context.terminologySnapshotSha256 = settings.terminologyResolution.snapshot.sha256;
-  const capturedSettings = settings && structuredClone(settings);
+  const tenantScoped = isTenantScopedProfileRequest(profileUrl, context);
+  // Only the tenant fallback or a full evidence capture consumes these settings.
+  const capturedSettings = settings && (tenantScoped || isFullValidationDependencySnapshotActive())
+    ? structuredClone(settings) : undefined;
   return captureValidationDependency('profile', 'loadProfileForValidation', [profileUrl, fhirVersion, context, capturedSettings, selectedProfileIdentity(profileUrl, fhirVersion)?.key], () => withProfileSourceSnapshot(async () => {
     const cacheKey = `${profileUrl}:${fhirVersion}:snapshot`;
-    const tenantScoped = isTenantScopedProfileRequest(profileUrl, context);
     const effectiveUrl = sdLoader.resolveProfileUrl ? sdLoader.resolveProfileUrl(profileUrl, fhirVersion) : profileUrl;
     if (!effectiveUrl) return null;
     const loaderContext = sdLoader.getProfileResolutionContext?.();
@@ -114,6 +117,11 @@ async function ensureSnapshot(
   fhirVersion: 'R4' | 'R5' | 'R6',
   ownerKey: string,
 ): Promise<StructureDefinition | null> {
+  // The loader has already selected this package snapshot; only unissued profiles
+  // or generated differential snapshots use the derived ProfileCache entry.
+  if (structureDef.snapshot?.element?.length && lookupProfilePackageProvenance(structureDef)) {
+    return structureDef;
+  }
   if (ownerKey) cacheKey = `${cacheKey}:owner:${ownerKey}`;
   const sourceKey = profileDefinitionSourceKey(structureDef);
   if (sourceKey) cacheKey = `${cacheKey}:${sourceKey}`;
@@ -122,7 +130,7 @@ async function ensureSnapshot(
     return structureDef;
   }
   const cached = profileCache?.get(cacheKey) as StructureDefinition | undefined;
-  if (!sourceKey && cached?.snapshot && sameProfileDefinition(cached, structureDef)) {
+  if (cached?.snapshot && sameProfileDefinition(cached, structureDef)) {
     return cached;
   }
   if (cached) profileCache?.delete(cacheKey);
@@ -134,6 +142,7 @@ async function ensureSnapshot(
   }
   const materialized = { ...structureDef, snapshot: { element: snapshotElements } };
   copyProfilePackageProvenance(structureDef, materialized);
-  profileCache?.set(cacheKey, materialized);
-  return materialized;
+  const prepared = transformedPreparedProfileDefinition(structureDef, materialized);
+  profileCache?.set(cacheKey, prepared);
+  return prepared;
 }

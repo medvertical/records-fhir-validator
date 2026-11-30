@@ -186,12 +186,7 @@ function normalizeAnswerOption(value: unknown): AnswerOption {
     ? option.extension.flatMap(entry => {
         const extension = asRecord(entry);
         return extension && typeof extension.url === 'string'
-          ? [{
-              url: extension.url,
-              ...(typeof extension.valueBoolean === 'boolean'
-                ? { valueBoolean: extension.valueBoolean }
-                : {}),
-            }]
+          ? [{ url: extension.url, ...(typeof extension.valueBoolean === 'boolean' ? { valueBoolean: extension.valueBoolean } : {}) }]
           : [];
       })
     : undefined;
@@ -200,16 +195,12 @@ function normalizeAnswerOption(value: unknown): AnswerOption {
     ...(typeof option.valueDate === 'string' ? { valueDate: option.valueDate } : {}),
     ...(typeof option.valueTime === 'string' ? { valueTime: option.valueTime } : {}),
     ...(typeof option.valueString === 'string' ? { valueString: option.valueString } : {}),
-    ...(coding && typeof coding.code === 'string'
-      ? { valueCoding: {
-          code: coding.code,
-          ...(typeof coding.system === 'string' ? { system: coding.system } : {}),
-          ...(typeof coding.display === 'string' ? { display: coding.display } : {}),
-        } }
-      : {}),
-    ...(reference && typeof reference.reference === 'string'
-      ? { valueReference: { reference: reference.reference } }
-      : {}),
+    ...(coding && typeof coding.code === 'string' ? { valueCoding: {
+      code: coding.code,
+      ...(typeof coding.system === 'string' ? { system: coding.system } : {}),
+      ...(typeof coding.display === 'string' ? { display: coding.display } : {}),
+    } } : {}),
+    ...(reference && typeof reference.reference === 'string' ? { valueReference: { reference: reference.reference } } : {}),
     ...(extensions ? { extension: extensions } : {}),
   };
 }
@@ -223,8 +214,7 @@ function normalizeEnableWhen(value: unknown): EnableWhen | undefined {
   const quantity = asRecord(condition.answerQuantity);
   const reference = asRecord(condition.answerReference);
   return {
-    question: condition.question,
-    operator: condition.operator,
+    question: condition.question, operator: condition.operator,
     ...(typeof condition.answerBoolean === 'boolean' ? { answerBoolean: condition.answerBoolean } : {}),
     ...(typeof condition.answerDecimal === 'number' ? { answerDecimal: condition.answerDecimal } : {}),
     ...(typeof condition.answerInteger === 'number' ? { answerInteger: condition.answerInteger } : {}),
@@ -232,21 +222,9 @@ function normalizeEnableWhen(value: unknown): EnableWhen | undefined {
     ...(typeof condition.answerDateTime === 'string' ? { answerDateTime: condition.answerDateTime } : {}),
     ...(typeof condition.answerTime === 'string' ? { answerTime: condition.answerTime } : {}),
     ...(typeof condition.answerString === 'string' ? { answerString: condition.answerString } : {}),
-    ...(coding && typeof coding.code === 'string'
-      ? { answerCoding: {
-          code: coding.code,
-          ...(typeof coding.system === 'string' ? { system: coding.system } : {}),
-        } }
-      : {}),
-    ...(quantity && typeof quantity.value === 'number'
-      ? { answerQuantity: {
-          value: quantity.value,
-          ...(typeof quantity.unit === 'string' ? { unit: quantity.unit } : {}),
-        } }
-      : {}),
-    ...(reference && typeof reference.reference === 'string'
-      ? { answerReference: { reference: reference.reference } }
-      : {}),
+    ...(coding && typeof coding.code === 'string' ? { answerCoding: { code: coding.code, ...(typeof coding.system === 'string' ? { system: coding.system } : {}) } } : {}),
+    ...(quantity && typeof quantity.value === 'number' ? { answerQuantity: { value: quantity.value, ...(typeof quantity.unit === 'string' ? { unit: quantity.unit } : {}) } } : {}),
+    ...(reference && typeof reference.reference === 'string' ? { answerReference: { reference: reference.reference } } : {}),
   };
 }
 
@@ -276,25 +254,57 @@ export function validateRequiredQuestionnaireItems(
   responseItems: unknown[],
   questionMap: Map<string, QuestionnaireItem>,
   answerMap: Map<string, QuestionnaireResponseAnswer[]>,
+  questionnaireItems?: unknown[],
 ): ValidationIssue[] {
   const presentLinkIds = collectPresentLinkIds(responseItems);
   const issues: ValidationIssue[] = [];
+  if (Array.isArray(questionnaireItems) && questionnaireItems.length > 0) {
+    checkRequiredHierarchy(questionnaireItems, presentLinkIds, answerMap, issues);
+    return issues;
+  }
   for (const [linkId, question] of questionMap) {
     if (!question.required || presentLinkIds.has(linkId) || question.type === 'display') continue;
     if (!isQuestionnaireItemEnabled(question, answerMap)) continue;
-
-    const isGroup = question.type === 'group';
-    issues.push(createValidationIssue({
-      code: isGroup ? 'qr-required-group' : 'required',
-      path: `QuestionnaireResponse.item(linkId=${linkId})`,
-      resourceType: 'QuestionnaireResponse',
-      customMessage: isGroup
-        ? 'No sub-items found for required group'
-        : `No response answer found for required item '${linkId}'`,
-      severityOverride: 'error',
-    }));
+    pushRequiredItemIssue(question, issues);
   }
   return issues;
+}
+
+function checkRequiredHierarchy(
+  qItems: unknown[],
+  presentLinkIds: ReadonlySet<string>,
+  answerMap: Map<string, QuestionnaireResponseAnswer[]>,
+  issues: ValidationIssue[],
+): void {
+  const stack: unknown[] = [...qItems].reverse();
+  const visited = new WeakSet<object>();
+  while (stack.length > 0) {
+    const rec = asRecord(stack.pop());
+    if (!rec || visited.has(rec)) continue;
+    visited.add(rec);
+    const question = normalizeQuestionnaireItem(rec);
+    if (!question) continue;
+    const isPresent = presentLinkIds.has(question.linkId);
+    if (question.required && !isPresent && question.type !== 'display' && isQuestionnaireItemEnabled(question, answerMap)) {
+      pushRequiredItemIssue(question, issues);
+    }
+    if (Array.isArray(question.item) && (question.type !== 'group' || isPresent || question.required)) {
+      for (let i = question.item.length - 1; i >= 0; i--) stack.push(question.item[i]);
+    }
+  }
+}
+
+function pushRequiredItemIssue(question: QuestionnaireItem, issues: ValidationIssue[]): void {
+  const isGroup = question.type === 'group';
+  issues.push(createValidationIssue({
+    code: isGroup ? 'qr-required-group' : 'required',
+    path: `QuestionnaireResponse.item(linkId=${question.linkId})`,
+    resourceType: 'QuestionnaireResponse',
+    customMessage: isGroup
+      ? 'No sub-items found for required group'
+      : `No response answer found for required item '${question.linkId}'`,
+    severityOverride: 'error',
+  }));
 }
 
 function validateRequiredResponseItem(

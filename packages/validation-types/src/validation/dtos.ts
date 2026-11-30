@@ -130,6 +130,7 @@ export interface AggregatedValidationResult {
  * Validation message group DTO (for groups API)
  */
 export interface ValidationMessageGroupDTO {
+    checkOutcomes?: import('./issue-summary.js').ValidationIssueCheckOutcomeSummary;
     signature: string;
     aspect: FindingAspectType;
     findingSource?: FindingSourceType;

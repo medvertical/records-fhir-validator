@@ -12,6 +12,7 @@ import type {
     CodeSystem,
 } from './valueset-types.js';
 import { ValueSetCache } from './valueset-cache.js';
+import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
 import { logger } from '../logger.js';
 import type { ProfileSourceContext } from '../persistence/index.js';
 import { extractCodesFromCodeSystem } from './valueset-concept-utils.js';
@@ -36,6 +37,7 @@ export type { ValueSetConceptFilter };
 export class ValueSetPackageLoader {
     private missingCodeSystemKeys = new Map<string, boolean>();
     private pendingCodeSystemLoads = new Map<string, Promise<CodeSystemLookup>>();
+    private extractedValueSetCodes = new BoundedLruCache<string, { valueSet: ValueSet; codes: readonly string[] }>(5_000);
 
     constructor(
         private cache: ValueSetCache = new ValueSetCache(),
@@ -72,6 +74,7 @@ export class ValueSetPackageLoader {
         this.packageResources.clear();
         this.missingCodeSystemKeys.clear();
         this.pendingCodeSystemLoads.clear();
+        this.extractedValueSetCodes.clear();
     }
 
     /**
@@ -109,7 +112,7 @@ export class ValueSetPackageLoader {
             const cacheKey = versionedCacheKey(canonical, requestedVersion, this.contextFhirVersion(fhirVersion));
             if (this.cache.hasValueSetFile(cacheKey)) {
                 const cached = this.cache.getValueSetFile(cacheKey);
-                return cached ? await this.extractCodesFromValueSet(cached, fhirVersion) : null;
+                return cached ? await this.extractAndMemoizeCodes(cacheKey, cached, fhirVersion) : null;
             }
             const lastSegment = canonical.split('/').pop();
             if (!lastSegment) { this.cache.setValueSetFile(cacheKey, null); return null; }
@@ -123,11 +126,32 @@ export class ValueSetPackageLoader {
             );
             if (bestMatch) {
                 this.cache.setValueSetFile(cacheKey, bestMatch);
-                return await this.extractCodesFromValueSet(bestMatch, fhirVersion);
+                return await this.extractAndMemoizeCodes(cacheKey, bestMatch, fhirVersion);
             }
             this.cache.setValueSetFile(cacheKey, null);
             return null;
         }));
+    }
+
+    private extractedCodesKey(cacheKey: string, valueSet: ValueSet): string {
+        const baseKey = this.cache.contextKey(cacheKey);
+        const aliased: string[] = [];
+        for (const entry of [...(valueSet.compose?.include ?? []), ...(valueSet.compose?.exclude ?? [])]) {
+            const system = entry.system?.split('|')[0];
+            if (!system) continue;
+            const normalized = normalizeKnownCodeSystemCanonical(system);
+            if (normalized !== system) aliased.push(`${system}=>${normalized}`);
+        }
+        return aliased.length > 0 ? `${baseKey}|aliases:${aliased.join(',')}` : baseKey;
+    }
+
+    private async extractAndMemoizeCodes(cacheKey: string, valueSet: ValueSet, fhirVersion?: FhirVersion): Promise<string[]> {
+        const memoKey = this.extractedCodesKey(cacheKey, valueSet);
+        const memoized = this.extractedValueSetCodes.get(memoKey);
+        if (memoized && memoized.valueSet === valueSet) return [...memoized.codes];
+        const codes = await this.extractCodesFromValueSet(valueSet, fhirVersion);
+        this.extractedValueSetCodes.set(memoKey, { valueSet, codes: Object.freeze([...codes]) });
+        return codes;
     }
 
     /**
@@ -280,29 +304,12 @@ export class ValueSetPackageLoader {
         return { codeSystem: null, blocked: outcome.blocked || Boolean(found) };
     }
 
-    /**
-     * Extract codes from a ValueSet resource (expansion or compose/include).
-     *
-     * Supports:
-     * - Pre-expanded `expansion.contains` (including hierarchical `contains`)
-     * - `compose.include` with explicit concepts
-     * - `compose.include` referencing a CodeSystem (full system inclusion)
-     * - `compose.include.valueSet` — recursive ValueSet composition
-     * - `compose.include.filter` — basic `concept is-a <code>` + `=` filters
-     * - `compose.exclude` — removes codes from the result set
-     * - CodeSystem supplements (merges extra properties without contributing
-     *   codes, which is the correct FHIR semantics)
-     */
+    /** Extract codes from a ValueSet (expansion, compose include/exclude, filters, nested ValueSets). */
     async extractCodesFromValueSet(valueSet: ValueSet, fhirVersion?: FhirVersion): Promise<string[]> {
         return this.cache.sourceContexts.run(fhirVersion, async () => {
-        // Recursion has both cycle and depth guards.
-        const visited = new Set<string>();
-        // Terminology business versions do not identify a FHIR publication.
-        const codes = await collectCodesFromValueSet(valueSet, this, visited, 0, await this.preferredFhirMajor(fhirVersion, valueSet));
-        logger.debug(
-            `[ValueSetPackageLoader] extractCodesFromValueSet returning ${codes.length} codes`,
-        );
-        return codes;
+            const codes = await collectCodesFromValueSet(valueSet, this, new Set<string>(), 0, await this.preferredFhirMajor(fhirVersion, valueSet));
+            logger.debug(`[ValueSetPackageLoader] extractCodesFromValueSet returning ${codes.length} codes`);
+            return codes;
         });
     }
 
@@ -310,34 +317,19 @@ export class ValueSetPackageLoader {
         return this.cache.sourceContexts.run(fhirVersion, () => captureValidationDependency('terminology', 'loadValueSetResource', [valueSetUrl, fhirVersion, this.cache.contextKey('')], async () => {
             const [canonical, requestedVersion] = valueSetUrl.split('|');
             const cacheKey = versionedCacheKey(canonical, requestedVersion, this.contextFhirVersion(fhirVersion));
-            if (this.cache.hasValueSetFile(cacheKey)) {
-                return this.cache.getValueSetFile(cacheKey) ?? null;
-            }
+            if (this.cache.hasValueSetFile(cacheKey)) return this.cache.getValueSetFile(cacheKey) ?? null;
             const lastSegment = canonical.split('/').pop();
-            if (!lastSegment) {
-                this.cache.setValueSetFile(cacheKey, null);
-                return null;
-            }
+            if (!lastSegment) { this.cache.setValueSetFile(cacheKey, null); return null; }
             const preferredMajor = await this.preferredFhirMajor(fhirVersion);
             const result = await this.packageResources.findResource<ValueSet>(
-                canonical,
-                [`ValueSet-${lastSegment}.json`, `${lastSegment}.json`],
-                'ValueSet',
-                preferredMajor,
-                requestedVersion,
+                canonical, [`ValueSet-${lastSegment}.json`, `${lastSegment}.json`], 'ValueSet', preferredMajor, requestedVersion,
             );
             this.cache.setValueSetFile(cacheKey, result ?? null);
             return result;
         }));
     }
 
-    /**
-     * Extract all codes from a CodeSystem (including nested concepts).
-     *
-     * Supplements are ignored here — per FHIR semantics, a supplement adds
-     * properties/designations to another CodeSystem but does not contribute
-     * new codes. The base CodeSystem should be loaded separately.
-     */
+    /** Extract all codes from a CodeSystem (supplements contribute no new codes). */
     extractCodesFromCodeSystem(codeSystem: CodeSystem): string[] {
         return extractCodesFromCodeSystem(codeSystem);
     }

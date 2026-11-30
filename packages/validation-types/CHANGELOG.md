@@ -9,7 +9,29 @@ This package ships in lockstep with `@records-fhir/validator`; cross-
 package changes are noted in that package's CHANGELOG. This file
 captures changes that affect type-package consumers directly.
 
-## [Unreleased]
+## [0.2.6] — 2026-11-25
+
+Ships with `@records-fhir/validator` 0.11.0 and `@records-fhir/cli` 0.2.0,
+consolidating type and schema additions prepared across `0.2.1` through `0.2.6`
+since `0.2.0`.
+
+### Added
+
+- Add `validation/terminology-binding-evidence` schemas and result fields to
+  record non-clinical ValueSet binding CodeSystem edition provenance across
+  live terminology responses, frozen R4 snapshots, and run comparisons.
+- Add the EU imaging document population and bounded supplementary document
+  assertions for current EHDS quality programs. Existing assertion identities
+  and program versions remain supported.
+
+### Changed
+
+- Extend `ValidationSettingsSchema` with `validationCopy.omittedMetaExtensionUrls`
+  for explicit transient validation-copy metadata normalization, plus version-specific
+  advisor/terminology rule contracts (`terminology-settings-schema` updates).
+- Add the optional `workflows/fsh-project-review` metadata contract for completed
+  local FSH reports and occurrence-preserving comparisons. No workspace settings,
+  compiler or app runtime is included.
 
 ## [0.2.0] — 2026-11-14
 

@@ -6,7 +6,7 @@ import { SDFHIRPathExecutor } from '../sd-fhirpath-executor';
 const executor = new SDFHIRPathExecutor();
 
 describe('SDFHIRPathExecutor resource-root variables', () => {
-  it('binds parent-declared entry constraints to the containing Bundle', async () => {
+  it('keeps Bundle-owned resource-element constraints in the Bundle scope', async () => {
     const structureDef: StructureDefinition = {
       resourceType: 'StructureDefinition',
       url: 'http://example.org/StructureDefinition/bundle-context',
@@ -26,7 +26,7 @@ describe('SDFHIRPathExecutor resource-root variables', () => {
               key: 'variables-test',
               severity: 'error',
               human: 'Check context variables are set correctly',
-              expression: "%context.type().name = 'Patient' and %resource.type().name = 'Bundle' and %rootResource.type().name = 'Bundle'",
+              expression: "%context.type().name = 'Patient' and %resource.type().name = 'Bundle' and %rootResource.type().name = 'Bundle' and %resource.entry.count() = 2",
             }],
           },
         ],
@@ -62,7 +62,13 @@ describe('SDFHIRPathExecutor resource-root variables', () => {
       snapshot: {
         element: [
           { id: 'Patient', path: 'Patient' },
-          { id: 'Patient.contained', path: 'Patient.contained', type: [{ code: 'Resource' }] },
+          {
+            id: 'Patient.contained', path: 'Patient.contained', type: [{ code: 'Resource' }],
+            constraint: [{
+              key: 'contained-element-context', severity: 'error', human: 'Check the resource-element owner',
+              expression: "%context.type().name = 'Practitioner' and %resource.type().name = 'Patient' and %rootResource.type().name = 'Patient' and %resource.contained.id = 'practitioner-1'",
+            }],
+          },
           {
             id: 'Patient.contained.name',
             path: 'Patient.contained.name',
@@ -92,7 +98,7 @@ describe('SDFHIRPathExecutor resource-root variables', () => {
       fhirVersion: 'R4',
     });
 
-    expect(issues.filter(issue => issue.ruleId === 'contained-context')).toHaveLength(0);
+    expect(issues).toHaveLength(0);
   });
 
   it('preserves the outer root when validating a contained resource recursively', async () => {
@@ -202,7 +208,7 @@ describe('SDFHIRPathExecutor resource-root variables', () => {
               key: 'same-type-contained-context',
               severity: 'error',
               human: 'Check same-type contained context variables',
-              expression: "%context.type().name = 'Organization' and %resource.type().name = 'Patient' and %resource.id = 'patient-contained' and %rootResource.id = 'patient-root'",
+              expression: "%context.type().name = 'Organization' and %resource.type().name = 'Patient' and %resource.id = 'patient-contained' and %rootResource.id = 'patient-root' and %rootResource.type().name = 'Patient'",
             }],
           },
         ],
@@ -216,6 +222,7 @@ describe('SDFHIRPathExecutor resource-root variables', () => {
 
     const issues = await executor.execute({
       resource: containedPatient,
+      focusResource: containedPatient,
       rootResource: {
         resourceType: 'Patient',
         id: 'patient-root',

@@ -142,4 +142,102 @@ describe('validateExtensionValueElements', () => {
       message: `The Extension '${ethnicity}' definition allows for the types [] but found type CodeableConcept`,
     })]);
   });
+
+  it('loads profiled Reference targetProfiles (e.g. genomics recommended-action -> Task) instead of guessing Medication from the URL', async () => {
+    const recommendedAction = 'http://hl7.org/fhir/uv/genomics-reporting/StructureDefinition/recommended-action';
+    const medRec = 'http://hl7.org/fhir/uv/genomics-reporting/StructureDefinition/medication-recommendation';
+    const followUp = 'http://hl7.org/fhir/uv/genomics-reporting/StructureDefinition/followup-recommendation';
+    const profiles: Record<string, StructureDefinition> = {
+      [medRec]: { resourceType: 'StructureDefinition', url: medRec, kind: 'resource', type: 'Task' } as StructureDefinition,
+      [followUp]: { resourceType: 'StructureDefinition', url: followUp, kind: 'resource', type: 'Task' } as StructureDefinition,
+      'http://hl7.org/fhir/StructureDefinition/Task': {
+        resourceType: 'StructureDefinition', url: 'http://hl7.org/fhir/StructureDefinition/Task', kind: 'resource', type: 'Task',
+      } as StructureDefinition,
+      'http://hl7.org/fhir/StructureDefinition/Patient': {
+        resourceType: 'StructureDefinition', url: 'http://hl7.org/fhir/StructureDefinition/Patient', kind: 'resource', type: 'Patient',
+      } as StructureDefinition,
+    };
+    const sdLoader = {
+      getBaseResourceType: () => null,
+      loadProfile: vi.fn(async (url: string) => profiles[url] ?? null),
+      loadReferencedProfile: vi.fn(async (url: string) => profiles[url] ?? null),
+    };
+    const valueElements = [{
+      id: 'Extension.value[x]',
+      path: 'Extension.value[x]',
+      min: 1,
+      max: '1',
+      type: [{ code: 'Reference', targetProfile: [medRec, followUp] }],
+    }];
+
+    const validIssues = await validateExtensionValueElements({
+      extension: { url: recommendedAction, valueReference: { reference: 'Task/a209b27b-4be2-4804-a610-32a47a1b986b' } },
+      valueElements,
+      path: 'DiagnosticReport.extension[0]',
+      profileUrl: recommendedAction,
+      context: { ...context, resource: { resourceType: 'DiagnosticReport' } },
+      typeValidator,
+      valueSetValidator,
+      elementRulesValidator,
+      sdLoader: sdLoader as never,
+      definition: { url: recommendedAction, version: '3.0.0' },
+    });
+    expect(validIssues).toEqual([]);
+
+    const invalidIssues = await validateExtensionValueElements({
+      extension: { url: recommendedAction, valueReference: { reference: 'Patient/123' } },
+      valueElements,
+      path: 'DiagnosticReport.extension[0]',
+      profileUrl: recommendedAction,
+      context: { ...context, resource: { resourceType: 'DiagnosticReport' } },
+      typeValidator,
+      valueSetValidator,
+      elementRulesValidator,
+      sdLoader: sdLoader as never,
+      definition: { url: recommendedAction, version: '3.0.0' },
+    });
+    expect(invalidIssues).toEqual([expect.objectContaining({
+      code: 'reference-target-type-invalid',
+      severity: 'error',
+      path: 'DiagnosticReport.extension[0].value.ofType(Reference)',
+      message: "The type 'Patient' implied by the reference URL Patient/123 is not a valid Target for this element (must be one of [Task])",
+      details: expect.objectContaining({
+        actualTarget: 'Patient',
+        allowedTargets: ['Task'],
+        reference: 'Patient/123',
+      }),
+    })]);
+  });
+
+  it('does not falsely reject a Reference when a profiled targetProfile cannot be loaded', async () => {
+    const recommendedAction = 'http://hl7.org/fhir/uv/genomics-reporting/StructureDefinition/recommended-action';
+    const medRec = 'http://hl7.org/fhir/uv/genomics-reporting/StructureDefinition/medication-recommendation';
+    const followUp = 'http://hl7.org/fhir/uv/genomics-reporting/StructureDefinition/followup-recommendation';
+    const sdLoader = {
+      getBaseResourceType: () => null,
+      loadProfile: vi.fn(async (url: string) => url === 'http://hl7.org/fhir/StructureDefinition/Task'
+        ? { resourceType: 'StructureDefinition', url, kind: 'resource', type: 'Task' } as StructureDefinition
+        : null),
+      loadReferencedProfile: vi.fn(async () => null),
+    };
+    const issues = await validateExtensionValueElements({
+      extension: { url: recommendedAction, valueReference: { reference: 'Task/1' } },
+      valueElements: [{
+        id: 'Extension.value[x]',
+        path: 'Extension.value[x]',
+        min: 1,
+        max: '1',
+        type: [{ code: 'Reference', targetProfile: [medRec, followUp] }],
+      }],
+      path: 'DiagnosticReport.extension[0]',
+      profileUrl: recommendedAction,
+      context: { ...context, resource: { resourceType: 'DiagnosticReport' } },
+      typeValidator,
+      valueSetValidator,
+      elementRulesValidator,
+      sdLoader: sdLoader as never,
+      definition: { url: recommendedAction, version: '3.0.0' },
+    });
+    expect(issues).toEqual([]);
+  });
 });

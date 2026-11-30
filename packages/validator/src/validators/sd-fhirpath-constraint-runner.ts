@@ -1,4 +1,5 @@
-import type { StructureDefinition } from '../core/structure-definition-types.js';
+import { InvariantRegistry } from './invariant-registry.js';
+import type { ElementDefinition, StructureDefinition } from '../core/structure-definition-types.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { SDConstraintCollector } from './sd-constraint-collector.js';
 import type { MatchResult } from './sd-element-matcher.js';
@@ -9,8 +10,42 @@ import {
 import { SDFHIRPathExpressionCache } from './sd-fhirpath-expression-cache.js';
 import { ValueSetCache } from './valueset-cache.js';
 
+type ExecutionPlan = { parents: Set<string>; hasRoot: boolean };
+
 export class SDFHIRPathConstraintRunner {
+  private readonly frozenPlans = new WeakMap<ElementDefinition[], ExecutionPlan | null>();
   private readonly constraintEvaluator: SDFHIRPathConstraintEvaluator;
+
+  executionPlan(structureDef: StructureDefinition): ExecutionPlan | undefined {
+    const elements = structureDef.snapshot?.element;
+    if (!elements || elements.length === 0) return { parents: new Set<string>(), hasRoot: false };
+    const isFrozen = Object.isFrozen(elements);
+    if (isFrozen) {
+      const existing = this.frozenPlans.get(elements);
+      if (existing !== undefined) return existing ?? undefined;
+    }
+    const parents = new Set<string>();
+    let hasRoot = false;
+    const rootPath = elements[0]?.path;
+    for (const element of elements) {
+      if (!element?.constraint?.some(rule => rule?.expression && !InvariantRegistry.isSpecialised(rule.key))) continue;
+      if (element.path === rootPath) { hasRoot = true; continue; }
+      let dot = element.path.lastIndexOf('.');
+      while (dot > 0) {
+        const parent = element.path.slice(0, dot);
+        if (parent.includes('[x]')) {
+          if (isFrozen) this.frozenPlans.set(elements, null);
+          return undefined;
+        }
+        if (parents.has(parent)) break;
+        parents.add(parent);
+        dot = parent.lastIndexOf('.');
+      }
+    }
+    const plan: ExecutionPlan = { parents, hasRoot };
+    if (isFrozen) this.frozenPlans.set(elements, plan);
+    return plan;
+  }
 
   constructor(
     valueSetCache: ValueSetCache = new ValueSetCache(),
@@ -26,7 +61,6 @@ export class SDFHIRPathConstraintRunner {
   async evaluate(
     matchResult: MatchResult,
     structureDef: StructureDefinition,
-    resource: unknown,
     resourceType: string,
     evaluationScope: SDFHIRPathEvaluationScope,
   ): Promise<ValidationIssue[]> {
@@ -47,13 +81,7 @@ export class SDFHIRPathConstraintRunner {
       }
     }
 
-    const mandatoryConstraints = this.constraintCollector.getMandatoryConstraints(
-      structureDef,
-      resource,
-    );
-    for (const collected of mandatoryConstraints) {
-      if (!collected.isRootConstraint) continue;
-
+    for (const collected of this.constraintCollector.collect(structureDef).rootConstraints) {
       const constraintIssues = await this.constraintEvaluator.evaluateCollectedConstraint(
         collected,
         evaluationScope,

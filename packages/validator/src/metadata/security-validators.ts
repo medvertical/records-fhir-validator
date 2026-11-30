@@ -135,12 +135,15 @@ export class SecurityValidator {
           issues.push(...this.validateKnownSecuritySystem(label.system, label.code, index, resourceType));
         }
 
-        // Check for duplicates
+        // Check for duplicates (display-only labels without system/code are distinct when display differs)
+        const hasIdentity = Boolean(label.system || label.code);
         const duplicateIndex = security.findIndex((other: unknown, otherIndex: number) =>
           otherIndex > index &&
-          isObjectRecord(other) &&
-          other.system === label.system &&
-          other.code === label.code
+          isObjectRecord(other) && (
+            hasIdentity
+              ? other.system === label.system && other.code === label.code
+              : !other.system && !other.code && other.display === label.display
+          )
         );
 
         if (duplicateIndex !== -1) {

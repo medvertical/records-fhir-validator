@@ -32,6 +32,7 @@ export function createBindingUnverified(params: {
     /** Override the default `information` severity (e.g. `warning` under a strict policy). */
     severityOverride?: ValidationSeverity;
     diagnostic?: UnverifiedBindingDiagnostic;
+    bindingEvidenceDetails?: Record<string, unknown>;
 }): ValidationIssue {
     const serverFailure = params.diagnostic !== undefined && isTerminologyServerFailure(params.diagnostic);
     return createValidationIssue({
@@ -41,6 +42,7 @@ export function createBindingUnverified(params: {
         profile: params.profile,
         severityOverride: params.severityOverride ?? (serverFailure ? 'information' : undefined),
         details: {
+            ...(params.bindingEvidenceDetails ?? {}),
             validationComplete: false,
             validationStatus: 'incomplete',
             reason: serverFailure ? 'server-failure' : 'binding-unverified',

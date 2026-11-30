@@ -17,7 +17,7 @@ import type {
 import { isFhirResource, type FhirResource } from './fhir-resource.js';
 import { mandatedProfileAdditions, mandatedProfileBeside } from './mandated-profile-pass.js';
 import { combineReferenceResolvers, createBundleReferenceResolver,
-  type BundleCanonicalResolver } from './multi-aspect-bundle-reference-resolver.js';
+  type BundleCanonicalResolver, type BundleReferenceIndexCache } from './multi-aspect-bundle-reference-resolver.js';
 import type { QuestionnaireContextRegistry } from './questionnaire-context-registry.js';
 import {
   prepareSingleResourceProfile,
@@ -31,6 +31,9 @@ import type { StructureDefinitionLoader } from './structure-definition-loader.js
 import { createValidationErrorIssue, dedupeResourceTreeIssues } from './validation-utils.js';
 import type { CustomRuleSelectedRelease } from '../custom-rules/applicability.js';
 import { createValidationSourceContext } from './validator-terminology-snapshot-context.js';
+import type { LaunchContextMap } from '../validators/questionnaire-sdc-expressions.js';
+import { annotateIssueCausalEvidence, issueCausalBasis } from './issue-causal-evidence.js';
+import type { ValidationPackPolicyConfig } from '../validation-pack/validation-pack-policy.js';
 
 export interface RecordsSingleResourceValidationInput {
   resource: unknown;
@@ -41,8 +44,10 @@ export interface RecordsSingleResourceValidationInput {
   fhirClient?: FhirClientLike;
   referenceResolver?: ReferenceResolver | null;
   bundleCanonicalResolver?: BundleCanonicalResolver | null;
+  bundleReferenceIndexCache?: BundleReferenceIndexCache;
   enclosingBundle?: Record<string, unknown>;
   containingResource?: Record<string, unknown>;
+  launchContext?: LaunchContextMap;
   organizationId?: number;
   serverId?: number;
 }
@@ -64,6 +69,7 @@ export interface RecordsSingleResourceValidationContext {
   terminologyResourceValidator: TerminologyResourceValidator;
   questionnaireRegistry?: QuestionnaireContextRegistry;
   strictMode: boolean;
+  validationPackPolicy?: ValidationPackPolicyConfig;
   createProfileConformance?(input: SingleResourceConformanceInput): SingleResourceProfileConformance;
   validateBundleEntriesIfNeeded(
     resource: FhirResource,
@@ -107,7 +113,7 @@ export async function executeRecordsResourceValidation(
   // path where a resolve() discriminator counts its own contained targets as
   // unresolvable and the slicing goes unverified.
   const enclosingBundle = resource.resourceType === 'Bundle' ? resource : input.enclosingBundle;
-  const localReferenceResolver = createBundleReferenceResolver(enclosingBundle, input.containingResource ?? resource);
+  const localReferenceResolver = createBundleReferenceResolver(enclosingBundle, input.containingResource ?? resource, input.bundleReferenceIndexCache);
   const effectiveReferenceResolver = combineReferenceResolvers(localReferenceResolver, referenceResolver);
   const {
     declaredProfileUrl,
@@ -166,6 +172,7 @@ export async function executeRecordsResourceValidation(
       contextQuestionnaire,
       referenceResolver: effectiveReferenceResolver,
       enclosingBundle,
+      launchContext: input.launchContext,
       conformance,
       organizationId,
       serverId,
@@ -206,7 +213,7 @@ export async function executeRecordsResourceValidation(
     + `(${issues.length} issues - extensions, slicing, bindings, constraints checked)`,
   );
 
-  return issues;
+  return annotateIssueCausalEvidence(issues, issueCausalBasis(resource, structureDef, fhirVersion, settings));
 }
 
 async function collectMandatedProfileIssues(

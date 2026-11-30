@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import type { ElementDefinition, StructureDefinition } from '../../core/structure-definition-types.js';
 import { SlicingValidator } from '../slicing-validator.js';
+import { matchDiscriminator, sliceHasDiscriminatorEvidence } from '../slice-discriminator-matcher.js';
+import type { SliceDefinition } from '../slice-types.js';
 import metadata from '../__fixtures__/slicing-exists-mii-document-metadata.json';
 
 interface SliceFixture {
@@ -111,5 +113,65 @@ describe('exists slicing uses the exact element cardinality', () => {
     expect(issues.some(issue => issue.code?.includes('ambiguous'))).toBe(true);
     expect(issues.some(issue => issue.code === 'structural-cardinality-min')).toBe(false);
     expect(cardinality(issues, 'profile-slice-min-cardinality', 'second')).toBe(false);
+  });
+});
+
+describe('resolve()-based exists slicing discriminator (#1.5)', () => {
+  const discriminator = { type: 'exists' as const, path: 'item.resolve().specimen' };
+  const absentSlice: SliceDefinition = {
+    sliceName: 'withoutSpecimen',
+    path: 'List.entry',
+    min: 0,
+    max: '*',
+    childMax: new Map([['specimen', 0]]),
+  };
+  const presentSlice: SliceDefinition = {
+    sliceName: 'withSpecimen',
+    path: 'List.entry',
+    min: 0,
+    max: '*',
+    childMin: new Map([['specimen', 1]]),
+  };
+  const optionalSlice: SliceDefinition = {
+    sliceName: 'optionalSpecimen',
+    path: 'List.entry',
+    min: 0,
+    max: '*',
+    childMin: new Map([['specimen', 0]]),
+    childMax: new Map([['specimen', 1]]),
+  };
+  const targets: Record<string, unknown> = {
+    'Observation/with-specimen': { resourceType: 'Observation', specimen: { reference: 'Specimen/1' } },
+    'Observation/without-specimen': { resourceType: 'Observation', status: 'final' },
+  };
+  const resolver = (ref: string) => targets[ref] ?? null;
+
+  it('matches absence (max: 0) slices only when the resolved child is absent', () => {
+    expect(matchDiscriminator({ item: { reference: 'Observation/without-specimen' } }, absentSlice, discriminator, resolver, () => false, () => false)).toBe(true);
+    expect(matchDiscriminator({ item: { reference: 'Observation/with-specimen' } }, absentSlice, discriminator, resolver, () => false, () => false)).toBe(false);
+    expect(sliceHasDiscriminatorEvidence(absentSlice, discriminator)).toBe(true);
+  });
+
+  it('matches presence (min: 1) slices only when the resolved child is present', () => {
+    expect(matchDiscriminator({ item: { reference: 'Observation/with-specimen' } }, presentSlice, discriminator, resolver, () => false, () => false)).toBe(true);
+    expect(matchDiscriminator({ item: { reference: 'Observation/without-specimen' } }, presentSlice, discriminator, resolver, () => false, () => false)).toBe(false);
+    expect(sliceHasDiscriminatorEvidence(presentSlice, discriminator)).toBe(true);
+  });
+
+  it('does not match optional (min: 0, max: 1) resolved exists slices', () => {
+    expect(matchDiscriminator({ item: { reference: 'Observation/with-specimen' } }, optionalSlice, discriminator, resolver, () => false, () => false)).toBe(false);
+    expect(matchDiscriminator({ item: { reference: 'Observation/without-specimen' } }, optionalSlice, discriminator, resolver, () => false, () => false)).toBe(false);
+  });
+
+  it('respects slice.max=0 when resolve() has no remainder path', () => {
+    const prohibitedWholeSlice: SliceDefinition = { sliceName: 'prohibited', path: 'List.entry', min: 0, max: '0' };
+    expect(matchDiscriminator(
+      { item: { reference: 'Observation/without-specimen' } },
+      prohibitedWholeSlice,
+      { type: 'exists', path: 'item.resolve()' },
+      resolver,
+      () => false,
+      () => false,
+    )).toBe(false);
   });
 });

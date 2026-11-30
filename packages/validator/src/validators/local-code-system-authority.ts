@@ -3,12 +3,15 @@ import { finiteTerminologyAuthorityFailure } from './finite-terminology-authorit
 import { hasUnknownTerminologyModifiers } from './valueset-concept-filter-membership.js';
 import type { CodeSystem, CodeSystemConcept } from './valueset-types.js';
 import { codeSystemCodesEquivalent } from './valueset-code-system-rules.js';
+import { ImmutableCodeSystemCache } from './immutable-code-system-metadata.js';
 
 type Assessment = { kind: 'present'; concept: CodeSystemConcept }
   | { kind: 'absent'; complete: boolean }
   | { kind: 'unverified' };
 const record = (value: unknown): Record<string, unknown> | undefined => value && typeof value === 'object' && !Array.isArray(value)
   ? value as Record<string, unknown> : undefined;
+interface Inventory { concepts: Map<string, CodeSystemConcept | null> | null; complete?: boolean }
+const inventories = new ImmutableCodeSystemCache<Inventory>();
 
 /** Presence needs usable local facts; absence additionally needs a closed, qualified inventory. */
 export function assessLocalCodeSystemAuthority(codeSystem: CodeSystem, code: string): Assessment {
@@ -16,10 +19,54 @@ export function assessLocalCodeSystemAuthority(codeSystem: CodeSystem, code: str
     || !['complete', 'fragment', 'example'].includes(codeSystem.content ?? '')
     || codeSystem.property !== undefined && (!Array.isArray(codeSystem.property)
       || codeSystem.property.some(property => !record(property) || typeof property.code !== 'string'))) return { kind: 'unverified' };
-  const found = findUsableConcept(codeSystem.concept, code, codeSystem.caseSensitive, codeSystem.url);
+  const prepared = inventories.getOrCreate(codeSystem, () => ({ concepts: indexConcepts(codeSystem) }));
+  const found = prepared ? indexedConcept(prepared, codeSystem, code)
+    : findUsableConcept(codeSystem.concept, code, codeSystem.caseSensitive, codeSystem.url);
   if (found.kind !== 'absent') return found;
   const inventory = codeSystem.concept === undefined && codeSystem.count === 0 ? { ...codeSystem, concept: [] } : codeSystem;
-  return { kind: 'absent', complete: assessFiniteCodeSystem(inventory).coverage === 'complete' };
+  const complete = () => assessFiniteCodeSystem(inventory).coverage === 'complete';
+  return { kind: 'absent', complete: prepared ? prepared.complete ??= complete() : complete() };
+}
+
+function conceptKey(codeSystem: CodeSystem, code: string): string {
+  const exact = codeSystem.url === 'urn:ietf:bcp:47' ? !/^[A-Za-z0-9-]+$/.test(code) : codeSystem.caseSensitive === true;
+  return exact ? `exact:${code}` : `folded:${code.toLowerCase()}`;
+}
+
+function indexedConcept(inventory: Inventory, codeSystem: CodeSystem, code: string): Assessment {
+  if (!inventory.concepts) return { kind: 'unverified' };
+  const selected = inventory.concepts.get(conceptKey(codeSystem, code));
+  if (selected === null) return { kind: 'unverified' };
+  if (!selected) return { kind: 'absent', complete: false };
+  const failure = finiteTerminologyAuthorityFailure({ url: 'urn:local:concept-shape',
+    concept: [{ ...selected, concept: undefined }] }, 'CodeSystem', 1);
+  return failure || !usableProperties(selected.property) ? { kind: 'unverified' } : { kind: 'present', concept: selected };
+}
+
+function indexConcepts(codeSystem: CodeSystem): Inventory['concepts'] {
+  if (codeSystem.concept === undefined) return new Map();
+  if (!Array.isArray(codeSystem.concept)) return null;
+  const concepts = new Map<string, CodeSystemConcept | null>();
+  const pending: Array<{ nodes: unknown[]; offset: number }> = [{ nodes: codeSystem.concept, offset: 0 }];
+  const seen = new WeakSet<object>();
+  let visited = 0;
+  while (pending.length) {
+    const frame = pending[pending.length - 1];
+    if (frame.offset === frame.nodes.length) { pending.pop(); continue; }
+    if (++visited > 1_000_000 || pending.length > 128) return null;
+    const concept = record(frame.nodes[frame.offset++]);
+    if (!concept || seen.has(concept) || hasUnknownTerminologyModifiers(concept)) return null;
+    seen.add(concept);
+    if (typeof concept.code === 'string') {
+      const key = conceptKey(codeSystem, concept.code);
+      concepts.set(key, concepts.has(key) ? null : concept as unknown as CodeSystemConcept);
+    }
+    if (concept.concept !== undefined) {
+      if (!Array.isArray(concept.concept)) return null;
+      pending.push({ nodes: concept.concept, offset: 0 });
+    }
+  }
+  return concepts;
 }
 
 function findUsableConcept(input: unknown, code: string, caseSensitive?: boolean, system?: string): Assessment {

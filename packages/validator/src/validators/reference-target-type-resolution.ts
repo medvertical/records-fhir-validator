@@ -51,6 +51,12 @@ const KNOWN_RESOURCE_TYPES = new Set([
   'VerificationResult', 'VisionPrescription',
 ]);
 
+const RESOURCE_TYPE_BY_LOWER = new Map<string, string>(
+  [...KNOWN_RESOURCE_TYPES].map(resourceType => [resourceType.toLowerCase(), resourceType]),
+);
+
+const staticFrozenTargetTypes = new WeakMap<StructureDefinition, TargetProfileTypeResolver>();
+
 export type ProfileTypeResolver = (canonicalUrl: string) => string | null;
 export type ReferenceResolver = (reference: string) => unknown;
 
@@ -64,9 +70,15 @@ export async function prepareTargetProfileTypes(
   fhirVersion: FhirVersion,
   loadReferencedProfile: (url: string, source: ProfileReferenceSource, fhirVersion: FhirVersion) => Promise<StructureDefinition | null>,
 ): Promise<TargetProfileTypeResolver> {
+  const snapshotElements = structureDef.snapshot?.element;
+  const isFrozen = Boolean(snapshotElements && Object.isFrozen(snapshotElements));
+  if (isFrozen) {
+    const cached = staticFrozenTargetTypes.get(structureDef);
+    if (cached) return cached;
+  }
   const actualTypes = new WeakMap<ElementType, Map<string, string | null>>();
   const reads: Promise<void>[] = [];
-  for (const element of structureDef.snapshot?.element ?? []) {
+  for (const element of snapshotElements ?? []) {
     if (!Array.isArray(element.type)) continue;
     for (const type of element.type) {
       if (type?.code !== 'Reference' || !Array.isArray(type.targetProfile)) continue;
@@ -90,7 +102,9 @@ export async function prepareTargetProfileTypes(
     }
   }
   await Promise.all(reads);
-  return (canonical, type) => actualTypes.get(type)?.get(canonical) ?? null;
+  const resolve: TargetProfileTypeResolver = (canonical, type) => actualTypes.get(type)?.get(canonical) ?? null;
+  if (isFrozen && reads.length === 0) staticFrozenTargetTypes.set(structureDef, resolve);
+  return resolve;
 }
 
 
@@ -112,14 +126,12 @@ export function extractResourceTypeFromCanonical(
   // not a List profile. Resolved StructureDefinition metadata remains the
   // authoritative source above.
   const profileTokens = profileId.toLowerCase().split(/[-_.]/);
-  const boundaryTokens = new Set([
-    profileTokens[0],
-    profileTokens[profileTokens.length - 1],
-  ]);
-  const tokenType = [...KNOWN_RESOURCE_TYPES]
-    .sort((left, right) => right.length - left.length)
-    .find(resourceType => boundaryTokens.has(resourceType.toLowerCase()));
-  return tokenType ?? null;
+  const firstMatch = RESOURCE_TYPE_BY_LOWER.get(profileTokens[0]);
+  const lastMatch = RESOURCE_TYPE_BY_LOWER.get(profileTokens[profileTokens.length - 1]);
+  if (firstMatch && lastMatch) {
+    return firstMatch.length >= lastMatch.length ? firstMatch : lastMatch;
+  }
+  return firstMatch ?? lastMatch ?? null;
 }
 
 export function extractTargetTypeFromReference(reference: string): string | null {

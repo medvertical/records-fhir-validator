@@ -10,6 +10,7 @@ import { sensitiveValueMetadata } from '../utils/sensitive-logging-metadata.js';
 import { selectPackageVersions } from './sd-loader-package-selection.js';
 
 const MAX_PACKAGE_INDEX_BYTES = 8 * 1024 * 1024;
+const STARTUP_SCAN_CONCURRENCY = 4;
 
 export interface PackageSourceWalkOptions {
   packageVersionPins: Record<string, string>;
@@ -133,9 +134,10 @@ export async function walkPackageSource(
 
   const packageVersions = new Map<string, Array<{ name: string; version: string }>>();
   for (const entry of entries) {
-    if (!entry.isDirectory() || entry.name === 'sdloader-profile-index.json') continue;
+    if (!(entry.isDirectory() || entry.isSymbolicLink()) || entry.name === 'sdloader-profile-index.json') continue;
     const parsed = parsePackageName(entry.name);
     if (!parsed) continue;
+    if (entry.isSymbolicLink() && !(await fs.stat(path.join(sourcePath, entry.name)).catch(() => null))?.isDirectory()) continue;
     const installedVersions = packageVersions.get(parsed.baseName) ?? [];
     installedVersions.push({ name: entry.name, version: parsed.version });
     packageVersions.set(parsed.baseName, installedVersions);
@@ -163,20 +165,27 @@ export async function walkPackageSource(
     logger.info(`[SDLoader] Scanning ${totalPackages} packages...`);
   }
 
-  for (const packageName of packagesToScan) {
-    const packagePath = path.join(sourcePath, packageName, 'package');
-    try {
-      await fs.access(packagePath);
-      const packageProfiles = new Set<string>();
-      await scanPackageDirectory(packagePath, packageProfiles);
-      for (const profileUrl of packageProfiles) {
-        sourceProfiles.add(profileUrl);
-        availableProfiles.add(profileUrl);
+  // Older unpinned releases can contain canonicals retired by a newer release.
+  // Keep them after the selected releases, in the same order as the serial scan.
+  const olderPackages = skippedPackages.filter(name => {
+    const baseName = parsePackageName(name)?.baseName;
+    return baseName && !Object.hasOwn(options.packageVersionPins, baseName);
+  });
+  const discoverablePackages = [...packagesToScan, ...olderPackages];
+  for (let offset = 0; offset < discoverablePackages.length; offset += STARTUP_SCAN_CONCURRENCY) {
+    const names = discoverablePackages.slice(offset, offset + STARTUP_SCAN_CONCURRENCY);
+    const inventories = await Promise.all(names.map(name => scanPackageInventory(sourcePath, name)));
+    for (const [index, profiles] of inventories.entries()) {
+      if (!profiles) continue;
+      for (const canonical of profiles) {
+        sourceProfiles.add(canonical);
+        availableProfiles.add(canonical);
       }
-
-      packageDetails.push({ name: packageName, profileCount: packageProfiles.size });
+      if (offset + index >= totalPackages) continue;
+      const packageName = names[index];
+      packageDetails.push({ name: packageName, profileCount: profiles.size });
       logger.debug('[SDLoader] Scanned package', {
-        profileCount: packageProfiles.size,
+        profileCount: profiles.size,
         ...packageTargetMetadata(packageName),
       });
       scannedCount++;
@@ -188,27 +197,6 @@ export async function walkPackageSource(
         const percentage = Math.round((scannedCount / totalPackages) * 100);
         logger.info(`[SDLoader] Progress: ${scannedCount}/${totalPackages} packages (${percentage}%)`);
       }
-    } catch {
-      // A missing or inaccessible package subdirectory is not a scan failure.
-    }
-  }
-
-  // Deduplication keeps one release per package for the scan, but canonicals
-  // only an older installed release carries must stay discoverable so the
-  // loader, which searches every installed release, can reach them: one a
-  // newer release dropped (US Core 9 retired us-core-implantable-device), or a
-  // whole earlier IG line (ISiK's former …/isik/v2/Basismodul). Whatever such
-  // a profile references resolves at the releases its own package depends on
-  // (profile-reference-pins.ts), not at the newest ones. Pinned packages keep
-  // only their pinned release eligible.
-  for (const packageName of skippedPackages) {
-    const baseName = parsePackageName(packageName)?.baseName;
-    if (!baseName || Object.hasOwn(options.packageVersionPins, baseName)) continue;
-    const olderProfiles = new Set<string>();
-    await scanPackageDirectory(path.join(sourcePath, packageName, 'package'), olderProfiles);
-    for (const profileUrl of olderProfiles) {
-      sourceProfiles.add(profileUrl);
-      availableProfiles.add(profileUrl);
     }
   }
 
@@ -218,4 +206,16 @@ export async function walkPackageSource(
     packageDetails,
     skippedPackageCount: skippedPackages.length,
   };
+}
+
+async function scanPackageInventory(sourcePath: string, packageName: string): Promise<Set<string> | undefined> {
+  const packagePath = path.join(sourcePath, packageName, 'package');
+  try {
+    await fs.access(packagePath);
+  } catch {
+    return undefined;
+  }
+  const profiles = new Set<string>();
+  await scanPackageDirectory(packagePath, profiles);
+  return profiles;
 }

@@ -49,6 +49,35 @@ describe('declared profiles share one direct semantic session', () => {
     expect(onResourceValidated).toHaveBeenCalledOnce();
   });
 
+  it('checks an explicit addition and declared basis once each, preserving the original resource', async () => {
+    loadProfile.mockClear();
+    const { runtime, structural } = context();
+    const original = structuredClone(resource);
+    const result = await validateRecordsAspects(resource, {
+      aspects: [...aspects], settings: createDefaultValidationSettings('R4'),
+      profileSources: ['explicit-run'],
+      profileApplications: [[{ profileUrl: profiles[1], source: 'explicit-run' },
+        { profileUrl: profiles[0], source: 'resource-meta' }]],
+    }, runtime);
+    expect(loadProfile.mock.calls.map(call => call[2])).toEqual([profiles[1], profiles[0]]);
+    expect(structural).toHaveBeenCalledTimes(2);
+    expect(result.isValid).toBe(false);
+    expect(result.aspects.flatMap(aspect => aspect.issues)).toContainEqual(
+      expect.objectContaining({ profile: profiles[1], code: 'structural-cardinality-min' }));
+    expect(resource).toEqual(original);
+  });
+
+  it('replaces declarations only when the complete selection excludes them', async () => {
+    loadProfile.mockClear();
+    const { runtime } = context();
+    const result = await validateRecordsAspects(resource, {
+      aspects: [...aspects], settings: createDefaultValidationSettings('R4'),
+      profileApplications: [[{ profileUrl: profiles[0], source: 'explicit-run' }]],
+    }, runtime);
+    expect(loadProfile.mock.calls.map(call => call[2])).toEqual([profiles[0]]);
+    expect(result.isValid).toBe(true);
+  });
+
   it('keeps an explicitly selected basis separate from declarations', async () => {
     loadProfile.mockClear();
     const { runtime, structural } = context();

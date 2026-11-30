@@ -17,6 +17,7 @@ export interface ProfileSourceContext {
     organizationId?: number;
     serverId?: number;
     fhirVersion?: 'R4' | 'R5' | 'R6';
+    pinnedVersions?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -28,8 +29,19 @@ export interface ProfileSourceContext {
  * fall through to a shared source.
  */
 export interface ProfileLookupSource {
+    /** Select the captured global edition before loading; the result still requires content verification. */
+    pinSnapshotProfileRequest?(request: string, context: ProfileSourceContext): Promise<string>;
     isSnapshotProfileUnavailable?(request: string, context: ProfileSourceContext,
         parent?: { url?: string; version?: string }): Promise<boolean>;
+    findSnapshotProfile?(request: string, context: ProfileSourceContext): Promise<{
+        profile: StructureDefinition;
+        packageEdition?: { name: string; version: string };
+    } | undefined>;
+    findSnapshotReferencedProfile?(request: string, context: ProfileSourceContext,
+        parent: { url?: string; version?: string }): Promise<{
+        profile: StructureDefinition;
+        packageEdition?: { name: string; version: string };
+    } | undefined>;
     assertSnapshotProfileClaims?(canonicals: readonly string[], context: ProfileSourceContext): Promise<void>;
     assertSnapshotProfile?(
         request: string,

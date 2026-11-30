@@ -110,14 +110,16 @@ export class UniversalConstraintsValidator {
         // meaningful FHIR content such as id or extensions.
         const record = obj as Record<string, unknown>;
         const keys = Object.keys(record).filter(k => !k.startsWith('_'));
+        const nonEmptyKeys = keys.filter(k => !(Array.isArray(record[k]) && (record[k] as unknown[]).length === 0));
         const primitiveSidecarKeys = Object.keys(record).filter(k =>
             k.startsWith('_') && k.length > 1 && getPrimitiveSidecar(record, k.slice(1)) !== undefined
         );
 
         // The reference validator counts a complex element's id as one of its
         // children, so `{ "id": "x" }` satisfies ele-1; only a primitive whose
-        // sole content is its id (below) does not.
-        if (keys.length === 0 && primitiveSidecarKeys.length === 0) {
+        // sole content is its id (below) does not. An object whose only keys are
+        // empty arrays (`{ "coding": [] }`) has no FHIR children and fails ele-1.
+        if (nonEmptyKeys.length === 0 && primitiveSidecarKeys.length === 0) {
             // Allow empty at root level or in certain contexts
             if (path !== resourceType && !path.includes('.extension')) {
                 issues.push(createValidationIssue({

@@ -131,7 +131,7 @@ describe('multi-aspect admitted work drainage', () => {
       const firstExecutor = vi.fn(() => failing.promise);
       const siblingExecutor = vi.fn(() => sibling.promise);
       const deps = phase === 'before-invariant'
-        ? { profileExecutor: { validate: firstExecutor }, terminologyExecutor: { validate: siblingExecutor },
+        ? { sdLoader: {}, profileExecutor: { validate: firstExecutor }, terminologyExecutor: { validate: siblingExecutor },
           terminologyResourceValidator: { validate: () => [] }, invariantExecutor: { validate: invariant } }
         : { referenceExecutor: { validate: firstExecutor }, customRuleExecutor: { validate: siblingExecutor } };
       const aspects = phase === 'before-invariant'

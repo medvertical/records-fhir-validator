@@ -262,7 +262,7 @@ describe('effective datatype bindings use the selected profile and occurrence', 
         slicing: { discriminator: [{ type: 'pattern', path: '$this' }], rules: 'open' } },
       { id: 'Patient.identifier:visit.type.coding:unresolved', path: 'Patient.identifier.type.coding', sliceName: 'unresolved', type: [{ code: 'Coding' }], binding },
     ];
-    const { validate } = await fixture({ children });
+    const { validate } = await fixture({ children, missing: true });
     expect(await validate([identifier('a', false)])).toEqual([]);
     const items = [identifier('a'), identifier('a', false)]; if (reverse) items.reverse();
     const issues = await validate(items);
@@ -276,11 +276,97 @@ describe('effective datatype bindings use the selected profile and occurrence', 
       { ...identifierElement, id: 'Patient.identifier:visit', sliceName: 'visit' },
       { id: 'Patient.identifier:visit.type', path: 'Patient.identifier.type', type: [{ code: 'CodeableConcept' }], binding },
     ];
-    const { validate } = await fixture({ children });
+    const { validate } = await fixture({ children, missing: true });
     const issues = await validate([identifier('b')]);
     expect(issues).toEqual(expect.arrayContaining([expect.objectContaining({ details: expect.objectContaining({
       reason: 'binding-slice-membership-unverified', validationComplete: false }) })]));
     expect(issues.every(issue => issue.severity !== 'warning' && issue.severity !== 'error')).toBe(true);
+  });
+  it('proves required ValueSet-only slice membership when a complete local expansion is available', async () => {
+    const children: ElementDefinition[] = [
+      { ...identifierElement, slicing: { discriminator: [{ type: 'value', path: 'type' }], rules: 'open' } },
+      { ...identifierElement, id: 'Patient.identifier:visit', sliceName: 'visit' },
+      { id: 'Patient.identifier:visit.type', path: 'Patient.identifier.type', type: [{ code: 'CodeableConcept' }], binding },
+    ];
+    const { validate } = await fixture({ children });
+    // Member ('b') matches slice :visit via required ValueSet expansion -> complete and valid
+    expect(await validate([identifier('b')])).toEqual([]);
+    // Non-member ('a') proves nonmember of :visit -> falls back to base extensible binding -> complete and valid
+    expect(await validate([identifier('a')])).toEqual([]);
+    // Unknown code ('z') proves nonmember of :visit -> fails base extensible binding (warning, no unverified slice)
+    const invalid = await validate([identifier('z')]);
+    expect(complete(invalid)).toBe(true);
+    expect(invalid.some(issue => issue.severity === 'warning' && issue.message.includes(baseValueSet))).toBe(true);
+  });
+  it('keeps required ValueSet-only slice incomplete when local expansion is incomplete', async () => {
+    const unenumerableVs = 'https://example.test/ValueSet/unenumerable';
+    const children: ElementDefinition[] = [
+      { ...identifierElement, slicing: { discriminator: [{ type: 'value', path: 'type' }], rules: 'open' } },
+      { ...identifierElement, id: 'Patient.identifier:visit', sliceName: 'visit' },
+      { id: 'Patient.identifier:visit.type', path: 'Patient.identifier.type', type: [{ code: 'CodeableConcept' }],
+        binding: { strength: 'required', valueSet: unenumerableVs } },
+    ];
+    const { validate, runtime } = await fixture({ children });
+    runtime.components.valuesetValidator.registerExternalTerminologyResource({
+      resourceType: 'ValueSet',
+      url: unenumerableVs,
+      status: 'active',
+      compose: {
+        include: [
+          { system, concept: [{ code: 'b' }] },
+          { system: 'https://example.test/CodeSystem/missing-external' },
+        ],
+      },
+    });
+    const issues = await validate([identifier('a')]);
+    expect(issues).toEqual(expect.arrayContaining([expect.objectContaining({
+      details: expect.objectContaining({ reason: 'binding-slice-membership-unverified', validationComplete: false }),
+    })]));
+    expect(issues.every(issue => issue.severity !== 'error')).toBe(true);
+  });
+  it('resolves $this child-constrained slices without false binding-slice-membership-unverified', async () => {
+    const children: ElementDefinition[] = [
+      { ...identifierElement, slicing: { discriminator: [{ type: 'pattern', path: '$this' }], rules: 'open' } },
+      { ...identifierElement, id: 'Patient.identifier:visit', sliceName: 'visit' },
+      { id: 'Patient.identifier:visit.system', path: 'Patient.identifier.system', min: 1, max: '1', patternUri: 'https://example.test/visit' },
+      { id: 'Patient.identifier:visit.value', path: 'Patient.identifier.value', min: 0, max: '1', patternString: 'optional-value' },
+      { id: 'Patient.identifier:visit.type', path: 'Patient.identifier.type', min: 0, max: '1', type: [{ code: 'CodeableConcept' }], binding },
+      { ...identifierElement, id: 'Patient.identifier:other', sliceName: 'other' },
+      { id: 'Patient.identifier:other.system', path: 'Patient.identifier.system', min: 1, max: '1', patternUri: 'https://example.test/other' },
+    ];
+    const { validate } = await fixture({ children });
+    // Matches :visit even when optional value is omitted; code 'b' satisfies required binding
+    const valid = await validate([{ system: 'https://example.test/visit',
+      type: { coding: [{ system, code: 'b' }] } } as ReturnType<typeof identifier>]);
+    expect(valid).toEqual([]);
+    // Matches :visit with invalid code 'a' -> enforces slice required binding (zero false negative)
+    const invalid = await validate([{ system: 'https://example.test/visit',
+      type: { coding: [{ system, code: 'a' }] } } as ReturnType<typeof identifier>]);
+    expect(complete(invalid)).toBe(true);
+    expect(invalid).toEqual(expect.arrayContaining([expect.objectContaining({
+      severity: 'error', path: 'Patient.identifier[0].type', message: expect.stringContaining(profileValueSet),
+    })]));
+    // Nonmember (:other) does not trigger binding-slice-membership-unverified and keeps base binding
+    const other = await validate([{ system: 'https://example.test/other',
+      type: { coding: [{ system, code: 'a' }] } } as ReturnType<typeof identifier>]);
+    expect(other).toEqual([]);
+  });
+  it('retains base binding when unresolved slices only inherit the exact same binding as the base', async () => {
+    const inheritedBinding = { strength: 'extensible' as const, valueSet: `${baseValueSet}|1.0.0` };
+    const children: ElementDefinition[] = [
+      { ...identifierElement, slicing: { discriminator: [{ type: 'pattern', path: 'assigner' }], rules: 'open' } },
+      { ...identifierElement, id: 'Patient.identifier:s1', sliceName: 's1' },
+      { id: 'Patient.identifier:s1.type', path: 'Patient.identifier.type', type: [{ code: 'CodeableConcept' }], binding: inheritedBinding },
+      { ...identifierElement, id: 'Patient.identifier:s2', sliceName: 's2' },
+      { id: 'Patient.identifier:s2.type', path: 'Patient.identifier.type', type: [{ code: 'CodeableConcept' }], binding: inheritedBinding },
+    ];
+    const { validate } = await fixture({ children });
+    expect(await validate([identifier('a')])).toEqual([]);
+    const invalid = await validate([identifier('b')]);
+    expect(complete(invalid)).toBe(true);
+    expect(invalid).toEqual(expect.arrayContaining([expect.objectContaining({
+      severity: 'warning', path: 'Patient.identifier[0].type', message: expect.stringContaining(baseValueSet),
+    })]));
   });
 
   it.each(['R4', 'R5'] as const)('applies an effective coded choice binding only to its declared coded choice in %s', async fhirVersion => {

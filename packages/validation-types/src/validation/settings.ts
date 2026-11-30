@@ -10,6 +10,7 @@ import type { FHIRVersion } from './enums.js';
 export type {
   TerminologyAuthConfig,
   TerminologyServer,
+  TerminologyServerCapabilities,
   MiiTerminologyMode,
   MiiPreset,
   MiiValidationSettings,

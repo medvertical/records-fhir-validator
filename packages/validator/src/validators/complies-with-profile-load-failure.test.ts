@@ -12,8 +12,8 @@ const derived = {
   differential: { element: [{ path: 'Patient.name', min: 0 }] },
 };
 
-function validatorWith(loadProfile: () => Promise<unknown>): CompliesWithValidator {
-  return new CompliesWithValidator({ loadProfile } as unknown as StructureDefinitionLoader);
+function validatorWith(loadReferencedProfile: () => Promise<unknown>): CompliesWithValidator {
+  return new CompliesWithValidator({ loadReferencedProfile } as unknown as StructureDefinitionLoader);
 }
 
 describe('compliesWithProfile when the claimed profile cannot be loaded', () => {
@@ -30,9 +30,12 @@ describe('compliesWithProfile when the claimed profile cannot be loaded', () => 
     });
   });
 
-  it('stays silent when the claimed profile is merely absent', async () => {
+  it('reports an absent claimed profile as incomplete', async () => {
     const validator = validatorWith(() => Promise.resolve(null));
-    expect(await validator.validate(derived, 'R4')).toEqual([]);
+    expect(await validator.validate(derived, 'R4')).toMatchObject([{
+      code: 'sd-complies-with-unresolved', severity: 'error',
+      details: { validationStatus: 'incomplete', complianceStatus: 'unresolved' },
+    }]);
   });
 
   it('keeps the profile canonical out of the details as a raw value', async () => {

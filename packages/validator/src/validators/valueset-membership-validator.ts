@@ -59,7 +59,9 @@ export async function validateValueSetMembership(
       valueSetUrl,
       fhirVersion,
     );
-    const enforcedTwoPhaseResult = twoPhaseShadow.getEnforcedResult(twoPhaseLookup);
+    const enforcedTwoPhaseResult = resolutionConfig.strategy === 'server-first'
+      ? undefined
+      : twoPhaseShadow.getEnforcedResult(twoPhaseLookup);
     if (enforcedTwoPhaseResult === true) return twoPhaseShadow.finish(twoPhaseLookup, true, context);
     const filtered = await resolveUnversionedLocalFilteredBinding(packageLoader, code, system, valueSetUrl, fhirVersion);
     if (filtered.kind === 'evaluated') {
@@ -75,15 +77,15 @@ export async function validateValueSetMembership(
     }
 
     let casePolicy = enforcedTwoPhaseResult === false ? await resolveValueSetCasePolicy(packageLoader, system, valueSetUrl, fhirVersion) : undefined;
-    if (enforcedTwoPhaseResult !== undefined && !(casePolicy === 'insensitive' && enforcedTwoPhaseResult === false)) {
-      return twoPhaseShadow.finish(twoPhaseLookup, enforcedTwoPhaseResult, context);
+    if (enforcedTwoPhaseResult === false && casePolicy === 'sensitive') {
+      return twoPhaseShadow.finish(twoPhaseLookup, false, context);
     }
 
     const expandedCodes = await getExpandedValueSet(valueSetUrl, fhirVersion);
     const fullCodes = system
       ? codeSystemCanonicalCandidates(system).map(candidate => `${candidate}|${code}`)
       : [code];
-    if (fullCodes.some(fullCode => expandedCodes.has(fullCode)) || expandedCodes.has(code)) {
+    if (fullCodes.some(fullCode => expandedCodes.has(fullCode))) {
       return twoPhaseShadow.finish(twoPhaseLookup, true, context);
     }
     casePolicy ??= await resolveValueSetCasePolicy(packageLoader, system, valueSetUrl, fhirVersion);

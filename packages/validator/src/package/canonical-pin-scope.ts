@@ -11,6 +11,8 @@ export const bindingPinSource = Symbol('bindingPinSource');
 export type PinnedBinding = { readonly [bindingPinSource]?: PinnedCanonicalSource };
 const activePin = new AsyncLocalStorage<PinnedCanonicalSource | undefined>();
 
+export function currentPinnedCanonicalSource(): PinnedCanonicalSource | undefined { return activePin.getStore(); }
+
 /** Carries the binding's package choice through asynchronous expansion and validation. */
 export function withPinnedCanonicalSource<T>(source: PinnedCanonicalSource | undefined, run: () => T): T {
   return activePin.run(source ? Object.freeze({ ...source }) : undefined, run);

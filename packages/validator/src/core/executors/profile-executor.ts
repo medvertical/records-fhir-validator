@@ -37,6 +37,7 @@ import { profileCanonicalMetadata } from '../../utils/sensitive-logging-metadata
 import { findInlinedResourceConstraints } from '../../validators/inlined-resource-constraints.js';
 import type { StructureDefinitionLoader } from '../structure-definition-loader.js';
 import type { ProfileDatePolicyValidator } from '../../validators/profile-date-policy.js';
+import { observeLiveConformanceInput } from '../profile-conformance-reuse.js';
 
 // ============================================================================
 // Types
@@ -102,6 +103,7 @@ export class ProfileExecutor {
       try { return await underlyingCheck(...args); }
       finally { conformanceCheckMs += performance.now() - tick; }
     });
+    if (conformanceCheck) conformanceCheck.isApplicableTo = underlyingCheck?.isApplicableTo;
     const startedAt = performance.now();
     let phaseStartedAt = startedAt;
     let phase = 'extensions';
@@ -115,14 +117,13 @@ export class ProfileExecutor {
 
     try {
       const { resource, profileUrl, fhirVersion, strictMode, getValueAtPath, referenceResolver, enclosingBundle } = context;
+      if (this.datePolicy || this.supplements.length) observeLiveConformanceInput();
       issues.push(...this.datePolicy?.validate(resource, profileUrl, fhirVersion, enclosingBundle) ?? []);
       const structureDef = profileForConcreteResource(context.structureDef, context.resourceType, fhirVersion);
       const effectiveContext = structureDef === context.structureDef ? context : { ...context, structureDef };
       const editionIssue = profileVersionAliasIssue(structureDef, profileUrl, fhirVersion, context.resourceType);
       if (editionIssue) issues.push(editionIssue);
-      this.profileSlicingValidation.setMustSupportSeverity(
-        strictMode ? 'warning' : 'information',
-      );
+      const mustSupportSeverity: 'warning' | 'information' = strictMode ? 'warning' : 'information';
 
       // 1. Validate extensions
       const extensionIssues = await this.extensionValidator.validateExtensions(
@@ -151,6 +152,7 @@ export class ProfileExecutor {
           referenceResolver,
           fhirVersion,
           profileConformance: conformanceCheck,
+          mustSupportSeverity,
         }));
         finishPhase('conformance');
 

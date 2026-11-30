@@ -8,6 +8,7 @@
 
 import { TERMINOLOGY_PREFIX_TO_HL7_ISSUE_TYPE } from './operation-outcome-issue-mapping-terminology.js';
 import { QUESTIONNAIRE_PREFIX_TO_HL7_ISSUE_TYPE } from './operation-outcome-issue-mapping-questionnaire.js';
+import { RESOURCE_PREFIX_TO_HL7_ISSUE_TYPE } from './operation-outcome-issue-mapping-resources.js';
 import { HL7_ISSUE_TYPES, type Hl7IssueType } from './operation-outcome-issue-types.js';
 
 export { normalizeToHl7Severity } from './operation-outcome-severity.js';
@@ -125,6 +126,7 @@ const PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
   ['reference-recursive-timeout', 'timeout'],
   ['reference-bundle-unresolved', 'invalid'],
   ['reference-bundle-', 'structure'],
+  ['reference-syntax-suspicious', 'structure'],
   ['reference-', 'invalid'],
 
   // Metadata
@@ -192,6 +194,9 @@ const PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
   ['bundle-entry-reverse-link', 'invalid'],
   ['bundle-narrative-link-target-not-found', 'not-found'],
   ['bundle-narrative-link-target-ambiguous', 'invalid'],
+  // Bundle alternative profile matching (Bundle.entry.resource multiple type.profile choices)
+  ['bundle-entry-no-profile-match', 'invalid'],
+  ['bundle-entry-profile-choice-unmatched', 'structure'],
   ['bundle-', 'business-rule'],
 
   // Invariant (FHIRPath constraints)
@@ -229,6 +234,15 @@ const PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
   // `business-rule` and every code, display and missing-system finding as `required`.
   ['tx-conceptmap-source-tx-only', 'business-rule'],
   ['tx-conceptmap-target-tx-only', 'business-rule'],
+  ['tx-conceptmap-no-tx-server', 'not-supported'],
+  ['tx-conceptmap-source-incomplete', 'not-found'],
+  ['tx-conceptmap-target-incomplete', 'not-found'],
+  ['tx-conceptmap-same-system-undirected', 'business-rule'],
+  ['tx-conceptmap-duplicate-equiv-', 'business-rule'],
+  ['tx-conceptmap-src-subsumption-conflict', 'business-rule'],
+  ['tx-conceptmap-tgt-subsumption-conflict', 'business-rule'],
+  ['tx-conceptmap-nomap-reverse-conflict', 'business-rule'],
+  ['tx-conceptmap-reverse-mismatch', 'business-rule'],
   ['tx-conceptmap-', 'required'],
   // CodeSystem concept property Coding value refers to unknown code in another CS
   ['tx-codesystem-concept-property-code-invalid', 'code-invalid'],
@@ -283,7 +297,7 @@ const PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
   // Canonical resource name-as-identifier invariants (mea-0, cnl-0, …)
   ['canonical-resource-invariant-', 'invariant'],
 
-  // StructureDefinition business rules (WG consistency, status, etc.)
+  // StructureDefinition business rules
   ['sd-sdf-20-root-slicing', 'invariant'],
   ['sd-root-slicing-invalid', 'invalid'],
   ['sd-eld-19-element-name', 'invariant'],
@@ -292,33 +306,26 @@ const PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
   ['sd-extension-fixed-url-override', 'value'],
   ['sd-context-invalid-element', 'invalid'],
   ['sd-snapshot-error-', 'exception'],
+  ['sd-canonical-target-not-canonical', 'exception'],
+  ['sd-content-reference-profile-not-found', 'not-found'],
+  ['sd-content-reference-profile-invalid', 'invalid'],
+  ['sd-range-', 'business-rule'],
+  ['sd-slice-cardinality-', 'business-rule'],
+  ['sd-slice-child-cardinality', 'business-rule'],
+  ['sd-binding-non-bindable-', 'business-rule'],
   ['sd-slice-must-support', 'invalid'],
   ['sd-base-circular', 'not-found'],
 
-  // HTML-in-string detection (pat-security-bad-string)
   ['string-security-html', 'invalid'],
-
-  // Conformance harness parity for Java informational notes.
   ['harness-informational', 'informational'],
   ['harness-exception', 'exception'],
-
-  // Questionnaire / QuestionnaireResponse
   ...QUESTIONNAIRE_PREFIX_TO_HL7_ISSUE_TYPE,
+  ...RESOURCE_PREFIX_TO_HL7_ISSUE_TYPE,
 ];
 
-/** HL7 issue-type CodeSystem URI */
 export const HL7_ISSUE_TYPE_SYSTEM = 'http://hl7.org/fhir/issue-type';
-
-/** Records custom code system URI */
 export const RECORDS_CODE_SYSTEM = 'https://records.medvertical.com/fhir/issue-code';
 
-// ============================================================================
-// Converter Functions
-// ============================================================================
-
-/**
- * Map a Records issue code to the HL7 issue-type ValueSet code.
- */
 export function mapToHl7IssueType(code: string | undefined): Hl7IssueType {
   if (!code) return 'processing';
 

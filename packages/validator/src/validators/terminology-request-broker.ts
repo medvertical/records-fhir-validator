@@ -1,4 +1,4 @@
-import { AsyncResource } from 'node:async_hooks';
+import { AsyncLocalStorage, AsyncResource } from 'node:async_hooks';
 export type TerminologyRemoteOperation =
   | 'codesystem-subsumes'
   | 'codesystem-validate-code'
@@ -15,21 +15,37 @@ export type TerminologyBrokerObserver = (
   observation: TerminologyBrokerObservation,
 ) => void;
 
-interface PendingRequest<T> {
+export interface ActiveTerminologyBrokerSlot {
+  noteRateLimit: (delayMs: number) => void;
+  yieldDuringRateLimit: (wait: () => Promise<void>) => Promise<void>;
+}
+
+interface PendingWaiter {
   enqueuedAt: number;
   operation: TerminologyRemoteOperation;
-  run: () => Promise<T>;
-  resolve: (value: T | PromiseLike<T>) => void;
-  reject: (reason?: unknown) => void;
+  grant: (queue: ServerQueue) => void;
 }
 
 interface ServerQueue {
   active: number;
   maxConcurrency: number;
-  pending: Array<PendingRequest<unknown>>;
+  pending: PendingWaiter[];
+  cooldownTimer: ReturnType<typeof setTimeout> | undefined;
+  cooldownTimerUntilMs: number;
 }
 
+interface ActiveBrokerSlotFrame {
+  broker: TerminologyRequestBroker;
+  serverScope: string;
+  operation: TerminologyRemoteOperation;
+  maxConcurrency: number;
+  queue: ServerQueue | undefined;
+}
+
+const MAX_TRACKED_COOLDOWN_SCOPES = 512;
+
 let activeObserver: TerminologyBrokerObserver | undefined;
+const activeBrokerSlotStorage = new AsyncLocalStorage<ActiveBrokerSlotFrame>();
 
 /**
  * Install an embedder-owned observer without coupling the validator package to
@@ -42,12 +58,30 @@ export function setTerminologyBrokerObserver(
 }
 
 /**
+ * Expose the active broker slot when a remote operation runs inside
+ * `broker.run(...)` so rate-limit retries can signal shared per-server
+ * cooldown and release/re-acquire their concurrency slot around sleep.
+ */
+export function getActiveTerminologyBrokerSlot(): ActiveTerminologyBrokerSlot | undefined {
+  const frame = activeBrokerSlotStorage.getStore();
+  if (!frame) return undefined;
+  return {
+    noteRateLimit: (delayMs: number) => {
+      frame.broker.noteRateLimit(frame.serverScope, delayMs);
+    },
+    yieldDuringRateLimit: (wait: () => Promise<void>) =>
+      frame.broker.yieldFrameSlotForRateLimit(frame, wait),
+  };
+}
+
+/**
  * Process-wide, per-server concurrency boundary for remote terminology I/O.
  * The interface deliberately stays small: callers submit work, while queueing,
- * fairness and metrics remain local to this deep module.
+ * per-server rate-limit cooldown, fairness and metrics remain local to this deep module.
  */
 export class TerminologyRequestBroker {
   private readonly queues = new Map<string, ServerQueue>();
+  private readonly cooldownUntilByScope = new Map<string, number>();
 
   async run<T>(
     serverScope: string,
@@ -55,18 +89,55 @@ export class TerminologyRequestBroker {
     maxConcurrency: number,
     task: () => Promise<T>,
   ): Promise<T> {
-    const queue = this.getQueue(serverScope, maxConcurrency);
-    return new Promise<T>((resolve, reject) => {
-      const request: PendingRequest<T> = {
-        enqueuedAt: Date.now(),
-        operation,
-        run: AsyncResource.bind(task),
-        resolve,
-        reject,
-      };
-      queue.pending.push(request as PendingRequest<unknown>);
-      this.drain(serverScope, queue);
-    });
+    const invokeWithFrame = AsyncResource.bind(
+      (frame: ActiveBrokerSlotFrame) => activeBrokerSlotStorage.run(frame, task),
+    );
+    const initialQueue = await this.acquireSlot(serverScope, operation, maxConcurrency);
+    const frame: ActiveBrokerSlotFrame = {
+      broker: this,
+      serverScope,
+      operation,
+      maxConcurrency,
+      queue: initialQueue,
+    };
+    try {
+      return await invokeWithFrame(frame);
+    } finally {
+      this.releaseFrameSlot(frame);
+    }
+  }
+
+  /**
+   * Record a rate-limit cooldown window for `serverScope` so queued dispatches
+   * pause until the shared cooldown expires instead of hammering in parallel.
+   */
+  noteRateLimit(serverScope: string, delayMs: number): void {
+    if (!Number.isFinite(delayMs) || delayMs <= 0) return;
+    const now = Date.now();
+    const until = now + Math.ceil(delayMs);
+    const previous = this.cooldownUntilByScope.get(serverScope) ?? 0;
+    if (until > previous) {
+      this.cooldownUntilByScope.set(serverScope, until);
+      this.pruneExpiredCooldowns(now);
+    }
+    const queue = this.queues.get(serverScope);
+    if (queue && queue.pending.length > 0) {
+      const remainingMs = this.getCooldownRemainingMs(serverScope, now);
+      if (remainingMs > 0) {
+        this.scheduleCooldownDrain(serverScope, queue, remainingMs);
+      }
+    }
+  }
+
+  getCooldownRemainingMs(serverScope: string, now = Date.now()): number {
+    const until = this.cooldownUntilByScope.get(serverScope);
+    if (until === undefined) return 0;
+    const remaining = until - now;
+    if (remaining <= 0) {
+      this.cooldownUntilByScope.delete(serverScope);
+      return 0;
+    }
+    return remaining;
   }
 
   getStats(serverScope: string): { active: number; queued: number } {
@@ -74,6 +145,45 @@ export class TerminologyRequestBroker {
     return queue
       ? { active: queue.active, queued: queue.pending.length }
       : { active: 0, queued: 0 };
+  }
+
+  /** @internal */
+  async yieldFrameSlotForRateLimit(
+    frame: ActiveBrokerSlotFrame,
+    wait: () => Promise<void>,
+  ): Promise<void> {
+    this.releaseFrameSlot(frame);
+    await wait();
+    frame.queue = await this.acquireSlot(
+      frame.serverScope,
+      frame.operation,
+      frame.maxConcurrency,
+    );
+  }
+
+  private acquireSlot(
+    serverScope: string,
+    operation: TerminologyRemoteOperation,
+    maxConcurrency: number,
+  ): Promise<ServerQueue> {
+    const queue = this.getQueue(serverScope, maxConcurrency);
+    return new Promise<ServerQueue>((resolve) => {
+      queue.pending.push({
+        enqueuedAt: Date.now(),
+        operation,
+        grant: resolve,
+      });
+      this.drain(serverScope, queue);
+    });
+  }
+
+  private releaseFrameSlot(frame: ActiveBrokerSlotFrame): void {
+    const heldQueue = frame.queue;
+    if (!heldQueue) return;
+    frame.queue = undefined;
+    heldQueue.active--;
+    this.drain(frame.serverScope, heldQueue);
+    this.cleanupQueueIfIdle(frame.serverScope, heldQueue);
   }
 
   private getQueue(serverScope: string, maxConcurrency: number): ServerQueue {
@@ -87,6 +197,8 @@ export class TerminologyRequestBroker {
       active: 0,
       maxConcurrency: normalizedMax,
       pending: [],
+      cooldownTimer: undefined,
+      cooldownTimerUntilMs: 0,
     };
     this.queues.set(serverScope, queue);
     return queue;
@@ -94,21 +206,62 @@ export class TerminologyRequestBroker {
 
   private drain(serverScope: string, queue: ServerQueue): void {
     while (queue.active < queue.maxConcurrency && queue.pending.length > 0) {
-      const request = queue.pending.shift();
-      if (!request) break;
+      const cooldownMs = this.getCooldownRemainingMs(serverScope);
+      if (cooldownMs > 0) {
+        this.scheduleCooldownDrain(serverScope, queue, cooldownMs);
+        return;
+      }
+      this.clearCooldownTimer(queue);
+      const waiter = queue.pending.shift();
+      if (!waiter) break;
       queue.active++;
       this.observe({
-        operation: request.operation,
+        operation: waiter.operation,
         queueDepth: queue.pending.length,
-        queueWaitMs: Date.now() - request.enqueuedAt,
+        queueWaitMs: Date.now() - waiter.enqueuedAt,
       });
-      void request.run().then(request.resolve, request.reject).finally(() => {
-        queue.active--;
-        this.drain(serverScope, queue);
-        if (queue.active === 0 && queue.pending.length === 0) {
-          this.queues.delete(serverScope);
-        }
-      });
+      waiter.grant(queue);
+    }
+  }
+
+  private scheduleCooldownDrain(
+    serverScope: string,
+    queue: ServerQueue,
+    cooldownMs: number,
+  ): void {
+    const targetUntilMs = this.cooldownUntilByScope.get(serverScope) ?? 0;
+    if (queue.cooldownTimer && queue.cooldownTimerUntilMs >= targetUntilMs) {
+      return;
+    }
+    this.clearCooldownTimer(queue);
+    queue.cooldownTimerUntilMs = targetUntilMs;
+    queue.cooldownTimer = setTimeout(() => {
+      queue.cooldownTimer = undefined;
+      queue.cooldownTimerUntilMs = 0;
+      this.drain(serverScope, queue);
+      this.cleanupQueueIfIdle(serverScope, queue);
+    }, cooldownMs);
+  }
+
+  private clearCooldownTimer(queue: ServerQueue): void {
+    if (!queue.cooldownTimer) return;
+    clearTimeout(queue.cooldownTimer);
+    queue.cooldownTimer = undefined;
+    queue.cooldownTimerUntilMs = 0;
+  }
+
+  private cleanupQueueIfIdle(serverScope: string, queue: ServerQueue): void {
+    if (queue.active === 0 && queue.pending.length === 0 && !queue.cooldownTimer) {
+      if (this.queues.get(serverScope) === queue) {
+        this.queues.delete(serverScope);
+      }
+    }
+  }
+
+  private pruneExpiredCooldowns(now: number): void {
+    if (this.cooldownUntilByScope.size <= MAX_TRACKED_COOLDOWN_SCOPES) return;
+    for (const [scope, until] of this.cooldownUntilByScope.entries()) {
+      if (until <= now) this.cooldownUntilByScope.delete(scope);
     }
   }
 

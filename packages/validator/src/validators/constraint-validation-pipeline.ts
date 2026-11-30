@@ -1,5 +1,7 @@
 import { getValidationTargets } from '../business-rules/index.js';
 import { logger } from '../logger.js';
+import { expandContentReferenceElements, instanceElementPaths } from '../core/content-reference-elements.js';
+import { isUsableElementDefinition } from '../core/executors/terminology-executor-helpers.js';
 import type { ElementDefinition } from '../core/structure-definition-types.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import type { ConstraintEvaluationEngine } from './constraint-evaluation-engine.js';
@@ -19,6 +21,7 @@ import { resolveElementType } from './fhirpath-type-preprocessor.js';
 import type { TerminologyOperationCache } from './terminology-operation-cache.js';
 import type { ValueSetCache } from './valueset-cache.js';
 import { FhirPathDecimalInput } from './fhirpath-decimal-input.js';
+import { constrainedProfileElements } from '../core/prepared-profile-rules.js';
 
 /** Owns constraint input state, target planning, and element traversal. */
 export class ConstraintValidationPipeline {
@@ -36,6 +39,10 @@ export class ConstraintValidationPipeline {
   ): Promise<ValidationIssue[]> {
     if (!isFhirResource(input) || !Array.isArray(elements)) return [];
     const resource = input;
+    const recursive = recursionOnly(elements);
+    if (recursive) {
+      elements = withRecurringConstraints(expandContentReferenceElements(recursive, undefined, instanceElementPaths(resource)));
+    }
     const rootResource = options?.rootResource ?? resource;
     const targetsByPath = new Map<string, ReturnType<typeof getValidationTargets>>();
     const contextsByPath = new Map<string, unknown>();
@@ -72,7 +79,7 @@ export class ConstraintValidationPipeline {
     const matchesSlice = createSliceDefinitionMatcher(elements);
     this.logRootCoreConstraints(resource, elements);
 
-    for (const element of elements) {
+    for (const element of constrainedProfileElements(elements)) {
       if (!isElementWithConstraints(element)) continue;
       const isRootElement = element.path === resource.resourceType;
       const elementExists = isRootElement || this.shouldValidatePresentElement(resource, element, getTargets);
@@ -157,4 +164,54 @@ export class ConstraintValidationPipeline {
 
 function shouldSkipGenericConstraint(constraintKey: string): boolean {
   return constraintKey === 'con-3' || constraintKey === 'ext-1' || constraintKey === 'ele-1';
+}
+
+/**
+ * The usable snapshot entries with only their local self references
+ * (CodeSystem.concept.concept → #CodeSystem.concept), or null when there are
+ * none. Other references keep their stock reading: they are not expanded here.
+ * Built per validation, so a definition changed in place is read afresh.
+ */
+function recursionOnly(elements: ElementDefinition[]): ElementDefinition[] | null {
+  if (!elements.some(refersToAncestor)) return null;
+  return elements.filter(isUsableElementDefinition).map(element => {
+    if (element.contentReference === undefined || refersToAncestor(element)) return element;
+    const { contentReference: _otherBranch, ...rest } = element;
+    return rest;
+  });
+}
+
+/**
+ * A constraint also applies where its element recurs: each nested copy of the
+ * element takes that element's type and constraints; its expanded children
+ * carry their own.
+ */
+function withRecurringConstraints(elements: ElementDefinition[]): ElementDefinition[] {
+  const byPath = new Map<string, ElementDefinition>();
+  for (const element of elements) {
+    if (!isSliceScoped(element) && !byPath.has(element.path)) byPath.set(element.path, element);
+  }
+  return elements.map(element => {
+    const target = refersToAncestor(element) && !isSliceScoped(element)
+      ? byPath.get(element.contentReference!.slice(1))
+      : undefined;
+    if (!target) return element;
+    const own = Array.isArray(element.constraint) ? element.constraint : [];
+    const ownKeys = new Set(own.filter(isConstraint).map(rule => rule.key));
+    const inherited = (Array.isArray(target.constraint) ? target.constraint : [])
+      .filter(rule => isConstraint(rule) && !ownKeys.has(rule.key));
+    if (inherited.length === 0 && element.type) return element;
+    return { ...element, type: element.type ?? target.type, constraint: [...own, ...inherited] };
+  });
+}
+
+/** A local reference to an ancestor. An absolute one names another definition's element. */
+function refersToAncestor(element: ElementDefinition): boolean {
+  const reference = element?.contentReference;
+  return typeof reference === 'string' && reference.startsWith('#') && typeof element.path === 'string'
+    && element.path.startsWith(reference.slice(1) + '.');
+}
+
+function isSliceScoped(element: ElementDefinition): boolean {
+  return typeof element.id === 'string' && element.id.includes(':');
 }

@@ -65,7 +65,7 @@ describe('FHIRPath helper functions', () => {
     expect(resolveFunction([{ reference: 'one' }], context)).toEqual([]);
   });
 
-  it('ignores malformed extensions and profile entries', () => {
+  it('ignores malformed extensions', () => {
     // The concrete value[x] is mirrored onto `value` so `.value` navigation
     // works on the raw (TypeInfo-less) objects fhirpath.js receives.
     expect(extensionFunction([
@@ -75,10 +75,6 @@ describe('FHIRPath helper functions', () => {
       { url: 'http://example.com/ext', valueString: 'yes', value: 'yes' },
     ]);
 
-    expect(conformsToFunction([{
-      resourceType: 'Patient',
-      meta: { profile: [42, 'http://example.com/Patient'] },
-    }], 'http://example.com/Patient')).toEqual([true]);
   });
 
   it('propagates empty conformsTo input instead of asserting conformance', () => {

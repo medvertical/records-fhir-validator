@@ -11,6 +11,8 @@ export async function checkRecordsValidatorAvailability(
     const hasBaseProfiles = await sdLoader.hasBaseProfiles();
     if (hasBaseProfiles) {
       logger.info('[RecordsValidator] ✅ Validator is available and ready');
+    } else if (sdLoader.isLazyPackageLookupEnabled?.()) {
+      logger.debug('[RecordsValidator] Lazy package lookup enabled; base profiles resolve on demand');
     } else {
       logger.info('[RecordsValidator] ⚠️  Validator not available - base profiles not loaded');
     }

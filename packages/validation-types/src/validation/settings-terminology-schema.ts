@@ -33,6 +33,19 @@ export const MiiValidationSettingsSchema = z.object({
   allowHighVolumeOntoserver: z.boolean().optional(),
 });
 
+export const TerminologyServerCapabilitiesSchema = z.object({
+  softwareName: z.string().max(120).optional(),
+  softwareVersion: z.string().max(64).optional(),
+  codeSystemCount: z.number().int().nonnegative(),
+  snomedEditions: z.array(z.string().trim().min(1)).max(64),
+  notableSystems: z.array(z.string().trim().min(1)).max(64),
+  bfarmSystemCount: z.number().int().nonnegative(),
+  supportsValidateCode: z.boolean(),
+  supportsExpansion: z.boolean(),
+  supportsTranslation: z.boolean(),
+  discoveredAt: z.string().min(1).max(64),
+});
+
 export const TerminologyServerSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -50,6 +63,7 @@ export const TerminologyServerSchema = z.object({
   authConfig: TerminologyAuthConfigSchema.optional(),
   preferredSystems: z.array(z.string()).optional(),
   snomedEditions: z.array(z.string().trim().min(1)).optional(),
+  capabilities: TerminologyServerCapabilitiesSchema.optional(),
 });
 
 export const CircuitBreakerConfigSchema = z.object({
@@ -86,6 +100,7 @@ export const TerminologyResolutionSchema = z.object({
     cacheResults: z.boolean(),
     cacheTTLSeconds: z.number(),
     requestTimeoutMs: z.number().optional(),
+    maxConcurrentRequests: z.number().int().min(1).max(64).optional(),
     slowResponseThresholdMs: z.number().optional(),
     maxRemoteCodeSystemValidations: z.number().optional(),
   }).optional(),
@@ -100,6 +115,19 @@ export const TerminologyResolutionSchema = z.object({
     z.string().min(1).max(512).regex(/^[\x21-\x7e]+$/).refine(value => !value.includes('|')),
   ).refine(value => Object.keys(value).length <= 64).optional(),
   unknownCodeBehavior: z.enum(['required-closed', 'all-open', 'all-closed']).optional(),
+  displayLanguage: z.string().min(1).max(64).optional(),
+  usageContexts: z.array(z.object({
+    code: z.object({
+      system: z.string().optional(),
+      code: z.string(),
+    }),
+    valueCodeableConcept: z.object({
+      coding: z.array(z.object({
+        system: z.string().optional(),
+        code: z.string().optional(),
+      })).optional(),
+    }).optional(),
+  })).optional(),
   reportUnverifiedBindings: z.boolean().optional(),
   strictUnverifiedRequiredBindings: z.boolean().optional(),
 });

@@ -1,9 +1,14 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../../issues/index.js';
-import { UcumCodeValidator, ucumCodeHasAnnotation } from '../../validators/ucum-validator.js';
+import {
+  getDefaultUcumCodeValidator,
+  type UcumCodeValidator,
+  ucumCodeHasAnnotation,
+} from '../../validators/ucum-validator.js';
 import { invalidSnomedCodingIdentifierReason } from '../../validators/snomed-id-validator.js';
 import { hasInvalidPznCheckDigit } from '../../validators/pzn-id-validator.js';
 import { classifySnomedExpressionSyntax } from '../../validators/snomed-expression-syntax.js';
+import { isCodingHygienePath, isDeepCodingPath, isMetadataCodingPath } from './terminology-coding-paths.js';
 import {
   buildInvalidUcumIssueDetails,
   buildInvalidUcumMessage,
@@ -107,13 +112,6 @@ function snomedExpressionSyntaxIssue(value: Record<string, unknown>, path: strin
   };
 }
 
-function isCodingHygienePath(path: string): boolean {
-  return (
-    /\.coding\[\d+\]$/.test(path) ||
-    /\.(?:value|answer|pattern|fixed)Coding$/.test(path)
-  );
-}
-
 export function isValidFhirCodePrimitive(code: string): boolean {
   return /^[^\s]+(?: [^\s]+)*$/.test(code);
 }
@@ -140,7 +138,8 @@ export function missingCodingSystemSeverity(
 export function validateCodingHygiene(
   resource: unknown,
   existingIssues: ValidationIssue[],
-  ucumValidator: UcumCodeValidator = new UcumCodeValidator(),
+  ucumValidator: UcumCodeValidator = getDefaultUcumCodeValidator(),
+  defaultUcumVersion?: string,
 ): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   const seen = new Set(existingIssues.map(issue => `${issue.code}|${issue.path}`));
@@ -232,8 +231,11 @@ export function validateCodingHygiene(
     const pznIssue = pznCheckDigitIssue(value, path);
     if (pznIssue) pushOnce(pznIssue);
 
-    if (value.system === 'http://unitsofmeasure.org' && typeof value.code === 'string') {
-      const result = ucumValidator.validate(value.code);
+    if (value.system === 'http://unitsofmeasure.org' && typeof value.code === 'string'
+      && !seen.has(`terminology-ucum-unverified|${path}.code`)) {
+      const version = (isDeepCodingPath(path) || isMetadataCodingPath(path)) && typeof value.version === 'string'
+        ? value.version : defaultUcumVersion;
+      const result = ucumValidator.validate(value.code, version);
       const unchecked = buildUnverifiedUcumIssue(value.code, `${path}.code`, result);
       if (unchecked) {
         pushCreatedOnce(unchecked);

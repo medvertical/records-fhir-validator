@@ -1,36 +1,8 @@
+import { dedupeTerminologyBindingEvidence } from '@records-fhir/validation-types';
 import { BatchValidationAbortedError } from './batch-validator.js';
 import { getDeclaredProfiles } from './declared-profile-utils.js';
-import { patientNarrativeDedupeKey } from './patient-narrative-issue-reconciliation.js';
-import type { ValidationIssue } from '@records-fhir/validation-types';
+import { mergeDeclaredProfileIssues } from './validation-issue-dedupe.js';
 import type { AspectResult, MultiAspectValidateResult, ValidateOneFn } from './multi-aspect-types.js';
-
-function issueIdentity(issue: ValidationIssue): string {
-  return issue.code === 'dom-6'
-    ? patientNarrativeDedupeKey(issue, issue.path ?? '')
-    : [issue.code, issue.path, issue.message].join('\u0000');
-}
-
-const SEVERITY_RANK: Record<string, number> = { information: 0, info: 0, warning: 1, error: 2, fatal: 3 };
-
-/**
- * Profile-independent findings (narrative, a wrong display) come back from
- * every profile pass, each at the severity its profile's binding gives it;
- * report each once, at the strictest severity. Distinct dom-6 constraint
- * identities remain separate across declared profiles.
- */
-function mergeRepeats(existing: ValidationIssue[], incoming: ValidationIssue[]): void {
-  const positions = new Map(existing.map((issue, index) => [issueIdentity(issue), index]));
-  for (const issue of incoming) {
-    const identity = issueIdentity(issue);
-    const position = positions.get(identity);
-    if (position === undefined) {
-      positions.set(identity, existing.length);
-      existing.push(issue);
-    } else if ((SEVERITY_RANK[issue.severity] ?? 0) > (SEVERITY_RANK[existing[position].severity] ?? 0)) {
-      existing[position] = issue;
-    }
-  }
-}
 
 /** Every declared profile constrains the same resource; descendants are counted only once. */
 export async function validateDeclaredProfiles(
@@ -38,11 +10,19 @@ export async function validateDeclaredProfiles(
   shouldStop: (() => boolean) | undefined,
   ...args: Parameters<ValidateOneFn>
 ): Promise<MultiAspectValidateResult> {
+  return validateProfileSelection(validateOne, shouldStop, getDeclaredProfiles(args[0]), ...args);
+}
+
+/** Evaluate the complete selected basis in one session without repeating embedded resources. */
+export async function validateProfileSelection(
+  validateOne: ValidateOneFn, shouldStop: (() => boolean) | undefined, profiles: readonly string[],
+  ...args: Parameters<ValidateOneFn>
+): Promise<MultiAspectValidateResult> {
   const primary = await validateOne(...args);
   // Different versions are separate claims; an unversioned URL may resolve
   // to another installed release and cannot be assumed to be an alias.
   const covered = new Set([args[1]]);
-  const additional = getDeclaredProfiles(args[0]).filter(profile => {
+  const additional = profiles.filter(profile => {
     if (covered.has(profile)) return false;
     covered.add(profile);
     return true;
@@ -59,12 +39,23 @@ export async function validateDeclaredProfiles(
     for (const aspect of result.aspects) {
       const existing = aspects.find(candidate => candidate.aspect === aspect.aspect);
       if (existing) {
-        mergeRepeats(existing.issues, aspect.issues);
-        mergeRepeats(existing.evidenceIssues!, aspect.evidenceIssues ?? aspect.issues);
+        mergeDeclaredProfileIssues(existing.issues, aspect.issues);
+        mergeDeclaredProfileIssues(existing.evidenceIssues!, aspect.evidenceIssues ?? aspect.issues);
+        if (aspect.bindingEvidence?.length) {
+          existing.bindingEvidence = dedupeTerminologyBindingEvidence([
+            ...(existing.bindingEvidence ?? []),
+            ...aspect.bindingEvidence,
+          ]);
+        }
         existing.validationTime += aspect.validationTime;
         existing.isValid &&= aspect.isValid;
       } else {
-        aspects.push({ ...aspect, issues: [...aspect.issues], evidenceIssues: [...(aspect.evidenceIssues ?? aspect.issues)] });
+        aspects.push({
+          ...aspect,
+          issues: [...aspect.issues],
+          evidenceIssues: [...(aspect.evidenceIssues ?? aspect.issues)],
+          ...(aspect.bindingEvidence?.length ? { bindingEvidence: [...aspect.bindingEvidence] } : {}),
+        });
       }
     }
   }

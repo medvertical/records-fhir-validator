@@ -62,16 +62,22 @@ export function extractSubExtensionDefinitions(
   const result = new Map<string, ExtensionDefinition>();
   const elements = parentSD.snapshot?.element || parentSD.differential?.element || [];
 
+  // Keep the first matching child, including when a supplied snapshot has duplicate IDs.
+  const childrenById = new Map<string, ElementDefinition>();
+  for (const child of elements) {
+    if (typeof child.id === 'string' && (child.path === 'Extension.extension.url' || child.id.endsWith('.value[x]'))
+      && !childrenById.has(child.id)) {
+      childrenById.set(child.id, child);
+    }
+  }
+
   for (const element of elements) {
     if (!element.path?.endsWith('Extension.extension')) continue;
-    const url = identifySubExtensionUrl(element, elements);
-    if (!element.sliceName && !url) continue;
-
+    const urlElement = element.id ? childrenById.get(`${element.id}.url`) : undefined;
+    const url = identifyExtensionUrl(element) ?? (urlElement && identifyExtensionUrl(urlElement));
     if (!url) continue;
 
-    const inlineValueElement = element.id
-      ? elements.find(candidate => candidate.id === `${element.id}.value[x]`)
-      : undefined;
+    const inlineValueElement = element.id ? childrenById.get(`${element.id}.value[x]`) : undefined;
 
     const definition: ExtensionDefinition = {
       url,
@@ -100,20 +106,6 @@ export function definitionReferencingProfile(
   validatedProfile: ProfileReferenceSource,
 ): ProfileReferenceSource {
   return (definition && nestedDefinitionOwners.get(definition)) ?? validatedProfile;
-}
-
-function identifySubExtensionUrl(
-  element: ElementDefinition,
-  elements: ElementDefinition[],
-): string | undefined {
-  const directUrl = identifyExtensionUrl(element);
-  if (directUrl) return directUrl;
-  if (!element.id) return undefined;
-
-  const urlElement = elements.find(candidate =>
-    candidate.id === `${element.id}.url` && candidate.path === 'Extension.extension.url'
-  );
-  return urlElement ? identifyExtensionUrl(urlElement) : undefined;
 }
 
 export function normalizeElementPath(path: string): string {

@@ -1,4 +1,5 @@
 import type { PublicFhirVersion } from './index.js';
+import type { ComplianceStatus } from './validators/complies-with-result.js';
 
 export type FailOn = 'error' | 'warning' | 'none';
 export type OutputFormat = 'text' | 'json';
@@ -6,6 +7,11 @@ export type OutputFormat = 'text' | 'json';
 export interface CliOptions {
   paths: string[];
   profileUrl?: string;
+  txServer?: string;
+  packageCache?: string;
+  igs?: Record<string, string>;
+  offline?: boolean;
+  persistTerminologyIndex?: boolean;
   fhirVersion: PublicFhirVersion;
   failOn: FailOn;
   format: OutputFormat;
@@ -20,6 +26,8 @@ export interface CliValidationIssue {
   path?: unknown;
   message?: unknown;
   code?: unknown;
+  details?: unknown;
+  claimedCanonical?: string;
 }
 
 export interface FileResult {
@@ -28,6 +36,7 @@ export interface FileResult {
   profileUrl?: string;
   error?: string;
   issues: CliValidationIssue[];
+  profileCompliance?: Array<{ claimedCanonical: string; status: ComplianceStatus }>;
 }
 
 export interface CliSummary {

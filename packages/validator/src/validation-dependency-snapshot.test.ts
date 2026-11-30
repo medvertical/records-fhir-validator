@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createValidationDependencySnapshot, captureValidationDependency, markValidationDependencyUnattested,
+import { createValidationDependencySnapshot, captureValidationDependency, capturedValidationDependencyBasis, markValidationDependencyUnattested,
   withBatchProfileMetadataCache, withProfileReferenceBatchSnapshot,
   withProfileReferenceInventorySnapshot } from './validation-dependency-snapshot';
 import { getProfileSource, setProfileSource } from './persistence/profile-source';
@@ -44,6 +44,42 @@ describe('captured validation dependencies', () => {
     });
     expect(result).toBe('ordinary-resolution');
     expect(attempts).toBe(2);
+  });
+
+  it('returns uncaptured lookups after the limit for an informational comparison', async () => {
+    const snapshot = createValidationDependencySnapshot({ retainResultsOnLimit: true });
+    let revision = 1;
+    const readProfile = (index: number) => captureValidationDependency('profile', 'profile-lookup', index,
+      async () => ({ revision }));
+    await snapshot.run(async () => {
+      for (let index = 0; index < 4096; index++) await readProfile(index);
+      expect(capturedValidationDependencyBasis()).toBeDefined();
+      revision = 2;
+      expect(await readProfile(4096)).toEqual({ revision: 2 });
+      expect(capturedValidationDependencyBasis()).toBeUndefined();
+      expect(await readProfile(0)).toEqual({ revision: 2 });
+    });
+    expect(snapshot.evidence()).toMatchObject({
+      status: 'unattested', profileCount: 4096, reason: expect.stringContaining('entry limit'),
+    });
+  });
+
+  it('shares identical profile bodies across captured lookups while preserving package provenance and caller isolation', async () => {
+    const snapshot = createValidationDependencySnapshot({ retainResultsOnLimit: true });
+    const first = { ...profile(1), description: 'Content '.repeat(128 * 1024) };
+    const second = structuredClone(first);
+    recordProfilePackageProvenance(first, 'example.alpha#1.0.0', '/packages/alpha');
+    recordProfilePackageProvenance(second, 'example.beta#1.0.0', '/packages/beta');
+    await snapshot.run(async () => {
+      for (let index = 0; index < 72; index++) {
+        const definition = await captureValidationDependency('profile', 'test', index,
+          async () => index === 71 ? second : first);
+        expect(lookupProfilePackageProvenance(definition)?.name).toBe(index === 71 ? 'example.beta' : 'example.alpha');
+        expect(definition.snapshot!.element[0].min).toBe(1);
+        definition.snapshot!.element[0].min = 2;
+      }
+    });
+    expect(snapshot.evidence()).toMatchObject({ status: 'captured', profileCount: 72 });
   });
 
   it('does not replace an explicit evidence snapshot or share concurrent batches', async () => {

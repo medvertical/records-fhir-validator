@@ -75,6 +75,27 @@ describe('SnapshotElementMerger element order', () => {
     ]);
   });
 
+  it('preserves inherited slice order and discriminators when the differential only closes slicing', () => {
+    const discriminator = [{ type: 'value', path: 'system' }] as const;
+    const inherited = { rules: 'open', ordered: true, discriminator: [...discriminator] } as const;
+    const snapshot = merger.merge(
+      [el('Patient'), el('Patient.identifier', { slicing: { ...inherited } })],
+      [el('Patient.identifier', { slicing: { rules: 'closed' } })],
+      false,
+    );
+    expect(snapshot[1].slicing).toEqual({ ...inherited, rules: 'closed' });
+  });
+
+  it('retains an inherited ValueSet when only the binding strength changes', () => {
+    const valueSet = 'https://example.test/ValueSet/identifier-use';
+    const snapshot = merger.merge(
+      [el('Patient'), el('Patient.identifier.use', { binding: { strength: 'required', valueSet } })],
+      [el('Patient.identifier.use', { binding: { strength: 'preferred' } })],
+      false,
+    );
+    expect(snapshot[1].binding).toEqual({ strength: 'preferred', valueSet });
+  });
+
   it('places an added child inside its parent subtree instead of at the end', () => {
     const snapshot = merger.merge(basePatient, [
       el('Patient.contact.telecom.extension', { min: 1 }),

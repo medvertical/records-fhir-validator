@@ -8,7 +8,95 @@ The companion `@records-fhir/validation-types` and
 `@records-fhir/bundled-profiles` packages share this changelog when they
 ship together; package-only changes are noted under each release.
 
-## [Unreleased]
+## [0.11.1] — 2026-11-30
+
+### Added
+
+- Support `pathRegex` matching in `AdvisorRuleMatch` / `AdvisorRuleSchema` (`@records-fhir/validation-types` 0.2.6) and `advisor-rules.ts`.
+
+### Changed
+
+- Coalesce async `onResourceValidated` progress callbacks (`createBatchedNotificationQueue`) during batch validation without blocking workers, while draining 100% of items before resolution.
+- Align external CodeSystem completeness and unverified issue deduplication fixes.
+- Eliminate repeated SHA-256 hashing of extension and package-supplied `StructureDefinition` snapshots (`extension-url-resolver`, `extension-profile-validation`, `extension-subdefinition-loader`, `profile-snapshot-loading`) while preserving generated differential-snapshot caching, reuse loaded extension definitions across the same validation walk, and optimize sub-extension extraction to $O(N)$.
+- Share a single `BundleReferenceIndexCache` across the top-level Bundle and all entry/nested validations instead of rebuilding the reference index per entry.
+- List installed packages once per `CapabilityStatement` validation (`fixedPackageFileLookup`), skip package directory discovery for non-`CapabilityStatement` resources, cache Questionnaire package indexes by resource type, and share `withBatchProfileMetadataCache` across multi-file CLI runs.
+- Speed up hot validation paths across `TypeValidator` (synchronous `matchesType`, URI/HL7-URL checks gated to URI/URL/canonical types), `SDElementMatcher` ($O(1)$ choice lookup and plain-input selective pruning), `SDFHIRPathExecutor` (lazy `createFHIRPathContext`), `validateStructuralSnapshot` (reuse `instanceElementPaths` to skip absent optional plain paths), `ComplexTypeValidator`, `ProfileSlicingValidation`, `prepareTargetProfileTypes`, `getValidationTargets`, `findIllegalXmlCharacters`, and `FhirPathDecimalInput`.
+
+### Fixed
+
+- Compile and evaluate R6 `CodeSystem` invariant `csd-6` (`.%resource` and `property.value[x]` typing) and split R5/R6 `sdf-24`/`sdf-25` `where(...)` predicates to avoid quadratic `CodeableReference` scans.
+- Evaluate constraints on nested elements reached through local recursive `contentReference` definitions (such as `CodeSystem.concept.concept` and `ValueSet.expansion.contains.contains`) and guard `instanceElementPaths` against cyclic object graphs.
+- Verify concrete choice lookalikes against the FHIRPath model (`choiceElementsAt`) in `hasUnresolvableChoiceTypes`, fixing false errors on `ExampleScenario.instance.containedInstance` (`exs-14`).
+- Treat multi-discriminator slices as discriminated when at least one discriminator is constrained (`lacksDiscriminatingValue` uses `every` instead of `some`), restoring R5 HL7 parity on `patient-au-5`.
+- Deduplicate LOINC `referenceRange` unit-incompatibility warnings when `valueQuantity` carries the same UCUM unit already checked against the LOINC code, restoring R4 HL7 parity on `clinical-profiles/ips-nz-document`.
+- Normalize `'info'` / `'information'` severity matching across advisor rules and `ValidationPackPolicy`, respect skipped packages and exclusion rules on explicit canonical pin overrides, make mixed-algorithm version comparisons deterministic (`version-comparator`), recognize `resolve()` `exists` discriminator constraints (`childMax`), and tighten two-phase ValueSet enforcement (`server-first` bypass, case-sensitive negative enforcement, and system-scoped lookup).
+
+## [0.11.0] — 2026-11-25
+
+Ships with `@records-fhir/validation-types` 0.2.6 and includes all SDK changes
+prepared across `0.10.7` through `0.10.10` since the `0.10.6` release.
+
+### Added
+
+- Add `CompiledValidationPack` schema, Dual-Ledger `ValidationPackPolicy` (`ignoredCodeSystems`, `ignoredValueSets`, `unknownExtensionPolicy`, `allowExampleUrls`, `supportedProfiles`, `requireDeclaredProfile`, `acceptedEncodings`, `ucumValidationSeverityLevel`, `validationMessageTransformations`), HAPI `I18nConstants` message-ID mapping (including `Unknown_Code_in_Version`), multi-`dependencyLists` OR evaluation, Zero-Mod gematik RefV v3 ZIP/YAML compiler support, and Content-Addressed Package Store (`by-sha256` + isolated pack views with `.index.json` synthesis for packages without prebuilt indices).
+- Export `extractNumberSources` / `applyNumberSources` on `@records-fhir/validator/host` to preserve lexical decimal precision across structured-clone worker boundaries.
+- Record ValueSet binding CodeSystem edition provenance across live `$validate-code`/`$expand` responses and frozen R4 terminology snapshots, preserving empty `bindingEvidence` arrays and remote `$expand` provenance across `TerminologyApiHost`.
+- Expand FHIR `8a68d8ec9` conformance and HL7 tx-knowledge coverage: Questionnaire SDC, Measure/MeasureReport, StructureMap, SearchParameter validation, R5 `usageContext` bindings, `contentReferenceProfile` and StructureDefinition meta rules, CodeSystem supplements (`versionNeeded`, versionless includes, HCPCS/SNOMED Quantity delegation), ConceptMap semantic/reverse rules and translation checks, `conformsTo(IG)`, FHIRPath document functions, and clinical tx-knowledge rules (LOINC units/scale/panel/order, SNOMED tags/laterality, negation, and SD checks).
+
+### Changed
+
+- Pin upstream `fhir-test-cases` `8a68d8ec9` conformance baselines, support version-specific target rules and advisor suppressions, and support `omittedMetaExtensionUrls` copy-normalization policy in shared validation settings.
+- Respect `pinnedVersions` in the profile DB cache (`validator-terminology-snapshot-context.ts` / `profile-source.ts`), preserve `validation-dependency-copy` basis, and wire `compiled-pack-runtime-config` through `StructureDefinitionLoader` and `sd-loader-load` for scoped profile aliases and DB-to-disk SHA-256 package hydration.
+- Isolate per-call `mustSupportSeverity`, share the UCUM runtime singleton, freeze `fhir-schema` helpers, and stage `bundled-profiles` prepack inputs cleanly.
+
+### Fixed
+
+- Map gematik `validationMessageTransformations.locatorString` to issue message matching (matching gematik RefV semantics) and expand `messageId` via curated HAPI-to-Records code mapping in `convertGematikRules`.
+- Keep aspects valid in `projectSemanticAspectResult` and `multi-aspect-profile-conformance` when an unverified terminology or module-policy finding is intentionally excluded by a validation pack policy while retaining the raw finding in `evidenceIssues`.
+- Forward `terminologyPackageDirectories` into `SlicingValidator` (`createIsolatedSlicingValueSetLoader`) so ValueSet-discriminated slices resolve from isolated CAS validation-pack views, and fix MII ICU FSH alias rewriting and child slice discrimination in `slice-discriminator-constraints`, `slice-discriminator-value-matchers`, `slice-info-extractor`, and `slice-validated-conformance`.
+- Fix duplicate display-only tag diagnostics (`tag-validators.ts` / `security-validators.ts`), Aidbox `created-at` profile reference fallback handling, and `terminology` `$expand` transport response typing.
+
+## [0.10.6] — 2026-11-19
+
+Ships with `@records-fhir/validation-types` 0.2.4 and includes the SDK changes
+prepared for 0.10.3 through 0.10.5 since the published 0.10.2 release.
+
+### Added
+
+- Configure a FHIR terminology server with `--tx-server` in the CLI or
+  `tx-server` in the GitHub Action. Both use local terminology first and consult
+  the configured server when more evidence is needed.
+- Document terminology server setup, authentication, routing and request
+  settings for the Node.js SDK.
+
+### Changed
+
+- Reuse verified profile package catalogs, including packages without a
+  prebuilt index.
+- Share dependency encoding across snapshot and comparison evidence.
+
+### Fixed
+
+- Keep distinct Bundle finding occurrences while deduplicating repeat checks
+  of the same occurrence.
+- Replay captured global profile identities from terminology snapshots.
+- Allow informational profile comparisons to retain individual findings when
+  their shared dependency snapshot reaches its limit. The result records an
+  unattested basis and withholds a verified finding delta.
+- Store identical profile definitions and package metadata once per profile
+  comparison snapshot while recording each lookup independently.
+
+## [0.10.3] — 2026-11-14
+
+Ships with `@records-fhir/validation-types` 0.2.3.
+
+### Fixed
+
+- Build the SDK into a clean output directory and verify the packed UCUM runtime data.
+- Preserve an unverified terminology outcome after a failed lookup and reuse the failure within the same validation.
+- Preserve a declared Observation profile edition during additional conformance checks.
+- Keep ABDA and MII workspace policies in Records. Embedding applications configure the standalone SDK through its generic runtime contracts.
 
 ## [0.10.2] — 2026-11-14
 

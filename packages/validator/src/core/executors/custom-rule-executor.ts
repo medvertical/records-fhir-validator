@@ -20,6 +20,7 @@ import { validationFailureMetadata } from '../../utils/validation-execution-fail
 import { resourceTypeOf } from '../fhir-resource.js';
 import { evaluateCustomRuleApplicability, normalizeCustomRuleSelectedRelease, type CustomRuleSelectedRelease } from '../../custom-rules/applicability.js';
 import { createCustomRuleApplicabilityUnknownIssue } from '../../custom-rules/applicability-issue.js';
+import { observeLiveConformanceInput } from '../profile-conformance-reuse.js';
 
 export interface CustomRuleValidationContext {
     resource: unknown;
@@ -90,6 +91,7 @@ export class CustomRuleExecutor {
             if (rules.length === 0) {
                 return issues;
             }
+            observeLiveConformanceInput();
 
             logger.debug(`[CustomRuleExecutor] Validating ${resourceType} against ${rules.length} custom rules`);
 

@@ -48,6 +48,14 @@ export function configurePublicReleaseRuntime(
 
 /** Request settings stay authoritative except for the selected release identity. */
 export function settingsWithPublicRelease(
+  settings: ValidationSettings,
+  context: FhirReleaseContext,
+): ValidationSettings;
+export function settingsWithPublicRelease(
+  settings: ValidationSettings | undefined,
+  context: FhirReleaseContext,
+): ValidationSettings | undefined;
+export function settingsWithPublicRelease(
   settings: ValidationSettings | undefined,
   context: FhirReleaseContext,
 ): ValidationSettings | undefined {

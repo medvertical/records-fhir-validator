@@ -1,0 +1,48 @@
+import type { Hl7IssueType } from './operation-outcome-issue-types.js';
+
+/**
+ * Measure, MeasureReport, and StructureMap prefix mappings.
+ * Spread into PREFIX_TO_HL7_ISSUE_TYPE (order matters: first prefix wins).
+ */
+export const RESOURCE_PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
+  ['measure-criteria-cql-library-missing', 'invalid'],
+  ['measure-library-no-elm', 'invalid'],
+  ['measure-shareable-missing-', 'required'],
+  ['measure-group-code-missing', 'required'],
+  ['measure-group-population-missing', 'required'],
+  ['measure-population-code-missing', 'required'],
+  ['measure-stratifier-code-missing', 'required'],
+  ['measure-groups-missing', 'required'],
+  ['measure-report-ratio-missing-unit', 'not-found'],
+  ['structuremap-import-empty', 'structure'],
+  ['structuremap-import-not-found', 'invalid'],
+  ['structuremap-input-mode-invalid', 'invalid'],
+  ['structuremap-input-no-type', 'not-supported'],
+  ['structuremap-source-context-unknown', 'unknown'],
+  ['sd-target-profile-unresolved', 'exception'],
+  ['searchparam-expression-invalid', 'invalid'],
+  ['searchparam-expression-unknown-extension', 'business-rule'],
+  ['tx-codesystem-classified-with-version-needed', 'business-rule'],
+  ['tx-codesystem-supplement-same-url', 'business-rule'],
+  ['tx-codesystem-supplement-missing-language', 'business-rule'],
+  ['tx-codesystem-supplement-reserved-nested', 'business-rule'],
+  ['tx-codesystem-supplement-concept-unknown', 'business-rule'],
+  ['tx-codesystem-property-base-uri-unknown', 'not-found'],
+  ['tx-codesystem-property-code-not-in-system', 'invalid'],
+  ['tx-codesystem-concept-no-display', 'business-rule'],
+  ['tx-coding-uses-supplement', 'not-found'],
+  ['tx-coding-version-needed', 'business-rule'],
+  ['terminology-versionless-include-mismatch', 'invalid'],
+  ['tx-conceptmap-source-incomplete', 'not-found'],
+  ['tx-conceptmap-target-incomplete', 'not-found'],
+  ['tx-conceptmap-same-system-undirected', 'business-rule'],
+  ['tx-conceptmap-duplicate-equiv-source', 'business-rule'],
+  ['tx-conceptmap-duplicate-equiv-target', 'business-rule'],
+  ['tx-conceptmap-subsumption-conflict', 'business-rule'],
+  ['tx-conceptmap-nomap-reverse-conflict', 'business-rule'],
+  ['tx-conceptmap-reverse-mismatch', 'business-rule'],
+  ['terminology-coding-missing-code', 'invalid'],
+  ['tx-codeableconcept-translation-unrelated', 'business-rule'],
+  ['tx-codeableconcept-translation-nomap', 'business-rule'],
+  ['tx-knowledge-', 'business-rule'],
+];

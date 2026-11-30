@@ -12,12 +12,15 @@ import type {
 } from "./multi-aspect-types.js";
 import { BatchValidationAbortedError } from "./batch-validator.js";
 import { logger } from "../logger.js";
-import { getBundleEntryRequiredProfile } from "./bundle-entry-slice-definitions.js";
+import { getBundleEntryAlternativeProfiles, getBundleEntryRequiredProfile } from "./bundle-entry-slice-definitions.js";
+import { validateBundleEntryAlternativeProfiles } from "./bundle-entry-alternative-profiles.js";
 import { getDeclaredProfiles } from "./declared-profile-utils.js";
 import { mapBundleEntryIssues } from './bundle-entry-validation-output.js';
 import { awaitAllDrained } from '../utils/await-all-drained.js';
 import { validateBundleCompositionTargets } from './bundle-composition-target-validation.js';
 import { validateDeclaredProfiles } from './multi-aspect-embedded-profiles.js';
+import type { SupportingResourceRegistry } from './supporting-resource-registry.js';
+import { getImplementationGuideGlobalProfile } from './implementation-guide-conformance.js';
 
 const DEFAULT_BUNDLE_ENTRY_VALIDATION_CONCURRENCY = 16;
 const MAX_BUNDLE_ENTRY_VALIDATION_CONCURRENCY = 64;
@@ -46,43 +49,13 @@ export async function appendBundleEntryValidationResults(
     resource: Record<string, unknown>,
     result: MultiAspectValidateResult,
   ) => void | Promise<void>,
+  supportingResources?: SupportingResourceRegistry,
 ): Promise<void> {
   throwIfStopped(shouldStop);
   const entries = Array.isArray(bundle.entry) ? bundle.entry : [];
   if (entries.length === 0) return;
 
-  const validationTargets = entries
-    .map((entry, index) => {
-      const entryRecord = entry as Record<string, unknown> | undefined;
-      const entryResource = entryRecord?.resource as
-        Record<string, unknown> | undefined;
-      if (!entryResource || typeof entryResource !== "object") return null;
-      const resourceType =
-        typeof entryResource.resourceType === "string"
-          ? entryResource.resourceType
-          : null;
-      if (!resourceType) return null;
-
-      const declared = getDeclaredProfiles(entryResource);
-      const profileUrl =
-        declared[0] ||
-        getBundleEntryRequiredProfile(
-          { entryResource, resourceType },
-          parentStructureDef,
-        ) ||
-        `http://hl7.org/fhir/StructureDefinition/${resourceType}`;
-      return { index, entryResource, resourceType, profileUrl };
-    })
-    .filter(
-      (
-        target,
-      ): target is {
-        index: number;
-        entryResource: Record<string, unknown>;
-        resourceType: string;
-        profileUrl: string;
-      } => target !== null,
-    );
+  const validationTargets = collectBundleEntryTargets(entries, parentStructureDef, supportingResources);
 
   const childResults: BundleChildValidationResult[] = [];
   const concurrency = resolveBundleEntryValidationConcurrency();
@@ -102,22 +75,33 @@ export async function appendBundleEntryValidationResults(
     const chunk = validationTargets.slice(i, i + concurrency);
     const chunkResults = await awaitAllDrained(
       chunk.map(async (target) => {
-        const result = await validateBundleEntryTarget(
-          target,
-          (...args) => validateDeclaredProfiles(validateOne, shouldStop, ...args),
-          fhirVersion,
-          recursionDepth,
-          bundle,
-          shouldStop,
-        );
-        await onEntryValidated?.(target.entryResource, result);
+        const outcome = target.alternativeProfiles.length > 1
+          ? await validateBundleEntryAlternativeProfiles({
+            entryResource: target.entryResource,
+            resourceType: target.resourceType,
+            alternativeProfiles: target.alternativeProfiles,
+            fhirVersion,
+            recursionDepth,
+            bundle,
+            validateOne,
+            shouldStop,
+          })
+          : {
+            profileUrl: target.profileUrl,
+            result: await validateBundleEntryTarget(
+              target,
+              (...args) => validateDeclaredProfiles(validateOne, shouldStop, ...args),
+              fhirVersion, recursionDepth, bundle, shouldStop,
+            ),
+          };
+        await onEntryValidated?.(target.entryResource, outcome.result);
         throwIfStopped(shouldStop);
         return {
           index: target.index,
           entryResource: target.entryResource,
           resourceType: target.resourceType,
-          profileUrl: target.profileUrl,
-          result,
+          profileUrl: outcome.profileUrl,
+          result: outcome.result,
         };
       }),
     );
@@ -204,6 +188,36 @@ async function validateBundleEntryTarget(
   return result;
 }
 
+function collectBundleEntryTargets(
+  entries: unknown[],
+  parentStructureDef: StructureDefinition | undefined,
+  supportingResources?: SupportingResourceRegistry,
+): Array<{
+  index: number;
+  entryResource: Record<string, unknown>;
+  resourceType: string;
+  profileUrl: string;
+  alternativeProfiles: string[];
+}> {
+  const targets = [];
+  for (let index = 0; index < entries.length; index++) {
+    const entryResource = (entries[index] as Record<string, unknown> | undefined)?.resource as Record<string, unknown> | undefined;
+    if (!entryResource || typeof entryResource !== "object") continue;
+    const resourceType = typeof entryResource.resourceType === "string" ? entryResource.resourceType : null;
+    if (!resourceType) continue;
+    const declared = getDeclaredProfiles(entryResource);
+    const alternativeProfiles = declared.length === 0
+      ? getBundleEntryAlternativeProfiles(resourceType, parentStructureDef) : [];
+    const profileUrl = declared[0]
+      || getBundleEntryRequiredProfile({ entryResource, resourceType }, parentStructureDef)
+      || alternativeProfiles[0]
+      || getImplementationGuideGlobalProfile(resourceType, supportingResources)
+      || `http://hl7.org/fhir/StructureDefinition/${resourceType}`;
+    targets.push({ index, entryResource, resourceType, profileUrl, alternativeProfiles });
+  }
+  return targets;
+}
+
 function throwIfStopped(shouldStop?: () => boolean): void {
   if (shouldStop?.()) {
     throw new BatchValidationAbortedError();
@@ -258,7 +272,14 @@ function mergeEntryAspects(
       childAspect.evidenceIssues ?? childAspect.issues,
       { ...context, includeSuppressed: true },
     );
-    if (rewrittenIssues.length === 0 && rewrittenEvidence.length === 0)
+    const entryType = typeof entryResource.resourceType === 'string' ? entryResource.resourceType : '';
+    const rewrittenBindings = (childAspect.bindingEvidence ?? []).map(entry => ({
+      ...entry,
+      path: entryType && entry.path.startsWith(`${entryType}.`)
+        ? `Bundle.entry[${entryIndex}].resource.${entry.path.slice(entryType.length + 1)}`
+        : `Bundle.entry[${entryIndex}].resource.${entry.path}`,
+    }));
+    if (rewrittenIssues.length === 0 && rewrittenEvidence.length === 0 && rewrittenBindings.length === 0)
       continue;
 
     let parentAspect = parentAspects.find(
@@ -278,6 +299,9 @@ function mergeEntryAspects(
     parentAspect.evidenceIssues ??= [...parentAspect.issues];
     parentAspect.issues.push(...rewrittenIssues);
     parentAspect.evidenceIssues.push(...rewrittenEvidence);
+    if (rewrittenBindings.length > 0) {
+      parentAspect.bindingEvidence = [...(parentAspect.bindingEvidence ?? []), ...rewrittenBindings];
+    }
     parentAspect.validationTime += childAspect.validationTime;
     parentAspect.isValid = parentAspect.issues.every(
       (issue) => issue.severity !== "error" && issue.severity !== "fatal",

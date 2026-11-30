@@ -4,10 +4,15 @@ import type { StructureDefinition } from './structure-definition-types.js';
 import { readStablePackageFile } from '../package/package-file-read-authority.js';
 import { reportUnreadablePackageResource } from '../package/package-store-diagnostics.js';
 import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
+import { isPackageCatalogPreparationActive, preparedPackageCatalog, preparedPackageCatalogBasis } from './package-catalog-preparation.js';
+import { copyPreparedProfileDefinition, prepareFileProfileDefinition } from './prepared-profile-definitions.js';
+import { readPreparedProfileMetadata } from '../package/prepared-profile-artifact.js';
+import { bindPreparedProfileRules } from './prepared-profile-rules.js';
 
 export type IndexedProfile = {
   sd: StructureDefinition;
   sourceName: string;
+  sha256?: string;
 };
 
 export type PackageProfileIndex = {
@@ -88,7 +93,8 @@ export async function readProfileFileIdentityWithSignature(packagePath: string, 
     const sha256 = createHash('sha256').update(result.bytes).digest('hex');
     let identity = parsedIdentities.get(sha256);
     if (!identity) {
-      const parsed = parseProfileBytes(result.bytes, sha256);
+      const prepared = await readPreparedProfileMetadata(packagePath, filename, sha256);
+      const parsed = prepared ? { status: 'read' as const, sha256, profile: prepared.identity } : parseProfileBytes(result.bytes, sha256);
       if (parsed.status === 'read') {
         const { resourceType, url, version, fhirVersion } = parsed.profile;
         identity = { status: 'read', sha256, profile: { resourceType, url,
@@ -106,11 +112,41 @@ export async function readProfileFileIdentityWithSignature(packagePath: string, 
 }
 
 export async function readProfileFileResult(packagePath: string, filename: string, expectedBoundary?: string): Promise<ProfileFileResult> {
+  const read = () => readUncachedProfileFileResult(packagePath, filename, expectedBoundary);
+  if (!isPackageCatalogPreparationActive()) return read();
+  const key = `profile:${JSON.stringify([path.resolve(packagePath), filename, expectedBoundary])}`;
+  const value = await preparedPackageCatalog(key,
+    async () => {
+      const value = await read();
+      return value.status === 'read' && isPackageCatalogPreparationActive()
+        ? { ...value, profile: prepareFileProfileDefinition(value.profile) } : value;
+    }, {
+      admit: value => value.status === 'read',
+      fingerprint: value => value.status === 'read' ? value.sha256 : undefined,
+      verifyFingerprint: async () => {
+        const current = await readStablePackageFile(packagePath, filename, 32 * 1024 * 1024, expectedBoundary);
+        return current.status === 'read' ? createHash('sha256').update(current.bytes).digest('hex') : undefined;
+      },
+    });
+  return value.status === 'read'
+    ? { ...value, profile: copyPreparedProfileDefinition(value.profile, preparedPackageCatalogBasis(key, value)) }
+    : value;
+}
+
+async function readUncachedProfileFileResult(packagePath: string, filename: string, expectedBoundary?: string): Promise<ProfileFileResult> {
   try {
     const result = await readStablePackageFile(packagePath, filename, 32 * 1024 * 1024, expectedBoundary);
     if (result.status === 'absent') return { status: 'unavailable', cause: 'resource-unreadable' };
     if (result.status !== 'read') return result;
-    return parseProfileBytes(result.bytes);
+    const parsed = parseProfileBytes(result.bytes);
+    if (parsed.status === 'read' && isPackageCatalogPreparationActive()) {
+      const prepared = await readPreparedProfileMetadata(packagePath, filename, parsed.sha256);
+      if (prepared) {
+        parsed.profile = prepareFileProfileDefinition(parsed.profile);
+        bindPreparedProfileRules(parsed.profile, prepared.rules);
+      }
+    }
+    return parsed;
   } catch (error: unknown) {
     reportUnreadablePackageResource('SDLoader', path.join(packagePath, filename), error);
     return { status: 'unavailable', cause: 'resource-unreadable' };
@@ -139,8 +175,9 @@ export function addProfileToIndex(
   profile: StructureDefinition,
   packageName: string,
   filename: string,
+  sha256?: string,
 ): void {
-  const indexed: IndexedProfile = { sd: profile, sourceName: `${packageName}/${filename}` };
+  const indexed: IndexedProfile = { sd: profile, sourceName: `${packageName}/${filename}`, ...(sha256 ? { sha256 } : {}) };
   const candidates = index.byUrl.get(profile.url) ?? [];
   candidates.push(indexed);
   index.byUrl.set(profile.url, candidates);

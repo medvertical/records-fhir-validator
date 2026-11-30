@@ -58,12 +58,15 @@ export function prepareConstraintEvaluation({
     }
   }
 
+  const expression = fixKnownInvariantExpression(constraint.expression, constraint.key, state.fhirVersion);
+  // These are the only terms the type-literal and primitive-value rewrites can replace.
+  if (state.focusResource === null || !/%(?:context|resource|rootResource)\s*\.\s*type|\$this\s+is|value/.test(expression)) {
+    return { handled: false, expression };
+  }
   return {
     handled: false,
-    expression: state.focusResource === null
-      ? fixKnownInvariantExpression(constraint.expression, constraint.key, state.fhirVersion)
-      : preprocessTypeLiterals(
-      fixKnownInvariantExpression(constraint.expression, constraint.key, state.fhirVersion),
+    expression: preprocessTypeLiterals(
+      expression,
       {
         ...resolveTypeLiteralContext(resource, elementPath, elementType, state.fhirVersion, state.getEvaluationContext),
         ...(state.focusResource ? { resourceType: state.focusResource.resourceType } : {}),

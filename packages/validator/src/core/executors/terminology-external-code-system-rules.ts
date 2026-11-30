@@ -3,7 +3,7 @@ import { isVerifiedCodeSystemResult } from '../../validators/code-system-validat
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createTerminologyIssue } from '../../terminology/terminology-issue.js';
 import { buildInvalidUcumIssueDetails, buildInvalidUcumMessage, buildUnverifiedUcumIssue } from './terminology-ucum-rules.js';
-import { UcumCodeValidator } from '../../validators/ucum-validator.js';
+import { getDefaultUcumCodeValidator, type UcumCodeValidator } from '../../validators/ucum-validator.js';
 import { isValidFhirCodePrimitive, missingCodingSystemSeverity } from './terminology-coding-hygiene-rules.js';
 import {
   CodeSystemReferenceLookupCache,
@@ -23,8 +23,9 @@ export async function validateExternalCodeSystems(
   sourceContext?: ProfileSourceContext,
   cache: ValueSetCache = new ValueSetCache(),
   lookupCache: CodeSystemReferenceLookupCache = new CodeSystemReferenceLookupCache(),
-  ucumValidator: UcumCodeValidator = new UcumCodeValidator(),
+  ucumValidator: UcumCodeValidator = getDefaultUcumCodeValidator(),
   displayLanguage?: string,
+  defaultUcumVersion?: string,
 ): Promise<ValidationIssue[]> {
   const issues: ValidationIssue[] = [];
   const codings = Array.isArray(value) ? value : [value];
@@ -75,8 +76,9 @@ export async function validateExternalCodeSystems(
     // published FHIR CodeSystem. Keep URI/datatype hygiene above, but do not
     // emit clinical terminology lookup noise for operational tags.
     if (isMetaTagPath(path)) continue;
-    issues.push(...validateUcumCoding(coding, path, i, isArrayInput, ucumValidator));
+    issues.push(...validateUcumCoding(coding, path, i, isArrayInput, ucumValidator, defaultUcumVersion));
     issues.push(...validateUriCoding(coding, path, i, isArrayInput));
+    if (coding.system === URI_CODE_SYSTEM) continue;
     const externalResult = await validateExternalCoding(coding, path, i, isArrayInput, valuesetValidator, fhirVersion, displayLanguage);
     issues.push(...externalResult.issues);
     const referenceIssues = await validateCodeSystemReference(
@@ -108,7 +110,7 @@ export async function validateLocalCodeSystemCoding(
   valuesetValidator: TerminologyLocalCodeSystemValidationPort,
   fhirVersion?: 'R4' | 'R5' | 'R6',
   _sourceContext?: ProfileSourceContext,
-  invocation?: { displayLanguage?: string; rootOwned: boolean },
+  invocation?: { displayLanguage?: string; rootOwned: boolean; ucumVersion?: string; delegateMissing?: boolean },
 ): Promise<ValidationIssue[]> {
   const coding = asCodingValue(value);
   if (!coding || /\/ValueSet\//i.test(coding.system)) return [];
@@ -118,12 +120,12 @@ export async function validateLocalCodeSystemCoding(
     ? [coding.code, coding.system, display, fhirVersion, coding.version]
     : [coding.code, coding.system, display, fhirVersion];
   const result = await validateLocalWithInvocationEvidence(
-    valuesetValidator, localArguments, invocation?.displayLanguage, invocation?.rootOwned ?? true,
+    valuesetValidator, localArguments, invocation?.displayLanguage, invocation?.rootOwned ?? true, invocation?.delegateMissing,
   );
   if (!result) {
     if (coding.system === URI_CODE_SYSTEM) return validateUriCoding(coding, path, 0, false);
     if (coding.system === 'http://unitsofmeasure.org') {
-      return validateUcumCoding(coding, path, 0, false, new UcumCodeValidator());
+      return validateUcumCoding(coding, path, 0, false, getDefaultUcumCodeValidator(), invocation?.ucumVersion);
     }
     if (await isUndefinedCoreCodeSystem(coding.system, fhirVersion, undefined, valuesetValidator.getDefinitionLookup?.())) {
       return undefinedCoreCodeSystemIssues(coding.system, coding.code, display, `${path}.system`);
@@ -159,10 +161,11 @@ function validateUcumCoding(
   index: number,
   isArrayInput: boolean,
   ucumValidator: UcumCodeValidator,
+  defaultUcumVersion?: string,
 ): ValidationIssue[] {
   if (coding.system !== 'http://unitsofmeasure.org') return [];
 
-  const result = ucumValidator.validate(coding.code);
+  const result = ucumValidator.validate(coding.code, coding.version ?? defaultUcumVersion);
   const codingPath = isArrayInput ? `${path}[${index}].code` : `${path}.code`;
   const unchecked = buildUnverifiedUcumIssue(coding.code, codingPath, result);
   if (unchecked) return [unchecked];

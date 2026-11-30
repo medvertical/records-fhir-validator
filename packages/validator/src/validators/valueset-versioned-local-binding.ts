@@ -7,6 +7,7 @@ import { normalizeKnownCodeSystemCanonical } from './code-system-canonical-alias
 import { codeSystemCodesEquivalent, fhirVersionToPackageMajor, isAssertableCodeSystem } from './valueset-code-system-rules.js';
 import { assessLocalCodeSystemAuthority } from './local-code-system-authority.js';
 import { qualifiedExpansionMembership } from './qualified-expansion-membership.js';
+import { isV2YesNoSystemEquivalent } from './v2-special-concepts.js';
 
 import { createConceptFilterEvaluator, hasUnknownTerminologyModifiers, type ConceptMembership } from './valueset-concept-filter-membership.js';
 
@@ -87,9 +88,13 @@ export async function resolveVersionedLocalBinding(
     const constraints: Membership[] = [];
     if (entry.system) {
       const [entrySystem, pipedVersion] = entry.system.split('|');
-      constraints.push(normalizeKnownCodeSystemCanonical(entrySystem) === canonical);
+      const directSystemMatch = normalizeKnownCodeSystemCanonical(entrySystem) === canonical;
+      const v2BridgeMatch = !directSystemMatch && isV2YesNoSystemEquivalent(entrySystem, canonical, code, fhirVersion);
+      constraints.push(directSystemMatch || v2BridgeMatch);
       if (namedRejected || completeRejected) constraints.push(false);
-      if (exact && (entry.version || pipedVersion)) constraints.push((entry.version ?? pipedVersion) === '*' || (entry.version ?? pipedVersion) === version);
+      if (exact && directSystemMatch && (entry.version || pipedVersion)) {
+        constraints.push((entry.version ?? pipedVersion) === '*' || (entry.version ?? pipedVersion) === version);
+      }
       const listed = entry.concept?.length ? entry.concept.some(concept =>
         codeSystemCodesEquivalent(concept.code, code, exact && codeSystem ? codeSystem.caseSensitive : true, canonical)) : undefined;
       if (listed !== undefined && (exact || entry.version || pipedVersion)) constraints.push(listed);

@@ -11,6 +11,7 @@ import {
 import { matchesDefinitionInstancePath } from '../core/choice-type-path.js';
 import { logger } from '../logger.js';
 import { validationFailureMetadata } from '../utils/validation-execution-failure.js';
+import { captureValidationDependency, isValidationDependencySnapshotActive } from '../validation-dependency-snapshot.js';
 
 type FhirVersion = 'R4' | 'R5' | 'R6';
 
@@ -32,6 +33,14 @@ export class ComplexTypeDefinitionResolver {
   constructor(private readonly sdLoader: StructureDefinitionLoader) {}
 
   async loadTypeDefinition(
+    typeCode: string, fhirVersion: FhirVersion = 'R4',
+  ): Promise<StructureDefinition | null> {
+    if (!isValidationDependencySnapshotActive({ evidenceOnly: true })) return this.getTypeDefinition(typeCode, fhirVersion);
+    return captureValidationDependency('profile', 'complex-type-definition', [typeCode, fhirVersion],
+      () => this.getTypeDefinition(typeCode, fhirVersion), this);
+  }
+
+  private async getTypeDefinition(
     typeCode: string,
     fhirVersion: FhirVersion = 'R4',
   ): Promise<StructureDefinition | null> {
@@ -59,6 +68,19 @@ export class ComplexTypeDefinitionResolver {
   }
 
   async buildEffectiveElements(
+    typeCode: string, basePath: string, parentStructureDef?: StructureDefinition, fhirVersion: FhirVersion = 'R4',
+  ): Promise<Map<string, ElementDefinition> | null> {
+    const read = () => this.getEffectiveElements(typeCode, basePath, parentStructureDef, fhirVersion);
+    if (!isValidationDependencySnapshotActive({ evidenceOnly: true })) return read();
+    const key = this.getEffectiveElementsCacheKey(typeCode, basePath, parentStructureDef, fhirVersion);
+    const entries = await captureValidationDependency('profile', 'complex-type-elements', key, async () => {
+      const elements = await read();
+      return elements ? [...elements] : null;
+    }, this);
+    return entries ? new Map(entries) : null;
+  }
+
+  private async getEffectiveElements(
     typeCode: string,
     basePath: string,
     parentStructureDef?: StructureDefinition,

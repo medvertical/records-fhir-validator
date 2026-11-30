@@ -48,7 +48,7 @@ async function runSession(
     const result = await session.validate(patientWithoutNarrative, PATIENT_PROFILE, requested);
     expect(preparation).toHaveBeenCalledWith(patientWithoutNarrative, PATIENT_PROFILE, requested, undefined, undefined);
     expect(publication).toHaveBeenCalledTimes(1);
-    expect(publication).toHaveBeenCalledWith(expect.any(Array), definition, null, requested);
+    expect(publication).toHaveBeenCalledWith(expect.any(Array), definition, null, requested, patientWithoutNarrative);
     expect(structural).toHaveBeenCalledTimes(1);
     expect(profile).toHaveBeenCalledTimes(1);
     expect(profile.mock.calls[0][0]).toMatchObject({ fhirVersion: requested, structureDef: definition });

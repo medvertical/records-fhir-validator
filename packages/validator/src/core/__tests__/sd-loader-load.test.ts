@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setProfileSource } from '../../persistence';
 import { loadProfile, type LoadProfileContext } from '../sd-loader-load';
 import type { StructureDefinition } from '../structure-definition-types';
+import { StructureDefinitionLoader } from '../structure-definition-loader';
 
 describe('sd-loader loadProfile fallback behavior', () => {
   const tempDirs: string[] = [];
@@ -13,6 +14,35 @@ describe('sd-loader loadProfile fallback behavior', () => {
     setProfileSource({});
     await Promise.all(tempDirs.map(dir => rm(dir, { recursive: true, force: true })));
     tempDirs.length = 0;
+  });
+
+  it('loads an unversioned local profile from the pinned edition without preloading the inventory', async () => {
+    const canonical = 'https://profiles.example.test/StructureDefinition/ImagingPatient';
+    const packageId = 'example.imaging';
+    const source = await mkdtemp(path.join(tmpdir(), 'records-lazy-profile-'));
+    tempDirs.push(source);
+    for (const version of ['1.0.0', '2.0.0']) {
+      const folder = path.join(source, `${packageId}#${version}`, 'package');
+      await mkdir(folder, { recursive: true });
+      await writeFile(path.join(folder, 'StructureDefinition-ImagingPatient.json'), JSON.stringify({
+        resourceType: 'StructureDefinition', id: 'ImagingPatient', url: canonical, version,
+        fhirVersion: '4.0.1', name: 'ImagingPatient', status: 'active',
+        kind: 'resource', abstract: false, type: 'Patient',
+      }));
+    }
+    const loader = new StructureDefinitionLoader(source, null, {
+      autoDownload: false, preloadPackageInventory: false, prewarmProfileSource: false,
+      packageVersionPins: { [packageId]: '1.0.0' },
+    });
+    await loader.waitForInitialization();
+    await expect(loader.loadProfile(canonical, 'R4')).resolves.toMatchObject({ url: canonical, version: '1.0.0' });
+
+    const resolveProfile = vi.fn().mockResolvedValue(null);
+    setProfileSource({ resolveProfile });
+    loader.setProfileResolutionContext({ organizationId: 17, serverId: 23 });
+    await expect(loader.loadProfile(canonical, 'R4')).resolves.toBeNull();
+    expect(resolveProfile).toHaveBeenCalledExactlyOnceWith(canonical, undefined, undefined,
+      { organizationId: 17, serverId: 23, fhirVersion: 'R4' });
   });
 
   it('uses the pinned core artifact before a different host or memory projection of the same edition', async () => {

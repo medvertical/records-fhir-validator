@@ -1,16 +1,27 @@
 import type { PackageResourceReadObserver } from './valueset-package-publication-context.js';
-import { promises as fs, Dirent } from 'fs';
+import { prepareDecodedCodeSystem } from './immutable-code-system-metadata.js';
+import { promises as fs, type Dirent } from 'fs';
 import * as path from 'path';
 import {
     ExactVersionMatch,
-    isBetterPackageCandidate,
     isCanonicalAuthorityPackage,
-    type PackageMatchCandidate,
 } from './valueset-package-utils.js';
 import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
 import { PackageCanonicalIndex, type CanonicalDeclaration } from './valueset-package-canonical-index.js';
 import { reportUnreadablePackageStore } from '../package/package-store-diagnostics.js';
 import { pinnedCanonicalSourceDir } from '../package/canonical-pin-scope.js';
+import {
+    BestResourceMatch,
+    isCanonicalMatch,
+    isSameMajorFallback,
+    packageMatchesMajor,
+    readPackageEntries,
+    readPackageResource,
+    resolvesToDirectory,
+    resolvesToFile,
+} from './valueset-package-search-helpers.js';
+
+export { isCanonicalMatch, isSameMajorFallback, packageMatchesMajor } from './valueset-package-search-helpers.js';
 
 interface PackageIndexFile {
     filename?: string;
@@ -23,10 +34,7 @@ interface PackageIndex {
     files?: PackageIndexFile[];
 }
 
-interface CachedPackageIndex {
-    signature: string;
-    promise: Promise<PackageIndexFile[] | null>;
-}
+type CachedPackageIndex = { signature: string; files: PackageIndexFile[] | Promise<PackageIndexFile[] | null> };
 
 const MAX_PACKAGE_INDEX_BYTES = 8 * 1024 * 1024;
 
@@ -66,6 +74,8 @@ export function packagesDeclaringCanonical(
 export class ValueSetPackageIndexCache {
     private readonly entries = new BoundedLruCache<string, CachedPackageIndex>(512);
 
+    constructor(readonly options: { byResourceType?: boolean } = {}) {}
+
     get(packagePath: string): CachedPackageIndex | undefined {
         return this.entries.get(packagePath);
     }
@@ -79,36 +89,54 @@ export class ValueSetPackageIndexCache {
     }
 }
 
-// Accumulates the best fallback candidate across stores; exact requested
-// versions never reach this — they short-circuit at the search site.
-class BestResourceMatch<T extends { version?: string }> {
-    private match: T | null = null;
-    private candidate: PackageMatchCandidate | null = null;
+interface NamedPackage {
+    name: string;
+    directory: string;
+    storeRank: number;
+}
 
-    constructor(
-        private readonly preferredFhirMajor?: string,
-        private readonly canonical?: string,
-    ) {}
-
-    offer(parsed: T, packageName: string, storeRank: number): void {
-        const candidate: PackageMatchCandidate = {
-            packageName,
-            isPreferredFhirMajor: packageMatchesMajor(packageName, this.preferredFhirMajor),
-            isCanonicalAuthority: this.canonical
-                ? isCanonicalAuthorityPackage(packageName, this.canonical)
-                : false,
-            storeRank,
-            resourceVersion: parsed.version,
-        };
-        if (isBetterPackageCandidate(candidate, this.candidate)) {
-            this.match = parsed;
-            this.candidate = candidate;
+// Preserve the store and package tie-break order used by the live lookup.
+async function* namedPackages(
+    roots: string[],
+    candidates?: ReadonlySet<string> | null,
+    onUnreadable?: () => void,
+): AsyncGenerator<NamedPackage> {
+    for (const [storeRank, root] of roots.entries()) {
+        for (const entry of await readPackageEntries(root, onUnreadable)) {
+            if (candidates && !candidates.has(entry.name)) continue;
+            if (await resolvesToDirectory(root, entry, onUnreadable)) {
+                yield { name: entry.name, directory: path.join(root, entry.name, 'package'), storeRank };
+            }
         }
     }
+}
 
-    get value(): T | null {
-        return this.match;
-    }
+/** Single-file lookups within one fixed package inventory, listed once. */
+export async function fixedPackageFileLookup<T extends { url?: string; version?: string }>(
+    roots: string[],
+    major: string,
+) {
+    const packages: NamedPackage[] = [];
+    let complete = true;
+    for await (const pkg of namedPackages(roots, undefined, () => { complete = false; })) packages.push(pkg);
+
+    return async (canonical: string, filename: string, version?: string): Promise<T | null> => {
+        // A store that could not be listed may be readable on the next lookup.
+        if (!complete) return findResourceInPackages<T>(roots, canonical, [filename], major, version);
+        const read = (candidates: NamedPackage[]) =>
+            readNamedPackages<T>(candidates, canonical, [filename], major, version);
+        // As the live lookup ranks them: for an unversioned lookup the authority's
+        // own packages first, those for this FHIR major ahead; then the rest in store order.
+        const isAuthority = (pkg: NamedPackage) => !version && isCanonicalAuthorityPackage(pkg.name, canonical);
+        const authorities = packages.filter(isAuthority);
+        if (authorities.length) {
+            const preferred = (pkg: NamedPackage) => packageMatchesMajor(pkg.name, major);
+            const hit = await read(authorities.filter(preferred))
+                ?? await read(authorities.filter(pkg => !preferred(pkg)));
+            if (hit) return hit;
+        }
+        return read(packages.filter(pkg => !isAuthority(pkg)));
+    };
 }
 
 export async function findResourceInPackages<T extends { url?: string; version?: string }>(
@@ -120,30 +148,38 @@ export async function findResourceInPackages<T extends { url?: string; version?:
     candidatePackages?: ReadonlySet<string> | null,
     onRead?: PackageResourceReadObserver,
 ): Promise<T | null> {
+    const packages = namedPackages(packageDirectories, candidatePackages);
+    return readNamedPackages<T>(packages, canonical, candidateFiles, preferredFhirMajor, requestedVersion, onRead);
+}
+
+async function readNamedPackages<T extends { url?: string; version?: string }>(
+    packages: Iterable<NamedPackage> | AsyncIterable<NamedPackage>,
+    canonical: string,
+    candidateFiles: string[],
+    preferredFhirMajor?: string,
+    requestedVersion?: string,
+    onRead?: PackageResourceReadObserver,
+): Promise<T | null> {
     const best = new BestResourceMatch<T>(preferredFhirMajor, canonical);
     const exact = new ExactVersionMatch<T>(pinnedCanonicalSourceDir(canonical, requestedVersion));
 
-    for (const [storeRank, rootDir] of packageDirectories.entries()) {
-        for (const entry of await readPackageEntries(rootDir)) {
-            if (candidatePackages && !candidatePackages.has(entry.name)) continue;
-            if (!(await resolvesToDirectory(rootDir, entry))) continue;
-            for (const fileName of candidateFiles) {
-                const filePath = path.join(rootDir, entry.name, 'package', fileName);
-                try {
-                    const content = await fs.readFile(filePath, 'utf8');
-                    const parsed = JSON.parse(content) as T;
-                    await onRead?.(parsed, filePath, content);
-                    if (!isCanonicalMatch(parsed, canonical)) continue;
-                    if (requestedVersion && parsed.version === requestedVersion) {
-                        if (exact.settles(parsed, entry.name)) return parsed;
-                        break;
-                    }
-                    if (!isSameMajorFallback(parsed.version, requestedVersion)) break;
-
-                    best.offer(parsed, entry.name, storeRank);
+    for await (const { name, directory, storeRank } of packages) {
+        for (const fileName of candidateFiles) {
+            const filePath = path.join(directory, fileName);
+            try {
+                const content = await fs.readFile(filePath, 'utf8');
+                const parsed = prepareDecodedCodeSystem(JSON.parse(content)) as T;
+                await onRead?.(parsed, filePath, content);
+                if (!isCanonicalMatch(parsed, canonical)) continue;
+                if (requestedVersion && parsed.version === requestedVersion) {
+                    if (exact.settles(parsed, name)) return parsed;
                     break;
-                } catch { /* keep searching */ }
-            }
+                }
+                if (!isSameMajorFallback(parsed.version, requestedVersion)) break;
+
+                best.offer(parsed, name, storeRank);
+                break;
+            } catch { /* keep searching */ }
         }
     }
 
@@ -216,7 +252,7 @@ export async function findResourceByCanonicalScan<T extends { url?: string; vers
                 try {
                     const filePath = path.join(packagePath, fileEntry.name);
                     const content = await fs.readFile(filePath, 'utf8');
-                    const parsed = JSON.parse(content) as T;
+                    const parsed = prepareDecodedCodeSystem(JSON.parse(content)) as T;
                     await onRead?.(parsed, filePath, content);
                     if (!isCanonicalMatch(parsed, canonical)) continue;
                     if (requestedVersion && parsed.version === requestedVersion) {
@@ -234,26 +270,13 @@ export async function findResourceByCanonicalScan<T extends { url?: string; vers
     return exact.value ?? best.value;
 }
 
-// readdir order is filesystem-dependent; sorted iteration keeps tie
-// resolution between equally-ranked packages reproducible across machines.
-async function readPackageEntries(rootDir: string): Promise<Dirent[]> {
-    try {
-        const entries = await fs.readdir(rootDir, { withFileTypes: true });
-        return entries.sort((left, right) =>
-            left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
-    } catch (error: unknown) {
-        reportUnreadablePackageStore('ValueSetPackageSearch', rootDir, error);
-        return [];
-    }
-}
-
 async function findIndexedCanonicalFiles(
     packagePath: string,
     canonical: string,
     resourceType: string,
     indexCache: ValueSetPackageIndexCache,
 ): Promise<PackageIndexFile[] | null> {
-    const files = await readPackageIndex(packagePath, indexCache);
+    const files = await readPackageIndex(packagePath, indexCache, resourceType);
     if (!files) return null;
 
     return files.filter(file =>
@@ -266,7 +289,9 @@ async function findIndexedCanonicalFiles(
 async function readPackageIndex(
     packagePath: string,
     indexCache: ValueSetPackageIndexCache,
+    resourceType: string,
 ): Promise<PackageIndexFile[] | null> {
+    const key = indexCache.options.byResourceType ? JSON.stringify([packagePath, resourceType]) : packagePath;
     const indexPath = path.join(packagePath, '.index.json');
     let signature: string;
     try {
@@ -277,72 +302,24 @@ async function readPackageIndex(
         return null;
     }
 
-    const cached = indexCache.get(packagePath);
-    if (cached?.signature === signature) return cached.promise;
+    const cached = indexCache.get(key);
+    if (cached?.signature === signature) return cached.files;
 
     const promise = fs.readFile(indexPath, 'utf8')
         .then(content => {
             const parsed = JSON.parse(content) as PackageIndex;
-            return Array.isArray(parsed.files) ? parsed.files : null;
+            if (!Array.isArray(parsed.files)) return null;
+            return indexCache.options.byResourceType
+                ? parsed.files.filter(file => file?.resourceType === resourceType || file == null)
+                : parsed.files;
         })
         .catch(() => null);
-    indexCache.set(packagePath, { signature, promise });
-    return await promise;
-}
-
-async function readPackageResource<T>(filePath: string, onRead?: PackageResourceReadObserver): Promise<T | null> {
-    try {
-        const content = await fs.readFile(filePath, 'utf8');
-        const parsed = JSON.parse(content) as T;
-        if (parsed && typeof parsed === 'object') await onRead?.(parsed, filePath, content);
-        return parsed;
-    } catch {
-        return null;
+    // A failed read can be transient even when the file's stat signature is unchanged.
+    if (indexCache.options.byResourceType) {
+        const files = await promise;
+        if (files) indexCache.set(key, { signature, files });
+        return files;
     }
-}
-
-// Dirent.isDirectory()/isFile() are false for symlinks, which would make
-// symlinked package stores (e.g. the bundled-profiles symlink chain)
-// invisible — follow the link and classify its target instead.
-async function resolvesToDirectory(parentDir: string, entry: Dirent): Promise<boolean> {
-    if (entry.isDirectory()) return true;
-    if (!entry.isSymbolicLink()) return false;
-    try {
-        return (await fs.stat(path.join(parentDir, entry.name))).isDirectory();
-    } catch { return false; }
-}
-
-async function resolvesToFile(parentDir: string, entry: Dirent): Promise<boolean> {
-    if (entry.isFile()) return true;
-    if (!entry.isSymbolicLink()) return false;
-    try {
-        return (await fs.stat(path.join(parentDir, entry.name))).isFile();
-    } catch { return false; }
-}
-
-export function isCanonicalMatch(resource: { url?: string }, canonical: string): boolean {
-    return !!resource?.url && resource.url.split('|')[0] === canonical;
-}
-
-// FHIR core terminology diverges across major releases (e.g. R4
-// encounter-status lacks R5's 'completed'), and a non-empty expansion is
-// authoritative for required bindings. A cross-major stand-in would therefore
-// turn valid codes into errors, whereas no candidate degrades the binding to
-// 'unverified'. Same-major (minor/patch) mismatches remain acceptable
-// fallbacks, as do candidates that carry no version to compare.
-export function isSameMajorFallback(candidateVersion: string | undefined, requestedVersion: string | undefined): boolean {
-    if (!requestedVersion || requestedVersion === '*' || !candidateVersion) return true;
-    return candidateVersion.split('.')[0] === requestedVersion.split('.')[0];
-}
-
-export function packageMatchesMajor(packageName: string, preferredFhirMajor?: string): boolean {
-    if (!preferredFhirMajor) return false;
-    // Cache directory names carry a `#version` suffix, so a release-suffixed
-    // package name (hl7.terminology.r4#6.5.0) never contains `.r4.` — the
-    // marker must also be recognised at the end of the bare name.
-    const bareName = packageName.toLowerCase().split('#')[0];
-    const marker = `.r${preferredFhirMajor}`;
-    return bareName.includes(`${marker}.`) ||
-        bareName.endsWith(marker) ||
-        bareName.includes(`r${preferredFhirMajor}.core`);
+    indexCache.set(key, { signature, files: promise });
+    return await promise;
 }

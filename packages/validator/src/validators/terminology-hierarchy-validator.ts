@@ -1,4 +1,4 @@
-import axios from 'axios';
+import { getTerminologyHttpTransport } from './terminology-http-transport.js';
 import { logger } from '../logger.js';
 import {
     parseHierarchyResponse,
@@ -107,7 +107,7 @@ export class TerminologyHierarchyValidator {
                 terminologyTargetMetadata(SNOMED_CT_URL, codeA, codeB),
             );
 
-            const response = await axios.get(`${this.serverUrl}/CodeSystem/$subsumes`, {
+            const response = await getTerminologyHttpTransport().get(`${this.serverUrl}/CodeSystem/$subsumes`, {
                 params,
                 timeout: this.timeout,
                 headers: { 'Accept': 'application/fhir+json' }
@@ -272,7 +272,7 @@ export class TerminologyHierarchyValidator {
                 _format: 'json'
             };
 
-            const response = await axios.get(`${this.serverUrl}/CodeSystem/$lookup`, {
+            const response = await getTerminologyHttpTransport().get(`${this.serverUrl}/CodeSystem/$lookup`, {
                 params,
                 timeout: this.timeout,
                 headers: { 'Accept': 'application/fhir+json' }

@@ -13,6 +13,7 @@
 
 import { z } from 'zod';
 import { normalizeValidationSettings } from './aspect-aliases.js';
+import { PERFORMANCE_LIMITS } from './settings-performance.js';
 import {
     AdvisorRuleSchema,
     CacheConfigSchema,
@@ -63,8 +64,8 @@ const ValidationSettingsObjectSchema = z.object({
 
     // Performance
     performance: z.object({
-        maxConcurrent: z.number().min(1).max(20),
-        batchSize: z.number().min(10).max(100),
+        maxConcurrent: z.number().min(PERFORMANCE_LIMITS.maxConcurrent.min).max(PERFORMANCE_LIMITS.maxConcurrent.max),
+        batchSize: z.number().min(PERFORMANCE_LIMITS.batchSize.min).max(PERFORMANCE_LIMITS.batchSize.max),
         enableDeltaSearch: z.boolean().optional(),
     }).strict(),
 
@@ -76,6 +77,11 @@ const ValidationSettingsObjectSchema = z.object({
         fhirVersion: FHIRVersionSchema.optional(),
     }).strict(),
     fhirVersion: FHIRVersionSchema.optional(),
+
+    // Explicit normalization of the transient validation input, never the source.
+    validationCopy: z.object({
+        omittedMetaExtensionUrls: z.array(z.string().url()).max(32),
+    }).strict().optional(),
 
     // Optional settings
     terminologyServers: z.array(TerminologyServerSchema).optional(),

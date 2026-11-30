@@ -1,5 +1,7 @@
+import { isDeepStrictEqual } from 'node:util';
 import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
 import type { UnverifiedBindingDiagnostic } from '../issues/unverified-binding-diagnostic.js';
+import type { BindingResolutionEvidence } from './terminology-binding-evidence-context.js';
 import { EpochSingleflight } from './epoch-singleflight.js';
 import { createEmptyTerminologyDiagnostics } from './valueset-diagnostics.js';
 import {
@@ -28,6 +30,7 @@ export class ValueSetRuntimeState {
    * explanation from here when it reports the skip.
    */
   readonly unverifiedBindingDiagnostics = new BoundedLruCache<string, UnverifiedBindingDiagnostic>(2_048);
+  readonly bindingResolutionEvidence = new BoundedLruCache<string, BindingResolutionEvidence>(4_096);
 
   get resolutionConfig(): TerminologyResolutionConfig {
     return this.currentResolutionConfig;
@@ -39,12 +42,16 @@ export class ValueSetRuntimeState {
 
   updateResolutionConfig(
     config: Partial<TerminologyResolutionConfig>,
-  ): TerminologyResolutionConfig {
-    this.currentResolutionConfig = mergeTerminologyResolutionConfig(
+  ): { config: TerminologyResolutionConfig; changed: boolean } {
+    const next = mergeTerminologyResolutionConfig(
       this.currentResolutionConfig,
       config,
     );
-    return this.currentResolutionConfig;
+    if (isDeepStrictEqual(this.currentResolutionConfig, next)) {
+      return { config: this.currentResolutionConfig, changed: false };
+    }
+    this.currentResolutionConfig = next;
+    return { config: this.currentResolutionConfig, changed: true };
   }
 
   getResolutionConfigSnapshot(): TerminologyResolutionConfig {
@@ -58,5 +65,6 @@ export class ValueSetRuntimeState {
   resetTerminologyDiagnostics(): void {
     this.currentTerminologyDiagnostics = createEmptyTerminologyDiagnostics();
     this.unverifiedBindingDiagnostics.clear();
+    this.bindingResolutionEvidence.clear();
   }
 }

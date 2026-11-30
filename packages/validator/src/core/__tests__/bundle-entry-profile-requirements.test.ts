@@ -58,4 +58,16 @@ describe('Bundle entry profile requirements', () => {
     const issue: ValidationIssue = { aspect: 'terminology', severity, code, message: 'Unverified', path: 'Device.status' };
     expect(buildBundleEntrySliceConformanceIssues({}, [{ ...child, issues: [issue] }], bundleProfile(1, 'open'))).toEqual([]);
   });
+
+  it('does not promote an unverified child slice to a confirmed parent profile violation', () => {
+    const incomplete: ValidationIssue = { aspect: 'profile', severity: 'error', code: 'profile-slice-validation-error',
+      message: 'Slicing cannot be evaluated', path: 'Device.identifier',
+      details: { validationComplete: false, validationStatus: 'incomplete', checkOutcome: 'unverified' } };
+    expect(buildBundleEntrySliceConformanceIssues({}, [{ ...child, issues: [incomplete] }], bundleProfile(1, 'open'))).toEqual([]);
+    const definite: ValidationIssue = { aspect: 'profile', severity: 'error', code: 'profile-pattern-mismatch',
+      message: 'Required pattern does not match', path: 'Device.identifier' };
+    expect(buildBundleEntrySliceConformanceIssues({}, [{ ...child, issues: [incomplete, definite] }], bundleProfile(1, 'open')))
+      .toContainEqual(expect.objectContaining({ code: 'profile-constraint-violation',
+        details: expect.objectContaining({ causeIssueCodes: ['profile-pattern-mismatch'] }) }));
+  });
 });

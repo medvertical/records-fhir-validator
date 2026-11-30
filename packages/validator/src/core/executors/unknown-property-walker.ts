@@ -37,7 +37,7 @@ import { referencesWithoutDisplay } from './reference-display-rules.js';
 export { buildSnapshotIndex, type SnapshotIndex } from './unknown-property-snapshot-index.js';
 
 const SPECIAL_RESOURCE_KEYS = new Set([
-  'resourceType', 'id', 'meta', 'implicitRules', 'language',
+  'resourceType', 'resourceDefinition', 'id', 'meta', 'implicitRules', 'language',
   'text', 'contained', 'extension', 'modifierExtension',
 ]);
 
@@ -276,9 +276,11 @@ async function loadTypeIndex(
       `${FHIR_DATATYPE_BASE_URL}${typeCode}`,
       deps.fhirVersion,
     );
-    if (!sd?.snapshot?.element?.length) {
+    if (sd?.kind === 'resource') {
+      deps.typeIndexCache.set(typeCode, null);
       return null;
     }
+    if (!sd?.snapshot?.element?.length) return null;
     const idx = buildSnapshotIndex(sd);
     deps.typeIndexCache.set(typeCode, idx);
     return idx;

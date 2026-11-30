@@ -79,6 +79,7 @@ export interface ElementType {
   code: string;
   profile?: string[];
   targetProfile?: string[];
+  _targetProfile?: Array<Record<string, unknown> | null>;
 }
 
 export interface Constraint {
@@ -95,4 +96,5 @@ export interface Binding {
   valueSet?: string;
   description?: string;
   extension?: Array<Record<string, unknown>>;
+  additional?: Array<Record<string, unknown>>;
 }

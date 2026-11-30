@@ -259,38 +259,67 @@ function hasValidCalendarDay(value: string): boolean {
 }
 
 /**
- * RFC 4648 has no whitespace in base64, but the FHIR R4 base64Binary pattern
- * allows it and readers are asked to accept it: R4 only discourages it, R5
- * forbids it. The value is judged without it.
+ * RFC 4648 has no whitespace in base64, and HL7's FHIR validator warns on
+ * whitespace in both R4 and R5 (`Readers should ignore whitespace`). When a
+ * value has valid 4-character length modulo whitespace but contains an illegal
+ * character or invalid padding alongside whitespace, both the invalid-base64
+ * error and the whitespace warning are reported.
  */
-function validateBase64Binary(
+export function validateBase64BinaryIssues(
   value: string,
   path: string,
   profileUrl: string | undefined,
-  fhirVersion: 'R4' | 'R5' | 'R6',
-): ValidationIssue | null {
+  _fhirVersion: 'R4' | 'R5' | 'R6' = 'R4',
+): ValidationIssue[] {
   const compact = value.replace(/\s/g, '');
+  const hasWhitespace = compact !== value && compact.length > 0;
+  const issues: ValidationIssue[] = [];
+
   if (!isValidBase64Binary(compact)) {
-    return createInvalidFormatIssue(
+    issues.push(createInvalidFormatIssue(
       path,
       profileUrl,
       `Invalid base64Binary format at ${path}`,
       value,
       'base64Binary',
       'structural-invalid-base64-format',
-    );
+    ));
+    // Bad length alone (all chars legal base64, only % 4 !== 0) fails the
+    // base64Binary regex before whitespace warnings; illegal characters or
+    // misplaced padding still carry the whitespace warning alongside the error.
+    const hasBadCharOrMidPadding = !/^[A-Za-z0-9+/]*={0,2}$/.test(compact);
+    if (hasWhitespace && hasBadCharOrMidPadding) {
+      issues.push(createBase64WhitespaceWarning(path, profileUrl));
+    }
+    return issues;
   }
-  if (compact === value || compact.length === 0) return null;
-  const forbidden = fhirVersion !== 'R4';
+
+  if (hasWhitespace) {
+    issues.push(createBase64WhitespaceWarning(path, profileUrl));
+  }
+  return issues;
+}
+
+function createBase64WhitespaceWarning(path: string, profileUrl: string | undefined): ValidationIssue {
   return createValidationIssue({
     code: 'structural-base64-whitespace',
     path,
     resourceType: normalizeResourceType('Unknown', path),
     profile: profileUrl,
-    customMessage: `Base64 encoded values ${forbidden ? 'are not allowed to' : 'SHOULD not'} contain any whitespace `
-      + '(per RFC 4648). Note that non-validating readers are encouraged to accept whitespace anyway',
-    severityOverride: forbidden ? 'error' : 'warning',
+    customMessage:
+      'Base64 encoded values SHOULD not contain any whitespace (per RFC 4648). '
+      + 'Note that non-validating readers are encouraged to accept whitespace anyway',
+    severityOverride: 'warning',
   });
+}
+
+function validateBase64Binary(
+  value: string,
+  path: string,
+  profileUrl: string | undefined,
+  fhirVersion: 'R4' | 'R5' | 'R6',
+): ValidationIssue | null {
+  return validateBase64BinaryIssues(value, path, profileUrl, fhirVersion)[0] ?? null;
 }
 
 function isValidBase64Binary(value: string): boolean {

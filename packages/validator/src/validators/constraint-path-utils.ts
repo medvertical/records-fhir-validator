@@ -1,4 +1,28 @@
 import { getValidationTargets } from '../business-rules/element-validation-targets.js';
+import { isFhirResource } from '../core/fhir-resource.js';
+
+const resourceAncestors = new WeakMap<(path: string) => unknown, Map<string, string | null>>();
+
+/**
+ * The nearest proper ancestor of `path` ("A.b[0].c" → "A.b[0]", then "A") whose
+ * value is a resource, or undefined. Answers are kept while `readContext` lives,
+ * so siblings share their parents' answers instead of walking up again.
+ */
+export function resourceAncestorPath(readContext: (path: string) => unknown, path: string): string | undefined {
+  let nearest = resourceAncestors.get(readContext);
+  if (!nearest) resourceAncestors.set(readContext, nearest = new Map());
+  const unresolved: string[] = [];
+  let found: string | null = null;
+  for (let dot = path.lastIndexOf('.'); dot > 0; dot = path.lastIndexOf('.', dot - 1)) {
+    const parent = path.slice(0, dot);
+    const known = nearest.get(parent);
+    if (known !== undefined) { found = known; break; }
+    unresolved.push(parent);
+    if (isFhirResource(readContext(parent))) { found = parent; break; }
+  }
+  for (const parent of unresolved) nearest.set(parent, found);
+  return found ?? undefined;
+}
 
 export function getEvaluationContext(
   resource: unknown,

@@ -53,19 +53,27 @@ describe('AttachmentValidator', () => {
     expect(validator.validate(resource)).toHaveLength(0);
   });
 
-  // Core example Media/example wraps its content data into lines; Binary/example
-  // does the same, but a Binary is no Attachment.
-  it('fails attachment data wrapped into lines, but not a Binary', () => {
-    const data = 'R0lGODlhEwARAPcAAAAAAAAA/+9aAO+1AP/WAP/eAP/eCP/eEP/eGP/nAP/nCP/nEP/n\nIf/nKf/nUv/nWv/vAP/vCP/vEP/v';
-    const media = { resourceType: 'Media', content: { contentType: 'image/gif', data } };
-    const binary = { resourceType: 'Binary', contentType: 'image/gif', data };
+  // Whitespace-wrapped base64 in Attachment.data is warned by the base64Binary
+  // primitive check rather than rejected as invalid base64 by Attachment decoding.
+  it('accepts whitespace-wrapped valid base64 in attachment data and validates R5 string size', () => {
+    const bytes = Buffer.from('Hello wrapped attachment!', 'utf8');
+    const wrapped = `${bytes.toString('base64').slice(0, 12)}\r\n${bytes.toString('base64').slice(12)}`;
+    const hash = createHash('sha1').update(bytes).digest('base64');
+    const media = {
+      resourceType: 'Media',
+      content: { contentType: 'text/plain', data: wrapped, size: String(bytes.length), hash },
+    };
+    const badSize = {
+      resourceType: 'Media',
+      content: { contentType: 'text/plain', data: wrapped, size: '999', hash },
+    };
 
-    expect(validator.validate(media)).toEqual([expect.objectContaining({
-      code: 'structural-invalid-base64-format',
+    expect(validator.validate(media)).toEqual([]);
+    expect(validator.validate(badSize)).toEqual([expect.objectContaining({
+      code: 'structural-attachment-size-mismatch',
       severity: 'error',
       path: 'Media.content',
     })]);
-    expect(validator.validate(binary)).toEqual([]);
   });
 
   it('terminates safely for cyclic object graphs', () => {

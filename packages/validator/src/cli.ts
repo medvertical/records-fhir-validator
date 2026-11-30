@@ -1,11 +1,13 @@
 #!/usr/bin/env node
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { parseArgs, usage } from './cli-args.js';
 import { renderCliOutput } from './cli-renderer.js';
 import { findInputFiles, runValidation } from './cli-runner.js';
 import type { CliOptions } from './cli-types.js';
 import { setEngineLogger } from './logger.js';
+import { PackageInstallationStore } from './package/package-installation-store.js';
 
 setEngineLogger({
   debug: () => {},
@@ -20,6 +22,18 @@ setEngineLogger({
 let options: CliOptions;
 try {
   options = parseArgs(process.argv.slice(2));
+  if (options.packageCache) {
+    options.packageCache = resolve(options.packageCache);
+    if (!statSync(options.packageCache).isDirectory()) throw new Error('--package-cache must name a directory');
+    process.env.FHIR_PACKAGE_CACHE_PATH = options.packageCache;
+  }
+  if (options.igs) {
+    const cache = new PackageInstallationStore(process.env.FHIR_PACKAGE_CACHE_PATH ?? resolve(homedir(), '.fhir', 'packages'));
+    for (const [id, version] of Object.entries(options.igs)) {
+      if (!await cache.findInstalledPackage(id, version)) throw new Error(`IG package is not installed: ${id}#${version}`);
+    }
+  }
+  if (options.persistTerminologyIndex) process.env.RECORDS_PERSIST_TERMINOLOGY_INDEX = 'true';
 } catch (err) {
   console.error(err instanceof Error ? err.message : String(err));
   console.error('');
@@ -41,6 +55,16 @@ try {
     console.error(`Could not read input path: ${message}`);
   }
   process.exit(2);
+}
+
+if (options.txServer || options.offline) {
+  const { recordsValidator } = await import('./index.js');
+  await recordsValidator.configureTerminologyResolution({
+    strategy: options.offline ? 'local-only' : 'local-first',
+    serverUrl: options.txServer,
+    reportUnverifiedBindings: true,
+    strictUnverifiedRequiredBindings: true,
+  });
 }
 
 const { summary, results } = await runValidation(files, options);

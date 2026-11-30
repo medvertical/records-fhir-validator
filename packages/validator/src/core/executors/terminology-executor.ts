@@ -13,6 +13,7 @@ import type { FHIRPathTerminologyResolver } from '../../validators/fhirpath-asyn
 import { ValueSetCache } from '../../validators/valueset-cache.js';
 import { ValueSetValidator, type TerminologyResolutionConfig } from '../../validators/valueset-validator.js';
 import { logger } from '../../logger.js';
+import type { SupportingResourceRegistry } from '../supporting-resource-registry.js';
 import type { TerminologyValidationPort } from './terminology-validation-port.js';
 import {
   TerminologyValidationPipeline,
@@ -25,18 +26,26 @@ export type { TerminologyValidationContext } from './terminology-validation-pipe
 export class TerminologyExecutor {
   private readonly valuesetValidator: TerminologyValidationPort;
   private readonly validationPipeline: TerminologyValidationPipeline;
+  private readonly supportingResources?: SupportingResourceRegistry;
 
   constructor(
     valuesetValidator?: TerminologyValidationPort,
     valueSetCache: ValueSetCache = new ValueSetCache(),
     loadStructureDefinition?: StructureDefinitionLoad,
+    supportingResources?: SupportingResourceRegistry,
   ) {
+    this.supportingResources = supportingResources;
     this.valuesetValidator = valuesetValidator ?? new ValueSetValidator(valueSetCache);
     this.validationPipeline = new TerminologyValidationPipeline(
       this.valuesetValidator,
       valueSetCache,
       loadStructureDefinition,
+      supportingResources,
     );
+  }
+
+  getSupportingConceptMaps(): Record<string, unknown>[] {
+    return this.supportingResources?.getAll('ConceptMap') ?? [];
   }
 
   configureResolution(config: Partial<TerminologyResolutionConfig>): void {

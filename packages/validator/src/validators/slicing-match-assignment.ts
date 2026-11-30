@@ -4,9 +4,11 @@ import {
   elementCountsForSliceCardinality,
   matchElementToSlice,
   referenceDiscriminatorCouldNotBeResolved,
+  referenceTypeTargetCouldNotBeResolved,
   assessResolvedCodeElementMatch,
   assessDirectExistsElementMatch,
   assessDirectProfileElementMatch,
+  assessReferenceTypeElementMatch,
 } from './slicing-match-policy.js';
 import { assessValidatedProfileNonmembers } from './slice-profile-nonmember-proof.js';
 import { resolvedCodeTargetIsUnavailable } from './slice-resolved-code-discriminator.js';
@@ -46,6 +48,8 @@ export function assignElementsToSlices(
   const unresolvedCodeMetadataElements: SliceElementMatch[] = [];
   const unmatchedElements: SliceElementMatch[] = [];
   let hasUnverifiedResolvedType = false;
+  let hasUnresolvedReferenceTypeMatch = false;
+  let hasUnverifiedReferenceTypeMatch = false;
   const discriminators = slicing.discriminator ?? [];
   const profileProof = assessValidatedProfileNonmembers(elements, slices, slicing, referenceResolver,
     element => matchElementToSlice(element, slices, slicing, referenceResolver));
@@ -61,10 +65,19 @@ export function assignElementsToSlices(
     const directProfileProof = assessDirectProfileElementMatch(element, slices, slicing, referenceResolver);
     hasDirectProfileConformanceEvidence ||= directProfileProof !== null;
     hasUnverifiedDirectProfile ||= (directProfileProof?.unknownSlices.length ?? 0) > 0;
-    const proof = directProfileProof
-      ?? assessResolvedCodeElementMatch(element, slices, slicing, referenceResolver)
-      ?? assessDirectExistsElementMatch(element, slices, slicing, referenceResolver)
-      ?? typeProof;
+    const resolvedCodeProof = directProfileProof ? null : assessResolvedCodeElementMatch(element, slices, slicing, referenceResolver);
+    const directExistsProof = directProfileProof || resolvedCodeProof ? null : assessDirectExistsElementMatch(element, slices, slicing, referenceResolver);
+    const referenceTypeProof = directProfileProof || resolvedCodeProof || directExistsProof || typeProof
+      ? null
+      : assessReferenceTypeElementMatch(element, slices, slicing, referenceResolver);
+    if (referenceTypeProof?.state === 'unknown') {
+      if (referenceTypeTargetCouldNotBeResolved(element, slicing, referenceResolver)) {
+        hasUnresolvedReferenceTypeMatch = true;
+      } else {
+        hasUnverifiedReferenceTypeMatch = true;
+      }
+    }
+    const proof = directProfileProof ?? resolvedCodeProof ?? directExistsProof ?? typeProof ?? referenceTypeProof;
     if (proof?.hasUnresolvedCodeMetadata) unresolvedCodeMetadataElements.push({ element, index });
     for (const slice of proof?.unknownSlices ?? []) {
       appendMatch(possibleCardinalityMatches, slice.sliceName, { element, index });
@@ -107,12 +120,14 @@ export function assignElementsToSlices(
     unresolvedCodeMetadataElements,
     unmatchedElements,
     provedUnmatchedElements,
-    hasUnresolvedReferenceDiscriminator: unresolvedDiscriminators.length > 0,
+    hasUnresolvedReferenceDiscriminator: unresolvedDiscriminators.length > 0 || hasUnresolvedReferenceTypeMatch,
     ...(profileProof || hasDirectProfileConformanceEvidence ? {
       hasUnverifiedProfileConformance: hasUnverifiedDirectProfile || (profileProof?.unverifiedIndices.size ?? 0) > 0,
     } : {}),
     ...(hasDirectProfileConformanceEvidence ? { hasDirectProfileConformanceEvidence } : {}),
-    ...(slices.some(slice => slice.resolvedTypeEvidence) ? { hasUnverifiedResolvedType } : {}),
+    ...(slices.some(slice => slice.resolvedTypeEvidence) || hasUnverifiedReferenceTypeMatch ? {
+      hasUnverifiedResolvedType: hasUnverifiedResolvedType || hasUnverifiedReferenceTypeMatch,
+    } : {}),
     unresolvedDiscriminatorReadsTarget: unresolvedDiscriminators.some(discriminator => discriminator.type !== 'type'),
   };
 }

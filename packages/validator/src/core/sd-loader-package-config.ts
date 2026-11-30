@@ -19,6 +19,8 @@ export function parseAllowedPackages(): string[] {
       'hl7.fhir.r4.core',
       'hl7.fhir.r5.core',
       'hl7.fhir.uv.sdc',
+      'hl7.eu.*',
+      'hl7.fhir.eu.*',
       'de.basisprofil.r4',
       'de.einwilligungsmanagement',
       'de.gematik.isik-basismodul',

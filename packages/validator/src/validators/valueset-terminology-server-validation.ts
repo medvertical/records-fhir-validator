@@ -27,7 +27,12 @@ type ValidateCodeViaTerminologyServerOptions = {
   attempts?: TerminologyServerAttempt[];
 };
 
-export async function validateCodeViaTerminologyServerWithFilters({
+export interface TerminologyServerBindingValidationResult extends RemoteValueSetValidationResult {
+  /** True when local compose metadata proved emptiness without consulting a remote server. */
+  localEmptyCompose?: boolean;
+}
+
+export async function validateCodeViaTerminologyServerResult({
   apiClient,
   packageLoader,
   code,
@@ -39,9 +44,16 @@ export async function validateCodeViaTerminologyServerWithFilters({
   codeSystemVersion,
   fallbackServers,
   attempts,
-}: ValidateCodeViaTerminologyServerOptions): Promise<CodeBindingOutcome> {
+}: ValidateCodeViaTerminologyServerOptions): Promise<TerminologyServerBindingValidationResult> {
   const valueSet = await loadInlineValueSet(packageLoader, valueSetUrl, fhirVersion, system);
-  if (system && valueSet?.compose?.include?.length === 0) return 'invalid';
+  if (system && valueSet?.compose?.include?.length === 0) {
+    return {
+      accepted: false,
+      outcome: 'invalid',
+      localEmptyCompose: true,
+      ...(valueSet.version ? { valueSetVersion: valueSet.version } : {}),
+    };
+  }
   const resolvedCanonical = valueSet?.version && !valueSetUrl.includes('|')
     ? `${valueSetUrl}|${valueSet.version}` : valueSetUrl;
   const validateOnServer = async (
@@ -61,14 +73,31 @@ export async function validateCodeViaTerminologyServerWithFilters({
   // The routed server answers first. A server that cannot resolve the value
   // set, or fails, hands the check to the next eligible one instead of ending
   // it as unverified: a value set unknown to one public server is often known
-  // to the next.
+  // to the next. Only the server that actually delivered the outcome provides
+  // the evidence for the result.
   for (const candidate of [override, ...(fallbackServers ?? [])]) {
     const result = await validateOnServer(candidate);
-    if (result.outcome !== 'unverified') return result.outcome;
+    if (result.outcome !== 'unverified') {
+      const valueSetVersion = result.valueSetVersion ?? valueSet?.version;
+      return {
+        ...result,
+        ...(valueSetVersion ? { valueSetVersion } : {}),
+      };
+    }
     attempts?.push({
       url: result.serverUrl ?? candidate?.url ?? '',
       reason: result.reason ?? 'value-set-not-found',
     });
   }
-  return 'unverified';
+  return {
+    accepted: false,
+    outcome: 'unverified',
+    ...(codeSystemVersion ? { requestedCodeSystemVersion: codeSystemVersion } : {}),
+  };
+}
+
+export async function validateCodeViaTerminologyServerWithFilters(
+  options: ValidateCodeViaTerminologyServerOptions,
+): Promise<CodeBindingOutcome> {
+  return (await validateCodeViaTerminologyServerResult(options)).outcome;
 }

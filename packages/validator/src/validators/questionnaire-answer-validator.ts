@@ -21,6 +21,33 @@ export function validateQuestionnaireAnswerTypes(
         const actualType = getAnswerType(answer);
 
         if (!isTypeCompatible(actualType, expectedType)) {
+            if (actualType === 'unknown') {
+                const unrecognizedValueKeys = answer.unrecognizedValueKeys
+                    ?? Object.keys(answer as Record<string, unknown>).filter(key => key.startsWith('value'));
+                if (unrecognizedValueKeys.length > 0) {
+                    for (const key of unrecognizedValueKeys) {
+                        issues.push(createValidationIssue({
+                            code: 'structural-unknown-element',
+                            path,
+                            resourceType: 'QuestionnaireResponse',
+                            customMessage: `Unrecognized property '${key}'`,
+                            severityOverride: 'error',
+                        }));
+                    }
+                    const hasValidChild = answer.hasOtherFhirChildren
+                        ?? Object.keys(answer as Record<string, unknown>).some(key => !key.startsWith('value') && key !== 'id');
+                    if (!hasValidChild) {
+                        issues.push(createValidationIssue({
+                            code: 'ele-1-violation',
+                            path,
+                            resourceType: 'QuestionnaireResponse',
+                            customMessage: "Constraint failed: ele-1: 'All FHIR elements must have a @value or children' (defined in http://hl7.org/fhir/StructureDefinition/Element)",
+                            severityOverride: 'error',
+                        }));
+                    }
+                    continue;
+                }
+            }
             if (expectedType === 'choice' && actualType === 'string'
                 && !hasOptions && !question.answerValueSet) {
                 issues.push(createValidationIssue({

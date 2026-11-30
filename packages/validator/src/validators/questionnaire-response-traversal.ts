@@ -74,6 +74,12 @@ function normalizeResponseItem(source: Record<string, unknown>): QuestionnaireRe
   };
 }
 
+const KNOWN_ANSWER_VALUE_KEYS = new Set([
+  'valueBoolean', 'valueDecimal', 'valueInteger', 'valueDate', 'valueDateTime',
+  'valueTime', 'valueString', 'valueUri', 'valueAttachment', 'valueCoding',
+  'valueQuantity', 'valueReference',
+]);
+
 function normalizeResponseAnswer(value: unknown): QuestionnaireResponseAnswer {
   const source = asRecord(value);
   if (!source) return {};
@@ -81,6 +87,13 @@ function normalizeResponseAnswer(value: unknown): QuestionnaireResponseAnswer {
   const coding = normalizeCoding(source.valueCoding);
   const quantity = normalizeQuantity(source.valueQuantity);
   const reference = normalizeReference(source.valueReference);
+  const rawKeys = Object.keys(source);
+  const unrecognizedValueKeys = rawKeys.filter(key =>
+    key.startsWith('value') && !KNOWN_ANSWER_VALUE_KEYS.has(key),
+  );
+  const hasOtherFhirChildren = rawKeys.some(key =>
+    !key.startsWith('value') && !key.startsWith('_value') && key !== 'id',
+  );
   return {
     ...(typeof source.valueBoolean === 'boolean' ? { valueBoolean: source.valueBoolean } : {}),
     ...(typeof source.valueDecimal === 'number' ? { valueDecimal: source.valueDecimal } : {}),
@@ -95,6 +108,7 @@ function normalizeResponseAnswer(value: unknown): QuestionnaireResponseAnswer {
     ...(quantity ? { valueQuantity: quantity } : {}),
     ...(reference ? { valueReference: reference } : {}),
     ...(Array.isArray(source.item) ? { item: source.item } : {}),
+    ...(unrecognizedValueKeys.length > 0 ? { unrecognizedValueKeys, hasOtherFhirChildren } : {}),
   };
 }
 

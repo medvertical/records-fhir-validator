@@ -19,6 +19,13 @@ import { handleConstraintEvaluationFailure } from './constraint-evaluation-failu
 import { SDFHIRPathPrimitiveContext } from './sd-fhirpath-primitive-context.js';
 import { constraintFocusResource } from './sd-fhirpath-focus-resource.js';
 import { isFhirResource } from '../core/fhir-resource.js';
+import { observeFHIRPathConformanceInputs } from '../core/profile-conformance-reuse.js';
+import {
+  createDocumentFhirPathFunctions,
+  extractDocumentFunctionValueSets,
+  resolveDocumentFunctionMemberships,
+} from './fhirpath-document-functions.js';
+import { ValueSetPackageLoader } from './valueset-package-loader.js';
 
 type ConstraintFHIRPathEvaluator = typeof evaluateConstraintFHIRPath;
 
@@ -28,12 +35,17 @@ export class ConstraintEvaluationEngine {
   private readonly asyncExpressionCache = new AsyncFHIRPathTerminologyCache();
   private readonly primitiveContext = new SDFHIRPathPrimitiveContext();
 
+  private readonly valueSetCache: ValueSetCache;
+  private readonly valueSetLoader: ValueSetPackageLoader;
+
   constructor(
     private readonly terminologyResolver?: FHIRPathTerminologyResolver,
     private readonly evaluateFHIRPath: ConstraintFHIRPathEvaluator = evaluateConstraintFHIRPath,
     valueSetCache: ValueSetCache = new ValueSetCache(),
     private readonly expressionCache: ConstraintExpressionCache = new ConstraintExpressionCache(),
   ) {
+    this.valueSetCache = valueSetCache;
+    this.valueSetLoader = new ValueSetPackageLoader(valueSetCache);
     this.prechecks = new ConstraintEvaluationPrecheckPipeline(valueSetCache, expressionCache);
   }
 
@@ -46,7 +58,7 @@ export class ConstraintEvaluationEngine {
     state: ConstraintValidationState,
   ): Promise<ValidationIssue[]> {
     const focusResource = constraintFocusResource(resource, state.rootResource ?? resource, elementPath, state.focusResource,
-      state.inlinedResourceConstraints?.has(constraint));
+      state.inlinedResourceConstraints?.has(constraint), state.getEvaluationContext);
     if (isFhirResource(focusResource)) state = { ...state, focusResource };
     const preparation = prepareConstraintEvaluation({
       resource,
@@ -57,6 +69,7 @@ export class ConstraintEvaluationEngine {
       state,
     });
     if (preparation.handled) return preparation.issues;
+    observeFHIRPathConformanceInputs(preparation.expression);
 
     try {
       return await this.evaluatePreparedExpression(
@@ -109,6 +122,25 @@ export class ConstraintEvaluationEngine {
     });
     if (precheck.handled) return precheck.issues;
 
+    const docVsUrls = extractDocumentFunctionValueSets(precheck.expression);
+    let effectiveTable = state.userInvocationTable;
+    if (docVsUrls.length > 0) {
+      const resolved = await resolveDocumentFunctionMemberships(
+        docVsUrls,
+        state.rootResource ?? resource,
+        state.fhirVersion,
+        this.valueSetCache,
+        this.valueSetLoader,
+        this.terminologyResolver,
+      );
+      if (resolved.size > 0 && effectiveTable) {
+        effectiveTable = {
+          ...effectiveTable,
+          ...createDocumentFhirPathFunctions(state.rootResource ?? resource, state.bundle, this.valueSetCache, resolved),
+        };
+      }
+    }
+
     const input = this.primitiveContext.prepare(precheck.context, resource, elementPath, state.fhirVersion,
       state.rootResource ?? resource, state.focusResource, state.decimalInput);
     const result = await this.evaluateFHIRPath(
@@ -116,7 +148,7 @@ export class ConstraintEvaluationEngine {
       precheck.expression,
       input.rootResource,
       state.fhirVersion,
-      state.userInvocationTable,
+      effectiveTable,
       this.terminologyResolver,
       this.expressionCache,
       this.asyncExpressionCache,

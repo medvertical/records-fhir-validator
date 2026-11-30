@@ -12,6 +12,7 @@ const LOADED_TYPES = new Set([
   'OperationDefinition', 'Questionnaire', 'ConceptMap', 'StructureMap', 'NamingSystem', 'ImplementationGuide',
 ]);
 const FOLDERS = ['package', path.join('package', 'example')];
+const INDEX_SCAN_CONCURRENCY = 4;
 // An R4 NamingSystem has no url; R5's travels in a cross-version extension.
 const NAMING_SYSTEM_URL = /^http:\/\/hl7\.org\/fhir\/\d\.\d\/StructureDefinition\/extension-NamingSystem\.url$/;
 
@@ -29,9 +30,8 @@ let namingSystems: { signature: string; urls: Promise<ReadonlySet<string>> } | u
  * major.minor release — or registers it as a NamingSystem's own URL or uri identifier.
  */
 export async function isPackageDefinedUrl(url: string, version: string | undefined, directories: readonly string[]): Promise<boolean> {
-  const folders = await packageFolders(directories);
-  const signature = folders.join('\n');
-  const { urls, namingSystemFiles } = await packageIndexes(folders, signature);
+  const { signature, loaded } = await packageIndexes(directories);
+  const { urls, namingSystemFiles } = await loaded;
   const versions = urls.get(url);
   if (versions && definesVersion(versions, version)) return true;
   if (namingSystems?.signature !== signature) namingSystems = { signature, urls: namingSystemUrls(namingSystemFiles) };
@@ -44,8 +44,8 @@ export async function isPackageDefinedUrl(url: string, version: string | undefin
  * `us-ph-usage-context-type`).
  */
 export async function exampleCodeSystemUrls(directories: readonly string[]): Promise<ReadonlySet<string>> {
-  const folders = await packageFolders(directories);
-  return (await packageIndexes(folders, folders.join('\n'))).exampleCodeSystems;
+  const { loaded } = await packageIndexes(directories);
+  return (await loaded).exampleCodeSystems;
 }
 
 function definesVersion(versions: ReadonlySet<string>, version: string | undefined): boolean {
@@ -53,40 +53,46 @@ function definesVersion(versions: ReadonlySet<string>, version: string | undefin
   return /^\d+\.\d+$/.test(version) && [...versions].some(known => known.startsWith(`${version}.`));
 }
 
-async function packageFolders(directories: readonly string[]): Promise<string[]> {
-  const folders: string[] = [];
-  for (const directory of directories) {
+async function packageIndexes(directories: readonly string[]): Promise<NonNullable<typeof indexed>> {
+  const sources: Array<{ directory: string; packages: string[] }> = [];
+  for (const directory of [...directories].sort()) {
     try {
-      for (const entry of await fs.readdir(directory)) {
-        if (entry.includes('#')) folders.push(...FOLDERS.map(folder => path.join(directory, entry, folder)));
-      }
+      const packages = (await fs.readdir(directory)).filter(name => name.includes('#')).sort();
+      if (packages.length) sources.push({ directory, packages });
     } catch { /* an absent store holds nothing */ }
   }
-  return folders.sort();
-}
-
-function packageIndexes(folders: readonly string[], signature: string): Promise<Indexed> {
-  if (indexed?.signature !== signature) indexed = { signature, loaded: readIndexes(folders) };
-  return indexed.loaded;
+  const signature = JSON.stringify(sources);
+  if (indexed?.signature !== signature) {
+    const folders = sources.flatMap(({ directory, packages }) =>
+      packages.flatMap(name => FOLDERS.map(folder => path.join(directory, name, folder)))).sort();
+    indexed = { signature, loaded: readIndexes(folders) };
+  }
+  return indexed;
 }
 
 async function readIndexes(folders: readonly string[]): Promise<Indexed> {
   const urls: Versions = new Map();
   const exampleCodeSystems = new Set<string>();
   const namingSystemFiles: string[] = [];
-  for (const folder of folders) {
-    const examples = path.basename(folder) === 'example';
-    for (const entry of await folderEntries(folder)) {
-      if (!entry.resourceType || !LOADED_TYPES.has(entry.resourceType)) continue;
-      if (entry.resourceType === 'NamingSystem') namingSystemFiles.push(path.join(folder, entry.filename));
-      if (!entry.url) continue;
-      const url = entry.url.split('|')[0];
-      if (examples && entry.resourceType === 'CodeSystem') exampleCodeSystems.add(url);
-      const versions = urls.get(url) ?? new Set<string>();
-      versions.add(entry.version ?? '');
-      urls.set(url, versions);
+  for (let offset = 0; offset < folders.length; offset += INDEX_SCAN_CONCURRENCY) {
+    const group = folders.slice(offset, offset + INDEX_SCAN_CONCURRENCY);
+    const inventories = await Promise.all(group.map(folderEntries));
+    for (const [index, entries] of inventories.entries()) {
+      const folder = group[index];
+      const examples = path.basename(folder) === 'example';
+      for (const entry of entries) {
+        if (!entry.resourceType || !LOADED_TYPES.has(entry.resourceType)) continue;
+        if (entry.resourceType === 'NamingSystem') namingSystemFiles.push(path.join(folder, entry.filename));
+        if (!entry.url) continue;
+        const url = entry.url.split('|')[0];
+        if (examples && entry.resourceType === 'CodeSystem') exampleCodeSystems.add(url);
+        const versions = urls.get(url) ?? new Set<string>();
+        versions.add(entry.version ?? '');
+        urls.set(url, versions);
+      }
     }
   }
+
   return { urls, exampleCodeSystems, namingSystemFiles };
 }
 

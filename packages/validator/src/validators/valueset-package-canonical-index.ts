@@ -2,6 +2,7 @@ import { promises as fs, Dirent } from 'fs';
 import * as path from 'path';
 import { logger } from '../logger.js';
 import { reportUnreadablePackageStore } from '../package/package-store-diagnostics.js';
+import { preparedPackageCatalog } from '../core/package-catalog-preparation.js';
 import {
   readPackageDeclarations,
   type CanonicalDeclaration,
@@ -110,7 +111,8 @@ export class PackageCanonicalIndex {
   }
 
   private async ensure(rootDirectories: readonly string[]): Promise<BuiltIndex | null> {
-    const signature = await directorySetSignature(rootDirectories);
+    const signature = await preparedPackageCatalog(`terminology-catalog:${JSON.stringify(rootDirectories)}`,
+      () => directorySetSignature(rootDirectories));
     if (signature === null) return null;
     if (this.current?.signature === signature) {
       if (this.current.building) return this.current.building;
@@ -187,12 +189,55 @@ async function loadOrBuildIndex(rootDirectories: readonly string[], canPublish: 
     });
   }
 
-  const built = await buildIndex(rootDirectories);
-  if (built && fingerprint) await writeCanonicalIndex(rootDirectories, fingerprint, built, canPublish);
+  const built = fingerprint && rootDirectories.length > 1
+    ? await combineRootIndexes(rootDirectories, fingerprint)
+    : await buildIndex(rootDirectories);
+  if (built && fingerprint && process.env.RECORDS_PERSIST_TERMINOLOGY_INDEX === 'true') {
+    await writeCanonicalIndex(rootDirectories, fingerprint, built, canPublish);
+  }
   return built;
 }
 
-async function buildIndex(rootDirectories: readonly string[]): Promise<BuiltIndex | null> {
+/** Build-time indexes of immutable stores remain useful beside a changing writable cache. */
+async function combineRootIndexes(
+  roots: readonly string[], fingerprint: CanonicalIndexFingerprint,
+): Promise<BuiltIndex | null> {
+  const combined: BuiltIndex = { byCanonical: new Map(), opaquePackages: new Set() };
+  for (const [offset, root] of roots.entries()) {
+    const basis = [fingerprint[offset]];
+    const stored = await readCanonicalIndex([root], basis);
+    const part = stored ?? await buildIndex([root], true);
+    if (!part) {
+      // A nonempty root that could not be indexed must keep the normal scan fallback.
+      if (basis[0].packages.length) return null;
+      continue;
+    }
+    for (const opaque of part.opaquePackages) combined.opaquePackages.add(opaque);
+    for (const [canonical, declarations] of part.byCanonical) {
+      const existing = combined.byCanonical.get(canonical) ?? [];
+      for (const declaration of declarations) if (!declares(existing, declaration)) existing.push(declaration);
+      combined.byCanonical.set(canonical, existing);
+      if (combined.byCanonical.size > MAX_INDEXED_CANONICALS) return null;
+    }
+  }
+  return combined.byCanonical.size ? combined : null;
+}
+
+/** Explicit package preparation; runtime lookup keeps the same manifest and source selection checks. */
+export async function preparePackageCanonicalIndex(root: string, signal?: AbortSignal): Promise<number> {
+  signal?.throwIfAborted();
+  const roots = [path.resolve(root)];
+  const before = await canonicalIndexFingerprint(roots);
+  const built = await buildIndex(roots);
+  signal?.throwIfAborted();
+  const after = await canonicalIndexFingerprint(roots);
+  if (JSON.stringify(before) !== JSON.stringify(after)) throw new Error('Packages changed during canonical index preparation');
+  if (built) await writeCanonicalIndex(roots, after, built, () => !signal?.aborted);
+  signal?.throwIfAborted();
+  return built?.byCanonical.size ?? 0;
+}
+
+async function buildIndex(rootDirectories: readonly string[], allowEmpty = false): Promise<BuiltIndex | null> {
   const byCanonical = new Map<string, CanonicalDeclaration[]>();
   const opaquePackages = new Set<string>();
   let canonicals = 0;
@@ -223,7 +268,7 @@ async function buildIndex(rootDirectories: readonly string[]): Promise<BuiltInde
     }
   }
 
-  if (byCanonical.size === 0) return null;
+  if (byCanonical.size === 0 && !allowEmpty) return null;
   return { byCanonical, opaquePackages };
 }
 

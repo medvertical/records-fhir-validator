@@ -70,8 +70,13 @@ export class ValueSetValidatorRuntime {
     return this.state.unverifiedBindingDiagnostics;
   }
 
+  get bindingResolutionEvidence(): ValueSetRuntimeState['bindingResolutionEvidence'] {
+    return this.state.bindingResolutionEvidence;
+  }
+
   setResolutionConfig(config: Partial<TerminologyResolutionConfig>): void {
-    const resolutionConfig = this.state.updateResolutionConfig(config);
+    const { config: resolutionConfig, changed } = this.state.updateResolutionConfig(config);
+    if (!changed) return;
     this.apiClient.setConfig(resolutionConfig);
     this.twoPhaseShadow.setConfig(resolutionConfig.twoPhaseExpansion);
     this.state.advanceBindingResolutionEpoch();

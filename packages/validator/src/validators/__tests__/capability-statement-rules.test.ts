@@ -4,6 +4,15 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { validateCapabilityStatementSearchParams } from '../capability-statement-rules';
 
+const packageDirectories = vi.hoisted(() => ({ calls: 0 }));
+vi.mock('../valueset-package-resource-access.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../valueset-package-resource-access.js')>();
+  return { ...actual, resolveValueSetPackageDirectories: () => {
+    packageDirectories.calls++;
+    return actual.resolveValueSetPackageDirectories();
+  } };
+});
+
 // Core example CapabilityStatement/measure-processor declares Measure's
 // version search parameter as a string; the core definition makes it a token.
 const statement = (searchParam: Array<Record<string, unknown>>) => ({
@@ -57,4 +66,45 @@ describe('CapabilityStatement search parameters', () => {
 
     expect(issues.map(issue => issue.code)).toEqual(['capabilitystatement-searchparam-type-mismatch']);
   });
+});
+
+it('resolves each canonical once while reporting every mismatched occurrence in input order', async () => {
+  const missing = 'https://example.org/SearchParameter/unavailable';
+  const lookup = vi.fn(async (url: string) => {
+    if (url === missing) throw new Error('unreadable');
+    return definitions[url] ?? null;
+  });
+  const mismatch = { definition: MEASURE_VERSION, type: 'string' };
+  const resource = {
+    resourceType: 'CapabilityStatement',
+    rest: [
+      { resource: [{ searchParam: [mismatch, { definition: missing }, mismatch] }] },
+      { resource: [{}, { searchParam: [{ definition: missing }, mismatch] }] },
+    ],
+  };
+  const issues = await validateCapabilityStatementSearchParams(resource, 'R4', lookup);
+  expect(lookup.mock.calls).toEqual([[MEASURE_VERSION], [missing]]);
+  expect(issues.map(issue => issue.path)).toEqual([
+    'CapabilityStatement.rest[0].resource[0].searchParam[0]',
+    'CapabilityStatement.rest[0].resource[0].searchParam[2]',
+    'CapabilityStatement.rest[1].resource[1].searchParam[1]',
+  ]);
+});
+
+it('checks each occurrence before asking the lookup for the next definition', async () => {
+  const shared = { url: '', type: '' };
+  const lookup = async (url: string) => Object.assign(shared, { url, type: url.endsWith('/a') ? 'string' : 'token' });
+  const issues = await validateCapabilityStatementSearchParams(statement([
+    { definition: 'https://example.org/a', type: 'string' },
+    { definition: 'https://example.org/b', type: 'token' },
+  ]), 'R4', lookup);
+  expect(issues).toEqual([]);
+});
+
+it('looks for installed packages only when validating a CapabilityStatement', async () => {
+  packageDirectories.calls = 0;
+  expect(await validateCapabilityStatementSearchParams({ resourceType: 'Patient' }, 'R4')).toEqual([]);
+  expect(packageDirectories.calls).toBe(0);
+  expect(await validateCapabilityStatementSearchParams(statement([]), 'R4')).toEqual([]);
+  expect(packageDirectories.calls).toBe(1);
 });

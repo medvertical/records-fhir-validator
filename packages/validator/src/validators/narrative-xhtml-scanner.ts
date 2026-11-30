@@ -25,7 +25,39 @@ const ELEMENT_ATTRIBUTES = new Set([
   'table.cellpadding', 'pre.space', 'td.nowrap',
 ]);
 
-const FORBIDDEN_PATTERNS = [/<script[\s>]/i, /javascript:/i];
+const FORBIDDEN_PATTERNS = [/<script[\s>]/i];
+
+const ACTIVE_LINK_SCHEME_RE = /^(javascript|vbscript):/i;
+
+export interface ActiveNarrativeLinkFinding {
+  scheme: string;
+  url: string;
+  index: number;
+}
+
+/**
+ * Scan `<a href>` and `<img src>` attributes for active script schemes
+ * (`javascript:`, `vbscript:`) after decoding XML entities and stripping ASCII
+ * control/whitespace characters, matching browser URL scheme normalization.
+ */
+export function findActiveNarrativeLinks(div: string): ActiveNarrativeLinkFinding[] {
+  const findings: ActiveNarrativeLinkFinding[] = [];
+  const tags = withoutCommentsAndCdata(div)
+    .matchAll(/<(?:[a-zA-Z][a-zA-Z0-9]*:)?(a|img)\b((?:[^>"']|"[^"]*"|'[^']*')*)>/g);
+  let index = 0;
+  for (const [, tagName, attributeText] of tags) {
+    const raw = new Map(parseTagAttributes(attributeText)).get(tagName === 'a' ? 'href' : 'src');
+    if (raw === undefined) continue;
+    const url = decodeXhtmlEntities(raw);
+    const normalized = [...url].filter(ch => ch.charCodeAt(0) > 0x20).join('');
+    const match = normalized.match(ACTIVE_LINK_SCHEME_RE);
+    if (match) {
+      findings.push({ scheme: match[1].toLowerCase(), url, index });
+    }
+    index += 1;
+  }
+  return findings;
+}
 
 export function findXxeDeclarations(div: string): Array<'doctype' | 'entity'> {
   const scannable = withoutCommentsAndCdata(div);

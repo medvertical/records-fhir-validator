@@ -7,6 +7,7 @@ import { shouldSkipMustSupportForResource } from './must-support-applicability.j
 
 interface CardinalityValidationOptions {
   parentExists?: boolean;
+  mustSupportSeverity?: 'error' | 'warning' | 'information';
 }
 
 function resourceTypeFromPath(path: string): string {
@@ -168,7 +169,8 @@ export class CardinalityValidator {
           path,
           profileUrl,
           elementActuallyExists,
-          getResourceType(resource, path)
+          getResourceType(resource, path),
+          options.mustSupportSeverity,
         );
         issues.push(...mustSupportIssues);
       } else if (!shouldValidateMustSupport) {
@@ -192,7 +194,8 @@ export class CardinalityValidator {
     path: string,
     profileUrl?: string,
     elementActuallyExists?: boolean,
-    resourceType?: string
+    resourceType?: string,
+    mustSupportSeverity: 'error' | 'warning' | 'information' = this.mustSupportSeverity,
   ): ValidationIssue[] {
     const issues: ValidationIssue[] = [];
 
@@ -203,9 +206,9 @@ export class CardinalityValidator {
         resourceType: resourceType || resourceTypeFromPath(path),
         profile: profileUrl,
         messageParams: { element: path },
-        severityOverride: this.mustSupportSeverity === 'information'
+        severityOverride: mustSupportSeverity === 'information'
           ? 'info'
-          : this.mustSupportSeverity,
+          : mustSupportSeverity,
       }));
     }
 

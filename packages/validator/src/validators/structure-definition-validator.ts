@@ -23,6 +23,7 @@ import {
   validateStructureDefinitionDifferentialPaths,
   validateStructureDefinitionElementNames,
 } from './structure-definition-element-path-rules.js';
+import { validateStructureDefinitionMetaRules } from './sd-meta-rules.js';
 
 // ============================================================================
 // Validator
@@ -40,9 +41,9 @@ export class StructureDefinitionValidator {
     issues.push(...this.validateRootSlicing(sd));
     issues.push(...validateStructureDefinitionElementNames(sd));
     issues.push(...validateStructureDefinitionDifferentialPaths(sd));
-    issues.push(...this.validateSliceMustSupport(sd));
     issues.push(...this.validateBaseDefinition(sd));
     issues.push(...validateStructureDefinitionPatterns(sd));
+    issues.push(...validateStructureDefinitionMetaRules(sd));
 
     return issues;
   }

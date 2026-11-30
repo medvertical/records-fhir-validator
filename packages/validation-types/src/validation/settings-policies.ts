@@ -9,6 +9,7 @@
 export interface AdvisorRuleMatch {
   code?: string | string[];
   path?: string | string[];
+  pathRegex?: string | string[];
   message?: string;
   messageRegex?: string | string[];
   aspect?: string | string[];

@@ -1,0 +1,1 @@
+Closed snapshot validation replays the captured global profile definition with its package provenance, including HL7 extensions also present in a core package. Hosts providing version selection alone pin the captured edition before loading. Parent-specific selections and content-integrity checks remain authoritative.

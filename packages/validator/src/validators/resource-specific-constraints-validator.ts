@@ -7,8 +7,13 @@ import { createValidationIssue } from '../issues/index.js';
 import { logger } from '../logger.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { validateCompositionConstraints } from './resource-specific-composition-constraints.js';
-import { validateMeasureDefinition } from './measure-definition-rules.js';
+import {
+  validateMeasureDefinition,
+  validateMeasureReportDefinition,
+  type MeasureValidationOptions,
+} from './measure-definition-rules.js';
 import { validateObservationConstraints } from './resource-specific-observation-constraints.js';
+import { validateStructureMap } from './structuremap-validator.js';
 
 type FhirResource = Record<string, unknown> & { resourceType: string };
 
@@ -57,31 +62,22 @@ export class ResourceSpecificConstraintsValidator {
     value: unknown,
     existingIssues: ValidationIssue[] = [],
     _profileUrl?: string,
+    options?: MeasureValidationOptions,
   ): ValidationIssue[] {
     if (!isFhirResource(value)) return [];
     const resource = value;
 
     switch (resource.resourceType) {
-      case 'Condition':
-        return this.validateCondition(resource);
-      case 'Patient':
-        return this.validatePatient(
-          resource,
-          Array.isArray(existingIssues) ? existingIssues : [],
-        );
-      case 'Bundle':
-        return this.validateBundle(resource);
-      case 'AllergyIntolerance':
-        return this.validateAllergyIntolerance(resource);
-      case 'Composition':
-        logger.debug('[ResourceConstraints] Validating Composition constraints');
-        return validateCompositionConstraints(resource);
-      case 'Observation':
-        return validateObservationConstraints(resource);
-      case 'Measure':
-        return validateMeasureDefinition(resource);
-      default:
-        return [];
+      case 'Condition': return this.validateCondition(resource);
+      case 'Patient': return this.validatePatient(resource, Array.isArray(existingIssues) ? existingIssues : []);
+      case 'Bundle': return this.validateBundle(resource);
+      case 'AllergyIntolerance': return this.validateAllergyIntolerance(resource);
+      case 'Composition': return validateCompositionConstraints(resource);
+      case 'Observation': return validateObservationConstraints(resource);
+      case 'Measure': return validateMeasureDefinition(resource, options);
+      case 'MeasureReport': return validateMeasureReportDefinition(resource, options?.lookupSupporting);
+      case 'StructureMap': return validateStructureMap(resource, options?.lookupSupporting);
+      default: return [];
     }
   }
 
@@ -177,6 +173,7 @@ export class ResourceSpecificConstraintsValidator {
       return issues;
     }
 
+    observeLiveConformanceInput();
     const birthDate = new Date(resource.birthDate);
     const hasProfileMaxValueIssue = existingIssues.some(issue =>
       isRecord(issue) &&
@@ -334,3 +331,4 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export const resourceSpecificConstraintsValidator = new ResourceSpecificConstraintsValidator();
+import { observeLiveConformanceInput } from '../core/profile-conformance-reuse.js';

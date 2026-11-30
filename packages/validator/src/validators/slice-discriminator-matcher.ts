@@ -6,11 +6,9 @@ import {
   resolvedResourceMatchesSliceTargetProfile,
   resolveDiscriminatorPath,
 } from './slice-discriminator-complex-matchers.js';
+import { hasDirectDiscriminatorEvidence } from './slice-discriminator-constraints.js';
 import {
-  hasDirectDiscriminatorEvidence,
   normalizeDiscriminatorPath,
-} from './slice-discriminator-constraints.js';
-import {
   splitResolveDiscriminatorPath,
   type ResolveDiscriminatorStep,
 } from './slice-discriminator-path.js';
@@ -114,7 +112,7 @@ function matchResolvedTarget(
       resolved, slice, remainder || '$this', referenceResolver, allSlices, matchesPattern, referencePath,
     );
   }
-  if (discriminator.type === 'exists') return matchExistsDiscriminator(resolved, remainder || '$this');
+  if (discriminator.type === 'exists') return matchExistsDiscriminator(resolved, remainder || '$this', slice);
   const ofType = remainder.match(/^ofType\(([^)]+)\)$/);
   if (ofType) return isRecord(resolved) && resolved.resourceType === ofType[1];
   const conformsTo = remainder.match(/^conformsTo\('([^']+)'\)$/);

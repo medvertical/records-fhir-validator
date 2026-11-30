@@ -44,6 +44,7 @@ describe('FHIR Schema validation graph', () => {
   it('keeps the graph path explicitly evidence-only', () => {
     expect(isFhirSchemaDefaultRuntimeEnabled()).toBe(false);
     expect(FHIR_SCHEMA_RUNTIME_POLICY.mode).toBe('evidence-only');
+    expect(FHIR_SCHEMA_RUNTIME_POLICY.frozen).toBe(true);
     expect(FHIR_SCHEMA_RUNTIME_POLICY.promotionRequires).toContain('java-operationoutcome-confirmation');
     expect(FHIR_SCHEMA_RUNTIME_POLICY.promotionRequires).toContain('no-open-dual-path-gate-failures');
   });

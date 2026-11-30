@@ -4,6 +4,7 @@ import type { ProfileVersionAlias } from './profile-version-aliases.js';
 import type { PackageDependencyAlias } from '../package/package-dependency-aliases.js';
 import type { ProfileSupplement } from './profile-supplement.js';
 import type { ValidationCanonicalAliases } from './validation-canonical-alias-context.js';
+import type { ValidationPackPolicyConfig } from '../validation-pack/validation-pack-policy.js';
 
 export interface RecordsValidatorConfig {
   packageCachePath?: string;
@@ -22,6 +23,8 @@ export interface RecordsValidatorConfig {
   autoDownload?: boolean;
   allowedPackages?: string[];
   packageVersionPins?: Record<string, string>;
+  /** Package IDs pinned for root selection only. References keep their declaring package's dependencies. */
+  profileRootPackagePins?: readonly string[];
   profileCacheMaxEntries?: number;
   /** Skip eager database profile loading for short-lived scoped validators. */
   prewarmProfileSource?: boolean;
@@ -36,10 +39,14 @@ export interface RecordsValidatorConfig {
   profileDatePolicy?: ProfileDatePolicy;
   /** Explicit package-bound edition aliases; generic canonical matching stays strict. */
   profileVersionAliases?: readonly ProfileVersionAlias[];
+  /** Opt-in for tenant-owned module/pack runtimes whose pinned package aliases govern tenant-scoped lookups. */
+  allowScopedProfileVersionAliases?: boolean;
   /** Explicit dependency-name repairs for profile closure lookup; omitted for generic validation. */
   profileDependencyAliases?: readonly PackageDependencyAlias[];
   profileSupplements?: readonly ProfileSupplement[];
   canonicalAliases?: ValidationCanonicalAliases;
+  /** Optional compiled validation pack policy (ignored CS/VS, extension/profile policies, transforms). */
+  validationPackPolicy?: ValidationPackPolicyConfig;
 }
 
 const DEFAULT_PROFILE_CACHE_MAX_ENTRIES = 192;
@@ -61,6 +68,7 @@ export function resolveRecordsValidatorConfig(config: RecordsValidatorConfig): R
     autoDownload: config.autoDownload !== false,
     allowedPackages: config.allowedPackages,
     packageVersionPins: config.packageVersionPins,
+    profileRootPackagePins: config.profileRootPackagePins,
     profileCacheMaxEntries: resolvePositiveInteger(
       config.profileCacheMaxEntries,
       process.env.VALIDATOR_PROFILE_CACHE_MAX_ENTRIES,
@@ -71,9 +79,11 @@ export function resolveRecordsValidatorConfig(config: RecordsValidatorConfig): R
     terminologyPackageDirectories: config.terminologyPackageDirectories ? [...config.terminologyPackageDirectories] : undefined,
     profileDatePolicy: config.profileDatePolicy,
     profileVersionAliases: config.profileVersionAliases,
+    allowScopedProfileVersionAliases: config.allowScopedProfileVersionAliases === true,
     profileDependencyAliases: config.profileDependencyAliases,
     profileSupplements: config.profileSupplements,
     canonicalAliases: config.canonicalAliases,
+    validationPackPolicy: config.validationPackPolicy,
     bundledProfilesPath: config.bundledProfilesPath !== undefined
       ? config.bundledProfilesPath
       : process.env.RECORDS_BUNDLED_PROFILES_PATH,

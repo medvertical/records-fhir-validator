@@ -13,6 +13,8 @@ import type { StructureDefinition } from './structure-definition-types.js';
 import { captureValidationDependency, ValidationDependencySnapshotLimitError } from '../validation-dependency-snapshot.js';
 import { readPackageReference, type ProfileReferenceCaptureOwner } from './profile-reference-package-inventory.js';
 import type { PackageDependencyAliases } from '../package/package-dependency-aliases.js';
+import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
+import { preparedProfileDefinitionKey } from './prepared-profile-definitions.js';
 /** The profile whose content names the canonical being resolved. */
 export interface ProfileReferenceSource {
   url?: string;
@@ -56,7 +58,8 @@ export function withSelectedProfileDefinition<T>(profile: StructureDefinition, f
   sourceKey?: string): T {
   const origin = lookupProfilePackageProvenance(profile);
   if (!origin) return selectedDefinition.exit(run);
-  const key = sourceKey ?? createHash('sha256').update(JSON.stringify([origin, lookupProfilePackageDirectory(profile), profile])).digest('hex');
+  const key = sourceKey ?? profileDefinitionSourceKey(profile)
+    ?? createHash('sha256').update(JSON.stringify([origin, lookupProfilePackageDirectory(profile), profile])).digest('hex');
   const copied = structuredClone(profile); copyProfilePackageProvenance(profile, copied);
   return selectedDefinition.run({ profile: copied, key, family }, run);
 }
@@ -130,9 +133,20 @@ export async function resolveProfileReferenceAuthority(
   }
 }
 
+const preparedSourceKeys = new BoundedLruCache<string, string>(512);
+
 export function profileDefinitionSourceKey(profile: StructureDefinition): string | undefined {
   const origin = lookupProfilePackageProvenance(profile);
-  return origin ? createHash('sha256').update(JSON.stringify([origin, lookupProfilePackageDirectory(profile), profile])).digest('hex') : undefined;
+  if (!origin) return undefined;
+  const preparedKey = preparedProfileDefinitionKey(profile);
+  if (preparedKey) {
+    const cached = preparedSourceKeys.get(preparedKey);
+    if (cached) return cached;
+    const computed = createHash('sha256').update(JSON.stringify([origin, lookupProfilePackageDirectory(profile), profile])).digest('hex');
+    preparedSourceKeys.set(preparedKey, computed);
+    return computed;
+  }
+  return createHash('sha256').update(JSON.stringify([origin, lookupProfilePackageDirectory(profile), profile])).digest('hex');
 }
 /** Capture failures occur after resolution; preserve unavailable evidence at that outer boundary too. */
 export function rethrowProfileReferenceCaptureFailure(error: unknown, canonical: string, source: ProfileReferenceSource | null | undefined): never {

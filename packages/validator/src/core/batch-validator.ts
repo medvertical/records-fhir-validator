@@ -24,6 +24,12 @@ import type { ProfileWarmupCoordinator } from './profile-warmup-coordinator.js';
 import { isRecord, resourceIdOf, resourceTypeOf } from './fhir-resource.js';
 import type { CustomRuleSelectedRelease } from '../custom-rules/applicability.js';
 import { createValidationSourceContext } from './validator-terminology-snapshot-context.js';
+import { createBatchedNotificationQueue } from './batch-notification-queue.js';
+
+export interface AppliedProfileBasis {
+  profileUrl: string;
+  source: ProfileApplicationSource;
+}
 
 export interface BatchValidationOptions {
   fhirVersion?: 'R4' | 'R5' | 'R6';
@@ -32,6 +38,8 @@ export interface BatchValidationOptions {
   profileUrl?: string;
   /** Original selection source for each input resource, before host profile materialization. */
   profileSources?: ProfileApplicationSource[];
+  /** Complete effective profile selection per resource; an empty entry keeps normal inference. */
+  profileApplications?: AppliedProfileBasis[][];
   aspects?: ValidationAspectType[];
   settings?: ValidationSettings;
   fhirClient?: FhirClientLike;
@@ -90,6 +98,9 @@ export async function executeBatchValidation<T = ValidationIssue[]>(
   if (options.profileSources && options.profileSources.length !== resources.length) {
     throw new Error('Profile sources must match the input resource count');
   }
+  if (options.profileApplications && options.profileApplications.length !== resources.length) {
+    throw new Error('Profile applications must match the input resource count');
+  }
   const fhirVersion = options.fhirVersion || 'R4';
   const maxConcurrency = options.maxConcurrency || 10;
   const profileSourceContext = createValidationSourceContext({ ...options, fhirVersion });
@@ -103,7 +114,7 @@ export async function executeBatchValidation<T = ValidationIssue[]>(
 
     // Step 1: Deduplicate resources by content hash
     const dedupStart = Date.now();
-    const { unique, duplicateMap } = deduplicateResources(resources, options.profileSources);
+    const { unique, duplicateMap } = deduplicateResources(resources, options.profileSources, options.profileApplications);
     const dedupTime = Date.now() - dedupStart;
     logger.info(`[RecordsValidator] ✓ Deduplicated in ${dedupTime}ms: ${resources.length} → ${unique.length} unique resources`);
 
@@ -221,6 +232,13 @@ async function validateBatchWorkItems<T>(
   let nextWorkIndex = 0;
   let workerFailed = false;
   const workerCount = Math.min(Math.max(1, maxConcurrency), workItems.length);
+  const notifications = options.onResourceValidated
+    ? createBatchedNotificationQueue<T>(
+        options.onResourceValidated,
+        () => workerFailed || Boolean(options.shouldStop?.()),
+        () => { workerFailed = true; },
+      )
+    : undefined;
 
   const runWorker = async () => {
     while (!workerFailed) {
@@ -259,8 +277,8 @@ async function validateBatchWorkItems<T>(
         }
 
         resultsMap.set(resource, result);
-        if (options.onResourceValidated && isRecord(resource)) {
-          await options.onResourceValidated(resource, result);
+        if (notifications && isRecord(resource)) {
+          notifications.enqueue(resource, result);
         }
       } catch (error) {
         workerFailed = true;
@@ -269,11 +287,19 @@ async function validateBatchWorkItems<T>(
     }
   };
 
-  const outcomes = await Promise.allSettled(Array.from({ length: workerCount }, runWorker));
-  const failed = outcomes.find(outcome => outcome.status === 'rejected');
-  if (failed?.status === 'rejected') throw failed.reason;
-  throwIfBatchStopped(options);
-  return { resultsMap, validationTime: Date.now() - validationStart };
+  try {
+    const outcomes = await Promise.allSettled(Array.from({ length: workerCount }, runWorker));
+    const failed = outcomes.find(outcome => outcome.status === 'rejected');
+    if (failed?.status === 'rejected') throw failed.reason;
+    const notificationFailure = notifications?.getFailure();
+    if (notificationFailure !== undefined) throw notificationFailure;
+    throwIfBatchStopped(options);
+    await notifications?.drain();
+    throwIfBatchStopped(options);
+    return { resultsMap, validationTime: Date.now() - validationStart };
+  } finally {
+    await notifications?.cancel();
+  }
 }
 
 function formatAspectTimingBreakdown(result: unknown): string | null {

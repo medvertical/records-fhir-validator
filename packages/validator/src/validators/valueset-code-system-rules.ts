@@ -1,4 +1,5 @@
 import { isHl7CoreNamespaceUrl } from '../core/executors/terminology-hl7-namespace-rules.js';
+import { invalidSnomedCodingIdentifierReason } from './snomed-id-validator.js';
 import type { FhirVersion } from './valueset-expansion-cache-key.js';
 import type { CodeSystemValidationResult } from './terminology-api-client.js';
 import type {
@@ -19,7 +20,9 @@ export function fhirVersionToPackageMajor(fhirVersion?: FhirVersion): string | u
 }
 
 export function isAssertableCodeSystem(codeSystem: CodeSystem): boolean {
-  return codeSystem.content !== 'not-present' && codeSystem.content !== 'supplement';
+  return codeSystem.content !== 'not-present'
+    && codeSystem.content !== 'supplement'
+    && !codeSystem.supplements;
 }
 
 export function codeSystemCodesEquivalent(expected: string, actual: string, caseSensitive?: boolean, system?: string): boolean {
@@ -76,7 +79,10 @@ export function buildUnverifiableCodeSystemResult(
     (system === 'http://www.genenames.org/geneId' &&
       code.split('::').length >= 2 &&
       code.split('::').every(component => /^HGNC:\d+$/.test(component))) ||
-    (system === 'http://snomed.info/sct' && !authoritativeServerEnabled);
+    (system === 'http://snomed.info/sct'
+      && !authoritativeServerEnabled
+      && !code.includes(':')
+      && (Boolean(requestedEdition) || !invalidSnomedCodingIdentifierReason(code)));
   if (!isUnverifiable) return null;
 
   if (system === 'http://loinc.org') {

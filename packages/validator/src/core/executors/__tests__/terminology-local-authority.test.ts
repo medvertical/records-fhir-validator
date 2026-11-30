@@ -82,7 +82,8 @@ describe('same-Coding remote authority and local fallback',()=>{
  });
   const issues=await execute(validator(),resource([coding('member','1'),coding('member','2')]));
   expect(issues.some(issue=>issue.path?.includes('[0]')&&details(issue).validationComplete===false)).toBe(false);
-  expect(issues.some(issue=>issue.path?.includes('[1]')&&details(issue).validationComplete===false)).toBe(true);expect(getter).toHaveBeenCalledTimes(2);
+  expect(issues.some(issue=>issue.path?.includes('[1]')&&details(issue).validationComplete===false)).toBe(true);
+  expect(getter.mock.calls.map(([, config]) => config?.params?.version)).toEqual(['1', '2']);
  });
  it('never shares one validation run receipt with another run',async()=>{
   const values=validator();respond(parameters(true));expect(incomplete(await execute(values,resource(),'R4',{organizationId:1,serverId:1,fhirVersion:'R4'}))).toBe(false);
@@ -90,11 +91,21 @@ describe('same-Coding remote authority and local fallback',()=>{
  });
 
  it('does not cover an unvisited Coding from a different edition',async()=>{
-  respond(parameters(true));const issues=await execute(validator(),{...resource([coding('member','1')]),extension:[{url:'https://example.test/ext',valueCoding:coding('member','2')}]});
+  getter.mockImplementation(async (_url:unknown,config:unknown)=>{
+   const requested=typeof config==='object'&&config!==null&&'params' in config?config.params:undefined;
+   const version=typeof requested==='object'&&requested!==null&&'version' in requested?requested.version:undefined;
+   return {data:version==='1'?parameters(true):{resourceType:'Parameters',parameter:[]},status:200,headers:{}};
+  });
+  const issues=await execute(validator(),{...resource([coding('member','1')]),extension:[{url:'https://example.test/ext',valueCoding:coding('member','2')}]});
   expect(issues.some(issue=>issue.path?.includes('code.coding')&&details(issue).validationComplete===false)).toBe(false);expect(issues.some(issue=>issue.path?.includes('extension')&&details(issue).validationComplete===false)).toBe(true);
  });
  it('does not cover an unvisited Coding from a different display',async()=>{
-  respond(parameters(true));const issues=await execute(validator(),{...resource([coding('member','1','Remote label')]),extension:[{url:'https://example.test/ext',valueCoding:coding('member','1','Other label')}]});expect(issues.some(issue=>issue.path?.includes('extension')&&details(issue).validationComplete===false)).toBe(true);
+  getter.mockImplementation(async (_url:unknown,config:unknown)=>{
+   const requested=typeof config==='object'&&config!==null&&'params' in config?config.params:undefined;
+   const display=typeof requested==='object'&&requested!==null&&'display' in requested?requested.display:undefined;
+   return {data:display==='Remote label'?parameters(true):{resourceType:'Parameters',parameter:[]},status:200,headers:{}};
+  });
+  const issues=await execute(validator(),{...resource([coding('member','1','Remote label')]),extension:[{url:'https://example.test/ext',valueCoding:coding('member','1','Other label')}]});expect(issues.some(issue=>issue.path?.includes('extension')&&details(issue).validationComplete===false)).toBe(true);
  });
  it('does not treat conflicting duplicate result booleans as completion evidence',async()=>{
   respond(parameters(true,[{name:'result',valueBoolean:false}]));expect(incomplete(await execute(validator()))).toBe(true);

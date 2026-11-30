@@ -16,6 +16,7 @@ describe('settings update wire compatibility', () => {
     { advancedTerminology: { hierarchyValidation: { enabled: true } } },
     { advancedTerminology: { crossMappingValidation: { checkPairs: [{ sourceSystem: 'urn:test' }] } } },
     { packageDownload: { workspaceTemplates: [{ id: 'template' }] } },
+    { packageDownload: { workspaceTemplates: [{ id: 'isik', revision: '2026-11-08.1', edition: 'stage-6', modules: [], packages: { 'de.gematik.isik': '6.0.0' } }] } },
     { packageDownload: { serverBindings: [{ packageId: 'hl7.fhir.uv.ips', version: '2.0.1', checksumSha256: 'a'.repeat(64) }] } },
     { packageDownload: { serverBindings: [] } },
     { terminologyFallback: { local: 'cache' }, offlineConfig: { profileCachePath: 'profiles' } },

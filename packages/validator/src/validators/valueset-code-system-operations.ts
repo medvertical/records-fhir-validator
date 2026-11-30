@@ -19,7 +19,10 @@ import {
   resolveTerminologyServerForSystem,
 } from './valueset-server-routing.js';
 import type { TerminologyServerAttempt } from '../issues/unverified-binding-diagnostic.js';
-import { validateCodeViaTerminologyServerWithFilters } from './valueset-terminology-server-validation.js';
+import {
+  validateCodeViaTerminologyServerResult,
+  type TerminologyServerBindingValidationResult,
+} from './valueset-terminology-server-validation.js';
 import { validateCodeInCodeSystemWithFallbacks } from './valueset-code-system-validator.js';
 import { buildUnverifiableCodeSystemResult } from './valueset-code-system-rules.js';
 import { validateCodeInLocalCodeSystem } from './valueset-local-code-system-validation.js';
@@ -65,8 +68,21 @@ export class ValueSetCodeSystemOperations {
     codeSystemVersion?: string;
     attempts?: TerminologyServerAttempt[];
   }): Promise<CodeBindingOutcome> {
+    return (await this.validateViaServerResult(options)).outcome;
+  }
+
+  async validateViaServerResult(options: {
+    code: string;
+    system?: string;
+    valueSetUrl: string;
+    bindingStrength?: 'required' | 'extensible' | 'preferred' | 'example';
+    override?: TerminologyServerOverride;
+    fhirVersion?: FhirVersion;
+    codeSystemVersion?: string;
+    attempts?: TerminologyServerAttempt[];
+  }): Promise<TerminologyServerBindingValidationResult> {
     const config = this.dependencies.getResolutionConfig();
-    return validateCodeViaTerminologyServerWithFilters({
+    return validateCodeViaTerminologyServerResult({
       apiClient: this.dependencies.apiClient,
       packageLoader: this.dependencies.packageLoader,
       hasTerminologyServer: candidate => this.hasServer(candidate, options.fhirVersion),
@@ -117,7 +133,10 @@ export class ValueSetCodeSystemOperations {
       reason: 'snapshot-unavailable',
       message: 'The selected terminology snapshot has no complete authority for this CodeSystem; membership remains unverified.',
     };
-    if (!isExternalCodeSystem(system) && !(resolutionConfig.servers ?? []).some(server =>
+    const delegateVersionedMissing = Boolean(selectedVersion)
+      && canDelegateCodeValidation(resolutionConfig)
+      && hasTerminologyServer(resolutionConfig, undefined, fhirVersion);
+    if (!delegateVersionedMissing && !isExternalCodeSystem(system) && !(resolutionConfig.servers ?? []).some(server =>
       isTerminologyServerEligible(server, fhirVersion) && server.preferredSystems?.includes(system))) return { valid: true };
     if (!canDelegateCodeValidation(resolutionConfig)) return {
       valid: true,

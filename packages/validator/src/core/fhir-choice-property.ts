@@ -21,6 +21,7 @@ export interface ConcreteChoiceProperty {
 }
 
 export function splitConcreteChoiceProperty(key: string): ConcreteChoiceProperty | null {
+  if (!/[A-Z]/.test(key)) return null;
   for (const typeSuffix of SORTED_FHIR_CHOICE_TYPE_SUFFIXES) {
     if (!key.endsWith(typeSuffix) || key.length === typeSuffix.length) continue;
     const baseName = key.slice(0, -typeSuffix.length);
@@ -32,7 +33,7 @@ export function splitConcreteChoiceProperty(key: string): ConcreteChoiceProperty
 }
 
 export function isConcreteChoiceProperty(key: string, baseName: string): boolean {
-  return splitConcreteChoiceProperty(key)?.baseName === baseName;
+  return key.startsWith(baseName) && splitConcreteChoiceProperty(key)?.baseName === baseName;
 }
 
 export function isChoiceSidecarProperty(key: string, baseName: string): boolean {

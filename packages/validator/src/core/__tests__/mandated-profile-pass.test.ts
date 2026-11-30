@@ -23,6 +23,12 @@ describe('mandatedProfileBeside', () => {
       .toBe('http://hl7.org/fhir/StructureDefinition/bp');
   });
 
+  it('uses the selected edition instead of also applying an unversioned mandated profile', () => {
+    const pinned = 'http://hl7.org/fhir/StructureDefinition/bp|4.0.0';
+    expect(mandatedProfileBeside({ ...systolic, meta: { profile: [pinned] } },
+      'http://hl7.org/fhir/StructureDefinition/vitalsigns')).toBe(pinned);
+  });
+
   it('names nothing once the mandated profile is the applied one', () => {
     expect(mandatedProfileBeside(systolic, 'http://hl7.org/fhir/StructureDefinition/bp')).toBeNull();
     expect(mandatedProfileBeside(systolic, 'http://hl7.org/fhir/StructureDefinition/bp|4.0.1')).toBeNull();

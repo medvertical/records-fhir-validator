@@ -1,6 +1,6 @@
 import { sliceInstanceEvidence } from './slice-instance-evidence.js';
 import type { SlicingDefinition, StructureDefinition } from '../core/structure-definition-types.js';
-import { normalizeDiscriminatorPath } from './slice-discriminator-constraints.js';
+import { normalizeDiscriminatorPath } from './slice-discriminator-path.js';
 import { getTypeSpecsForDiscriminator } from './slice-type-discriminator.js';
 import { prepareDatatypeProfileConformance, prepareResourceProfileConformance, type SliceProfileConformanceContext } from './slice-datatype-conformance.js';
 import type { SliceDefinition } from './slice-types.js';

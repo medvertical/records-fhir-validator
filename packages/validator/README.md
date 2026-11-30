@@ -6,6 +6,9 @@ The package validates FHIR resources against StructureDefinitions, FHIRPath cons
 
 This package is the open-source validator surface for `medvertical/records-fhir-validator`. The Records product itself is commercial closed source; it is not part of this package.
 
+Use your own FHIR [terminology server](#terminology-servers) from the CLI,
+GitHub Action, or Node.js SDK. The SDK also supports authentication and multiple servers.
+
 Configure an ISO 4217 CodeSystem or a terminology server with currency coverage
 to validate currency membership. The npm package ships no currency inventory.
 
@@ -36,7 +39,7 @@ see [the lock-refresh guidance](./SECURITY.md#dependency-checks-for-080--6-octob
 upstream correction permitted by the existing dependency ranges.
 
 ```sh
-npm install @records-fhir/validator@0.10.2 @records-fhir/validation-types@0.2.1
+npm install @records-fhir/validator@0.10.6 @records-fhir/validation-types@0.2.4
 ```
 
 Run the CLI against a JSON, XML, or NDJSON input:
@@ -66,9 +69,9 @@ const issues = await recordsValidator.validateRequest({
 Gate pull requests with the GitHub Action:
 
 ```yaml
-- uses: medvertical/records-fhir-validator@v0.10.2
+- uses: medvertical/records-fhir-validator@v0.10.6
   with:
-    validator-version: '0.10.2'
+    validator-version: '0.10.6'
     paths: resources/**/*.json
     fhir-version: R4
     fail-on: error
@@ -102,7 +105,7 @@ Excluded from the public boundary:
 ## Install
 
 ```sh
-npm install @records-fhir/validator@0.10.2 @records-fhir/validation-types@0.2.1
+npm install @records-fhir/validator@0.10.6 @records-fhir/validation-types@0.2.4
 ```
 
 For local profile validation, supply the exact FHIR Core and implementation-guide
@@ -134,13 +137,13 @@ depending on your trade-off between freshness and stability:
 | Goal | Pin in `uses:` | Notes |
 |---|---|---|
 | Always-latest within current major | `medvertical/records-fhir-validator@v0` | Force-moved on every stable release; never advances onto a prerelease |
-| Exact release (recommended for production CI) | `medvertical/records-fhir-validator@v0.10.2` | Immutable by release policy |
+| Exact release (recommended for production CI) | `medvertical/records-fhir-validator@v0.10.6` | Immutable by release policy |
 | Fixed Action source | `medvertical/records-fhir-validator@<commit-sha>` | Use the full commit SHA |
 
 These references pin only the Action wrapper. It installs the npm validator
 independently; without `validator-version` it selects `latest`, even when the
 Action uses an exact tag or commit SHA. Pair a fixed Action ref with an exact
-`validator-version` such as `'0.10.2'`, without `^` or `~`, as shown above.
+`validator-version` such as `'0.10.6'`, without `^` or `~`, as shown above.
 Update both pins deliberately. Transitive npm dependencies, runner images,
 FHIR packages and terminology sources require separate controls for reproducible
 results.
@@ -183,6 +186,11 @@ Common options:
 | Option | Default | Purpose |
 |---|---|---|
 | `--profile-url <url>` | declared or FHIR-implied profiles, then the base profile | Override profile selection with one canonical profile for every resource. |
+| `--tx-server <url>` | unset | Consult this FHIR terminology server when local evidence is insufficient. |
+| `--package-cache <path>` | Default package sources | Use only this cache. Include FHIR core and the IG dependencies. |
+| `--ig <id#version>` | unset | Pin an installed IG package version. Repeatable. |
+| `--offline` | off | Disable package downloads and remote terminology. |
+| `--persist-terminology-index` | off | Opt in to writing a terminology index to an eligible package store. |
 | `--fhir-version R4\|R4B\|R5\|R6` | `R4` | Select the public FHIR version. |
 | `--fail-on error\|warning\|none` | `error` | Control the process exit threshold. |
 | `--format text\|json` | `text` | Print human-readable lines or structured JSON. |
@@ -208,6 +216,31 @@ npx --no-install records-fhir-validator ./fixtures \
   --output validation-report.json
 ```
 
+To assess declared `compliesWithProfile` claims with a local package cache:
+
+```sh
+npx --no-install records-fhir-validator ./StructureDefinition-example.json \
+  --format=json --offline --package-cache ./fhir-packages --ig 'example.ig#1.0.0'
+```
+
+Read `results[].profileCompliance` for each declared claim's canonical and
+status (`pass`, `fail`, `unknown` or `unresolved`). A claim whose assessment
+could not run has status `unknown`. Read paths and stable reason codes in the
+matching issue's `details.reasons`. The CLI separates exit thresholds from
+claim status, so a comparison harness using `--fail-on none` can test that
+every input contains an assessed and passing claim.
+
+```sh
+jq -e '(.results | length > 0) and all(.results[];
+  ((.profileCompliance // []) | length > 0) and
+  all(.profileCompliance[]?; .status == "pass"))' records.json
+```
+
+The claim comparison can establish subset relationships from contained
+ValueSets, definitions installed in the selected packages, and complete
+expansions from an explicitly configured terminology server. A partial
+expansion or an expansion for another edition leaves the comparison open.
+
 Exit codes are stable for CI:
 
 | Code | Meaning |
@@ -216,7 +249,141 @@ Exit codes are stable for CI:
 | `1` | Validation completed and met the `--fail-on` threshold. |
 | `2` | Invalid CLI input, unreadable paths, no matched FHIR input files, or output write failure. |
 
-### Explicit terminology default editions
+### Terminology servers
+
+Pass the server's FHIR base URL to the CLI:
+
+```sh
+npx --no-install records-fhir-validator ./fixtures --tx-server https://terminology.example.org/fhir
+```
+
+In GitHub Actions, add the URL to the validator step's existing inputs:
+
+```yaml
+with:
+  tx-server: https://terminology.example.org/fhir
+```
+
+Both options are available from version 0.10.6 and use `local-first`. Pass an
+HTTP or HTTPS FHIR base URL. Use the SDK for authenticated endpoints.
+
+Use `recordsValidator.configureTerminologyResolution()` to connect your own
+FHIR terminology server before validating. Set `serverUrl` to the server's
+FHIR base URL, including its FHIR version path when required — not a CodeSystem
+canonical URL or an individual `$validate-code` endpoint.
+
+```ts
+import { recordsValidator } from '@records-fhir/validator';
+
+await recordsValidator.configureTerminologyResolution({
+  strategy: 'local-first',
+  serverUrl: 'https://terminology.example.org/fhir', // Replace with your FHIR endpoint.
+  reportUnverifiedBindings: true,
+  strictUnverifiedRequiredBindings: true,
+});
+
+const issues = await recordsValidator.validateRequest({
+  resource: {
+    resourceType: 'Observation',
+    status: 'final',
+    code: { coding: [{ system: 'http://loinc.org', code: '718-7' }] },
+  },
+  fhirVersion: 'R4',
+});
+```
+
+The endpoint must support the terminology operations and the CodeSystem/ValueSet
+versions needed by your inputs. `$validate-code` and `$expand` delegation are
+enabled by default. A configured URL alone does not establish complete
+terminology coverage; unavailable or incomplete evidence remains unverified.
+Profile/package loading is configured separately.
+
+| Strategy | Behavior |
+|---|---|
+| `local-first` | Use local terminology evidence first, then consult the configured server when needed. |
+| `server-first` | Prefer the configured server for terminology resolution, with local fallback. |
+| `local-only` | Disable remote terminology calls; use only available local evidence. |
+
+`local-only` does not disable profile/package downloads. For fully offline use,
+also configure [local profile sources and download settings](#embedder-boundaries).
+
+#### Authentication
+
+Add `auth` alongside `serverUrl` for a protected endpoint. For example, read a
+bearer token from your environment:
+
+```ts
+const token = process.env.TERMINOLOGY_TOKEN;
+if (!token) throw new Error('Set TERMINOLOGY_TOKEN');
+
+await recordsValidator.configureTerminologyResolution({
+  strategy: 'local-first',
+  serverUrl: 'https://terminology.example.org/fhir',
+  auth: { type: 'bearer', token },
+  reportUnverifiedBindings: true,
+  strictUnverifiedRequiredBindings: true,
+});
+```
+
+Authentication also supports `basic` (`username`, `password`), `oauth2`
+(`clientId`, `clientSecret`, `tokenUrl`, optional `scope`) and `mtls`
+(`clientCert`/`clientCertPath`, `clientKey`/`clientKeyPath`, optional
+`caCert`/`caCertPath`). Omit `auth` for an anonymous endpoint.
+
+#### Request settings and multiple servers
+
+When passing a `ValidationSettings` object to `validateRequest()` or
+`validateBatch()`, configure `settings.terminologyServers` and
+`settings.terminologyResolution` there. Those settings replace the runtime's
+terminology configuration for that validation; a preceding
+`configureTerminologyResolution()` call does not override them.
+
+```ts
+import { recordsValidator } from '@records-fhir/validator';
+import { DEFAULT_VALIDATION_SETTINGS_R4 } from '@records-fhir/validation-types';
+
+const settings = structuredClone(DEFAULT_VALIDATION_SETTINGS_R4);
+settings.terminologyServers = [{
+  id: 'my-terminology',
+  name: 'My terminology server',
+  url: 'https://terminology.example.org/fhir',
+  enabled: true,
+  fhirVersions: ['R4'],
+  status: 'unknown',
+  failureCount: 0,
+  lastFailureTime: null,
+  circuitOpen: false,
+  responseTimeAvg: 0,
+}];
+settings.terminologyResolution = {
+  ...settings.terminologyResolution,
+  strategy: 'local-first',
+  reportUnverifiedBindings: true,
+  strictUnverifiedRequiredBindings: true,
+};
+
+const issues = await recordsValidator.validateRequest({
+  resource: { resourceType: 'Patient', id: 'example', gender: 'female' },
+  fhirVersion: 'R4',
+  settings,
+});
+```
+
+This replaces the preset's server list with your own. Add further entries for
+multiple endpoints; each entry takes its credentials in `authConfig`.
+`preferredSystems` routes matching CodeSystem URIs, such as `http://loinc.org`,
+to a suitable server before a general fallback. `fhirVersions`, `enabled` and
+`circuitOpen` constrain selection. Declare supported SNOMED editions through
+`snomedEditions` when routing edition-specific requests.
+
+For low-level configuration, `configureTerminologyResolution()` also accepts
+a `servers` list with `id`, `url`, `enabled`, `fhirVersions` and the same optional
+routing/authentication fields. Without that list, `serverUrl` and `auth` apply
+to all remote terminology lookups. The singleton configuration is shared;
+configure it during startup, or use separate validator instances for independent
+configurations.
+
+#### Explicit terminology default editions
 
 An integration that establishes an edition may set `defaultCodeSystemVersions` in `TerminologyResolutionConfig`, or `settings.terminologyResolution.defaultCodeSystemVersions` in a validation request. Map an exact CodeSystem URI to its own business version. For example, the SNOMED key `http://snomed.info/sct` can select `http://snomed.info/sct/900000000000207008/version/20250201`.
 
@@ -266,6 +433,14 @@ FHIR resource object per non-empty line.
 }
 ```
 
+## Runtime Profile & Reference Validators
+
+`@records-fhir/validator` runs in pure TypeScript / Node.js without a JVM runtime, making it suitable for CI pipelines, developer tooling, and Node.js services that need lightweight FHIR R4/R4B/R5/R6 validation.
+
+Official reference validators (such as the upstream HL7 / HAPI `validator_cli.jar` or national reference validators) remain the reference oracle and arbiter; `@records-fhir/validator` runs alongside them rather than replacing them. Domain- or country-specific profile scopes (such as German MII) are tracked as separate conformance lanes rather than the core positioning of the generic validator.
+
+The public repository (`medvertical/records-fhir-validator`) includes a reproducible generic FHIR R4 runtime benchmark against the SHA-256-pinned HL7 `validator_cli.jar` (`.github/workflows/reference-benchmark.yml` and `npm run benchmark:reference`), reporting wall-clock runtime, warm SDK latency, and peak RSS under offline terminology (`-tx n/a` / `local-only`).
+
 ## Local Quality Guarantees
 
 Every release is backed by local checks that do not require GitHub Actions:
@@ -298,7 +473,7 @@ What these checks cover:
   validators.
 - Local-only terminology avoids network calls. It can verify bundled/local
   expansions, but server-only terminology semantics require explicit terminology
-  server configuration from embedder code.
+  server configuration through the CLI, Action, or SDK.
 - Golden corpus assertions are contract anchors, not exact OperationOutcome
   snapshots. This is intentional: message wording can improve without breaking
   the defect-detection guarantee.

@@ -13,6 +13,7 @@ import {
 } from './extension-structure-rules.js';
 import type { ExtensionDefinition, ExtensionValidationContext } from './extension-types.js';
 import { validateExtensionValueElements } from './extension-value-profile-validation.js';
+import type { SnapshotGenerator } from '../core/snapshot-generator.js';
 import type { ElementRulesValidator } from './element-rules-validator.js';
 import type { SDFHIRPathExecutor } from './sd-fhirpath-executor.js';
 import type { TypeValidator } from './type-validator.js';
@@ -23,6 +24,7 @@ export interface ExtensionInstanceRuleDependencies {
   extensionProfileCache: BoundedLruCache<string, StructureDefinition>;
   sdFHIRPathExecutor: SDFHIRPathExecutor;
   sdLoader: StructureDefinitionLoader;
+  snapshotGenerator?: SnapshotGenerator;
   typeValidator: TypeValidator;
   valueSetValidator: ValueSetValidator;
 }
@@ -111,6 +113,7 @@ async function validateDefinedExtension(
       typeValidator: dependencies.typeValidator,
       valueSetValidator: dependencies.valueSetValidator,
       elementRulesValidator: dependencies.elementRulesValidator,
+      sdLoader: dependencies.sdLoader,
     }));
   }
   if (definition.profileUrl) {
@@ -126,6 +129,7 @@ async function validateDefinedExtension(
       elementRulesValidator: dependencies.elementRulesValidator,
       profileCache: dependencies.extensionProfileCache,
       sdFHIRPathExecutor: dependencies.sdFHIRPathExecutor,
+      snapshotGenerator: dependencies.snapshotGenerator,
       referencingProfile: definitionReferencingProfile(definition, context.profileSD),
     }));
     } catch (error: unknown) {

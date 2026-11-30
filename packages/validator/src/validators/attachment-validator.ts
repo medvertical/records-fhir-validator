@@ -75,30 +75,10 @@ function statesAbsentReason(attachment: Record<string, unknown>): boolean {
 
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
-/**
- * The reference validator decodes an Attachment's data and hash as RFC 4648
- * has it, without whitespace: a value wrapped into lines fails there even
- * where the base64Binary type itself only discourages the whitespace (R4).
- * Other malformed values are the base64Binary check's to report.
- */
-function checkStrictBase64(attachment: Record<string, unknown>, path: string): ValidationIssue[] {
-    // Binary carries data and contentType as well, but is no Attachment.
-    if (typeof attachment.resourceType === 'string') return [];
-    return (['data', 'hash'] as const).flatMap(element => {
-        const value = attachment[element];
-        if (typeof value !== 'string' || !/\s/.test(value)) return [];
-        const compact = value.replace(/\s/g, '');
-        if (compact.length === 0 || compact.length % 4 !== 0 || !BASE64.test(compact)) return [];
-        return [createValidationIssue({
-            code: 'structural-invalid-base64-format',
-            path,
-            resourceType: path.split('.')[0],
-            customMessage: `The base64 content in the ${element} element is not valid base64: `
-                + 'whitespace is not part of the base64 alphabet (RFC 4648)',
-            severityOverride: 'error',
-            details: { fieldPath: `${path}.${element}` },
-        })];
-    });
+function isStrictValidBase64(compact: string): boolean {
+    if (compact.length % 4 !== 0 || !BASE64.test(compact)) return false;
+    const paddingIndex = compact.indexOf('=');
+    return paddingIndex === -1 || /^=+$/.test(compact.slice(paddingIndex));
 }
 
 export class AttachmentValidator {
@@ -141,7 +121,6 @@ export class AttachmentValidator {
         // content-less attachments the shape gate cannot see.
         if (inAttachmentSlot || this.looksLikeAttachment(record)) {
             issues.push(...this.checkContentPresence(record, path));
-            issues.push(...checkStrictBase64(record, path));
             issues.push(...this.checkDataIntegrity(record, path));
         }
 
@@ -208,15 +187,25 @@ export class AttachmentValidator {
         const { data, size, hash } = attachment;
         if (typeof data !== 'string') return [];
 
+        const compactData = data.replace(/\s/g, '');
+        if (!isStrictValidBase64(compactData)) {
+            return []; // Let base64 format validation report invalid content without cascading size/hash errors
+        }
+
         let decodedData: Buffer;
         try {
-            decodedData = Buffer.from(data, 'base64');
+            decodedData = Buffer.from(compactData, 'base64');
         } catch {
             return []; // Let base64 format validation report separately
         }
 
         const issues: ValidationIssue[] = [];
-        if (typeof size === 'number' && decodedData.length !== size) {
+        const statedSize = typeof size === 'number'
+            ? size
+            : typeof size === 'string' && /^\d+$/.test(size)
+                ? Number(size)
+                : undefined;
+        if (statedSize !== undefined && decodedData.length !== statedSize) {
             issues.push(createValidationIssue({
                 code: 'structural-attachment-size-mismatch',
                 // Java emits the error at the Attachment element itself
@@ -225,10 +214,10 @@ export class AttachmentValidator {
                 path,
                 resourceType: path.split('.')[0],
                 customMessage:
-                    `Stated Attachment Size ${size} does not match actual attachment size ${decodedData.length}`,
+                    `Stated Attachment Size ${statedSize} does not match actual attachment size ${decodedData.length}`,
                 severityOverride: 'error',
                 details: {
-                    statedSize: size,
+                    statedSize,
                     actualSize: decodedData.length,
                     fieldPath: path,
                 },

@@ -83,9 +83,17 @@ async function validateBoth(mode: 'invalid' | 'unknown' | 'nested') {
 const identities = (issues: ValidationIssue[]) => issues.map(issue =>
   [issue.code, issue.ruleId ?? '', issue.severity, issue.path, issue.message].join('|')).sort();
 
+function expectFinding(issues: ValidationIssue[], expected: ValidationIssue) {
+  const issue = issues.find(candidate => candidate.code === expected.code
+    && candidate.path === expected.path && candidate.message === expected.message);
+  expect(issue).toMatchObject(expected);
+  const { causalEvidence: _causalEvidence, ...details } = typeof issue?.details === 'object' ? issue.details : {};
+  expect(details).toEqual(expected.details);
+}
+
 function expectIndependentFindings(issues: ValidationIssue[]) {
-  expect(issues).toContainEqual(expect.objectContaining(minimum('patient')));
-  expect(issues).toContainEqual(expect.objectContaining(unknown));
+  expectFinding(issues, minimum('patient'));
+  expectFinding(issues, unknown);
 }
 
 describe('single and multi Bundle document-context reconciliation', () => {
@@ -107,7 +115,7 @@ describe('single and multi Bundle document-context reconciliation', () => {
     const { single, multi } = await validateBoth('unknown');
     expect(identities(single)).toEqual(identities(multi));
     for (const issues of [single, multi]) {
-      expect(issues).toContainEqual(expect.objectContaining(minimum('composition')));
+      expectFinding(issues, minimum('composition'));
       expect(issues.some(issue => issue.ruleId === 'slice-min-composition-conformance')).toBe(false);
       expect(issues.filter(issue => issue.code === unknown.code)).toHaveLength(2);
       expectIndependentFindings(issues);
@@ -118,7 +126,7 @@ describe('single and multi Bundle document-context reconciliation', () => {
     const { single, multi } = await validateBoth('nested');
     expect(identities(single)).toEqual(identities(multi));
     for (const issues of [single, multi]) {
-      expect(issues).toContainEqual(expect.objectContaining(minimum('composition')));
+      expectFinding(issues, minimum('composition'));
       expect(issues).toContainEqual(expect.objectContaining({ ruleId: nestedContext.ruleId,
         path: expect.stringContaining('Bundle/nested') }));
       expectIndependentFindings(issues);

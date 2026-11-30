@@ -1,5 +1,5 @@
 import { selectedProfileIdentity } from './profile-reference-authority.js';
-import { applyResourcePinToCanonical } from '../package/canonical-pin-context.js';
+import { applyResourcePinToCanonical, isPinExemptCanonical } from '../package/canonical-pin-context.js';
 import type { ProfileSourceContext } from '../persistence/index.js';
 import type { ReferenceResourceFetcher } from '../reference/reference-fetch-deadline.js';
 import {
@@ -28,6 +28,8 @@ import type { StructureDefinition } from './structure-definition-types.js';
 import { createValidationErrorIssue } from './validation-utils.js';
 import { normalizeIssuesByAspect } from './multi-aspect-issue-normalization.js';
 import { createValidationSourceContext } from './validator-terminology-snapshot-context.js';
+import { observeLiveConformanceInput } from './profile-conformance-reuse.js';
+import { evaluateSupportedProfilePolicy } from '../validation-pack/validation-pack-routing.js';
 
 type ResourcePreparationDeps = Pick<
   MultiAspectDeps,
@@ -37,6 +39,7 @@ type ResourcePreparationDeps = Pick<
   | 'sdLoader'
   | 'snapshotGenerator'
   | 'strictMode'
+  | 'validationPackPolicy'
 >;
 
 interface MultiAspectResourcePreparationOptions {
@@ -100,15 +103,37 @@ export class MultiAspectResourcePreparation {
   ): Promise<MultiAspectResourcePreparationResult> {
     const resourceRecord = resource as Record<string, unknown>;
     const resourceType = resourceRecord.resourceType as string;
+    if (!enclosingBundle && !containingResource) {
+      const unsupportedIssue = evaluateSupportedProfilePolicy(
+        resourceRecord,
+        profileUrl,
+        this.options.deps.validationPackPolicy,
+      );
+      if (unsupportedIssue) {
+        const versioned = withIssuesSchemaVersion([unsupportedIssue], fhirVersion);
+        return {
+          kind: 'missing-profile',
+          result: {
+            isValid: false,
+            aspects: [{
+              aspect: 'profile',
+              issues: versioned,
+              evidenceIssues: versioned,
+              validationTime: 0,
+              isValid: false,
+            }],
+          },
+        };
+      }
+    }
     // Resolution may be redirected to the version the resource's own IG pins;
     // the prepared context keeps the canonical exactly as declared. Loader
     // doubles without package sources simply resolve unpinned.
-    const resolutionProfileUrl = await applyResourcePinToCanonical(
-      this.options.deps.sdLoader.getPackageSources?.() ?? [],
-      resourceRecord,
-      profileUrl,
-      fhirVersion,
-    );
+    const stores = this.options.deps.sdLoader.getPackageSources?.() ?? [];
+    const hasCanonicalIdentity = typeof resourceRecord.url === 'string' && resourceRecord.url.length > 0
+      && typeof resourceRecord.version === 'string' && resourceRecord.version.length > 0;
+    if (stores.length && hasCanonicalIdentity && !isPinExemptCanonical(profileUrl)) observeLiveConformanceInput();
+    const resolutionProfileUrl = await applyResourcePinToCanonical(stores, resourceRecord, profileUrl, fhirVersion);
     const loadResult = await this.loadProfile(resolutionProfileUrl, resourceType, fhirVersion);
     this.options.throwIfStopped?.();
     const profileFallbackIssue = this.createFallbackIssue(loadResult, profileUrl, resourceType);
@@ -123,6 +148,7 @@ export class MultiAspectResourcePreparation {
     }
 
     const profileSourceContext = createValidationSourceContext({ ...this.options, fhirVersion });
+    if (resourceType === 'QuestionnaireResponse') observeLiveConformanceInput();
     const contextQuestionnaire = resourceType === 'QuestionnaireResponse'
       ? await resolveContextQuestionnaire(
         resourceRecord,
@@ -185,6 +211,7 @@ export class MultiAspectResourcePreparation {
       alreadyResolved: combineReferenceResolvers(bundleReferenceResolver, this.options.externalReferenceResolver),
     });
     this.options.throwIfStopped?.();
+    if (resolver) observeLiveConformanceInput();
     return resolver ?? undefined;
   }
 

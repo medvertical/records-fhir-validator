@@ -9,6 +9,7 @@ import {
   supersetOfFunction,
 } from './fhirpath-custom-functions';
 import { ValueSetCache } from './valueset-cache';
+import { ProfileConformanceUnavailableError } from './fhirpath-conforms-to';
 
 const memberOfFunction = createMemberOfFunction(new ValueSetCache());
 
@@ -31,10 +32,10 @@ describe('FHIRPath custom function boundaries', () => {
     }])).toEqual([patient12]);
   });
 
-  it('does not throw on malformed profile or ValueSet arguments', () => {
-    expect(conformsToFunction.fn([
+  it('leaves malformed profile and ValueSet arguments unevaluated', () => {
+    expect(() => conformsToFunction.fn([
       { resourceType: 'Patient', meta: { profile: [42] } },
-    ], { url: 'not-a-string' })).toEqual([false]);
+    ], { url: 'not-a-string' })).toThrow(ProfileConformanceUnavailableError);
     expect(memberOfFunction.fn(['DE'], { url: 'not-a-string' })).toEqual([]);
   });
 

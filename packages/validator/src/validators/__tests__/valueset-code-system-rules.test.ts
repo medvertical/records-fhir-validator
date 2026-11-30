@@ -78,12 +78,23 @@ describe('SNOMED CodeSystem unverifiable diagnostics', () => {
 
   it('retains the unversioned guidance when Coding.version is absent', () => {
     const result = buildUnverifiableCodeSystemResult(
-      '123456',
+      '387517004',
       'http://snomed.info/sct',
       CODE_UNKNOWN,
       { strategy: 'server-first' },
     );
 
     expect(result?.message).toContain('authoritative unversioned SNOMED edition');
+  });
+
+  it('does not downgrade post-coordinated SNOMED expressions rejected by TX', () => {
+    const result = buildUnverifiableCodeSystemResult(
+      '69695003:272741003=7771000',
+      'http://snomed.info/sct',
+      CODE_UNKNOWN,
+      { strategy: 'server-first' },
+    );
+
+    expect(result).toBeNull();
   });
 });

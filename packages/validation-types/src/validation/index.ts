@@ -110,6 +110,7 @@ export type {
   ProfileSourcesConfig,
   ValidationAspectConfig,
   TerminologyServer,
+  TerminologyServerCapabilities,
   TerminologyAuthConfig,
   CircuitBreakerConfig,
   ValidationSettings,
@@ -322,28 +323,17 @@ export {
 
 export { removeAsciiControlCharacters } from './text-normalization.js';
 
-export type { ValidationIssueIdentityInput } from './issue-identity.js';
-
+export { computeValidationIssueId, stableStringify, type ValidationIssueIdentityInput } from './issue-identity.js';
+export { getEffectiveIssueRuleId, getSpecificIssueRuleId, type IssueRuleIdentityInput } from './issue-rule-id.js';
 export {
-  computeValidationIssueId,
-  stableStringify
-} from './issue-identity.js';
-
-export {
-  getEffectiveIssueRuleId,
-  getSpecificIssueRuleId,
-  type IssueRuleIdentityInput,
-} from './issue-rule-id.js';
-
-export type {
-  ValidationIssueConfidence,
-  ValidationIssueProvenance,
-  ValidationIssueProvenanceInput,
-  ValidationIssueSourceExecutor,
-  ValidationIssueVerificationState,
+  buildValidationIssueProvenance, inferValidationIssueSourceExecutor,
+  type ValidationIssueConfidence, type ValidationIssueProvenance, type ValidationIssueProvenanceInput,
+  type ValidationIssueSourceExecutor, type ValidationIssueVerificationState,
 } from './issue-provenance.js';
-
 export {
-  buildValidationIssueProvenance,
-  inferValidationIssueSourceExecutor,
-} from './issue-provenance.js';
+  MAX_TERMINOLOGY_BINDING_EVIDENCE_PER_RESOURCE, TERMINOLOGY_BINDING_EVIDENCE_ORIGINS,
+  TERMINOLOGY_BINDING_OUTCOMES, TERMINOLOGY_BINDING_STRENGTHS, TERMINOLOGY_EDITION_EVIDENCE_STATES,
+  dedupeTerminologyBindingEvidence, isTerminologyBindingEvidence, normalizeTerminologyBindingEvidence,
+  terminologyBindingEvidenceKey, type TerminologyBindingEvidence, type TerminologyBindingEvidenceOrigin,
+  type TerminologyBindingOutcome, type TerminologyBindingStrength, type TerminologyEditionEvidenceState,
+} from './terminology-binding-evidence.js';

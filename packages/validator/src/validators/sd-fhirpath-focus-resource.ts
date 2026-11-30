@@ -1,5 +1,6 @@
 import { isFhirResource } from '../core/fhir-resource.js';
-import { getEvaluationContext } from './constraint-path-utils.js';
+import { getEvaluationContext, resourceAncestorPath } from './constraint-path-utils.js';
+import { getValidationTargets } from '../business-rules/element-validation-targets.js';
 
 /**
  * A boundary field belongs to its containing resource; descendants belong to
@@ -7,14 +8,30 @@ import { getEvaluationContext } from './constraint-path-utils.js';
  * resource only after matching the referenced profile's root constraint.
  * Undefined when the path does not start at the root.
  */
-export function focusResourceOf(root: unknown, path: string, includeSelf = false): unknown {
+export function focusResourceOf(
+  root: unknown,
+  path: string,
+  includeSelf = false,
+  readContext: (path: string) => unknown = ancestor => getEvaluationContext(root, ancestor),
+): unknown {
   if (!isFhirResource(root) || (path !== root.resourceType && !path.startsWith(`${root.resourceType}.`))) return undefined;
-  const segments = path.split('.');
-  for (let end = segments.length - (includeSelf ? 0 : 1); end > 1; end -= 1) {
-    const candidate = getEvaluationContext(root, segments.slice(0, end).join('.'));
-    if (isFhirResource(candidate)) return candidate;
+  if (includeSelf && path.includes('.')) {
+    const self = readContext(path);
+    if (isFhirResource(self)) return self;
   }
-  return root;
+  const ancestor = resourceAncestorPath(readContext, path);
+  return ancestor?.includes('.') ? readContext(ancestor) : root;
+}
+
+/** The indexed occurrence proves which embedded resource owns this exact datatype. */
+export function focusResourceForDatatype(value: unknown, root: unknown, elementPath?: string) {
+  if (!isFhirResource(root)) return undefined;
+  if (!elementPath) return root;
+  const resources = new Set(getValidationTargets(root, elementPath)
+    .filter(target => target.value === value)
+    .map(target => focusResourceOf(root, target.fullPath))
+    .filter(isFhirResource));
+  return resources.size === 1 ? [...resources][0] : undefined;
 }
 
 /** A datatype keeps its explicit owner; a resource can contain another resource. */
@@ -24,9 +41,10 @@ export function constraintFocusResource(
   path: string,
   explicitFocus: unknown,
   includeSelf = false,
+  readContext?: (path: string) => unknown,
 ): unknown {
   if (explicitFocus !== undefined && explicitFocus !== resource) return explicitFocus;
   return resource === rootResource || explicitFocus === resource
-    ? focusResourceOf(resource, path, includeSelf) ?? explicitFocus
+    ? focusResourceOf(resource, path, includeSelf, readContext) ?? explicitFocus
     : explicitFocus;
 }

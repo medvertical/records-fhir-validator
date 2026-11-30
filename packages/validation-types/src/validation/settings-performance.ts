@@ -9,11 +9,11 @@ export const PERFORMANCE_LIMITS = {
   maxConcurrent: {
     min: 1,
     max: 20,
-    default: 5
+    default: 12
   },
   batchSize: {
     min: 10,
     max: 100,
-    default: 50
+    default: 100
   }
 } as const;

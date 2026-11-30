@@ -13,6 +13,7 @@ import { replaceInstalledPackageDirectory } from './package-directory-replacemen
 import { resolveContainedTemporaryPath } from './package-downloader-paths.js';
 import type { PackageInstallationStore } from './package-installation-store.js';
 import { invalidatePackageProfileIndex } from './package-profile-index-metadata.js';
+import { prepareInstalledProfileMetadata } from './prepared-profile-artifact.js';
 
 export class PackageArchiveInstaller {
   constructor(
@@ -36,6 +37,10 @@ export class PackageArchiveInstaller {
       }
       // Extracted files cannot recreate the original archive's provenance.
       await fs.writeFile(path.join(temporaryDirectory, 'package.tgz'), tarball);
+      try { await prepareInstalledProfileMetadata(temporaryDirectory); }
+      catch (error: unknown) {
+        logger.warn('[PackageDownloader] Optional profile preparation unavailable', packageErrorMetadata(error));
+      }
       await invalidatePackageProfileIndex(this.cachePath);
       await replaceInstalledPackageDirectory({
         cachePath: this.cachePath,

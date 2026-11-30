@@ -1,10 +1,23 @@
 import * as fs from 'fs';
 import * as https from 'https';
 import { createHash } from 'node:crypto';
-import axios, { type AxiosRequestConfig } from 'axios';
+import type { AxiosRequestConfig } from 'axios';
+import { getTerminologyHttpTransport } from './terminology-http-transport.js';
 import { logger } from '../logger.js';
-import type { TerminologyApiAuthConfig } from './valueset-types.js';
+import type { TerminologyApiAuthConfig, TerminologyServerOverride } from './valueset-types.js';
 import { validationFailureMetadata } from '../utils/validation-execution-failure.js';
+
+export function resolveRequestAuthForOverride(
+  override: TerminologyServerOverride | undefined,
+  defaultServerUrl?: string,
+): TerminologyApiAuthConfig | undefined {
+  if (!override) return undefined;
+  if (override.auth) return override.auth;
+  const normalizedOverride = override.url.replace(/\/+$/, '');
+  const normalizedDefault = defaultServerUrl?.replace(/\/+$/, '');
+  if (normalizedDefault && normalizedOverride === normalizedDefault) return undefined;
+  return { type: 'none' };
+}
 
 type OAuth2Token = {
   accessToken: string;
@@ -120,13 +133,16 @@ export class TerminologyRequestConfigBuilder {
   }
 
   private async getOAuth2Token(auth: TerminologyApiAuthConfig): Promise<string | null> {
-    if (!auth.clientId || !auth.clientSecret || !auth.tokenUrl) return null;
+    const hasPasswordGrant = Boolean(auth.username?.trim() && auth.password);
+    if (!auth.clientId || !auth.tokenUrl || (!auth.clientSecret && !hasPasswordGrant)) return null;
 
     const authSignature = createHash('sha256')
       .update(JSON.stringify({
         clientId: auth.clientId,
-        clientSecret: auth.clientSecret,
-        scope: auth.scope,
+        clientSecret: auth.clientSecret ?? '',
+        username: auth.username ?? '',
+        password: auth.password ?? '',
+        scope: auth.scope ?? '',
         tokenUrl: auth.tokenUrl,
       }))
       .digest('hex');
@@ -138,14 +154,22 @@ export class TerminologyRequestConfigBuilder {
     }
 
     try {
-      const body = new URLSearchParams({
-        grant_type: 'client_credentials',
-        client_id: auth.clientId,
-        client_secret: auth.clientSecret,
-      });
+      const body = hasPasswordGrant
+        ? new URLSearchParams({
+          grant_type: 'password',
+          client_id: auth.clientId,
+          username: auth.username!,
+          password: auth.password!,
+          ...(auth.clientSecret ? { client_secret: auth.clientSecret } : {}),
+        })
+        : new URLSearchParams({
+          grant_type: 'client_credentials',
+          client_id: auth.clientId,
+          client_secret: auth.clientSecret!,
+        });
       if (auth.scope) body.append('scope', auth.scope);
 
-      const resp = await axios.post(auth.tokenUrl, body.toString(), {
+      const resp = await getTerminologyHttpTransport().post<{ access_token?: string; expires_in?: unknown }>(auth.tokenUrl, body.toString(), {
         timeout: 10000,
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       });

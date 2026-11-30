@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { recordProfilePackageProvenance } from '../../package/canonical-pin-provenance';
 import { ProfileCache } from '../../cache/profile-cache';
 import { clearCanonicalPinCaches } from '../../package/canonical-pin-context';
 import { setProfileSource } from '../../persistence';
@@ -138,6 +139,29 @@ describe('a requested definition is fulfilled by its actual identity', () => {
     await expect(loadProfileWithSnapshot(loader as never, cache, generator as never, requested, 'R4')).resolves.toBeNull();
     await expect(loadProfileForValidation(loader as never, generator as never, requested, 'R4', cache)).resolves.toBeNull();
     expect(generator.generateSnapshot).not.toHaveBeenCalled();
+  });
+  it('uses the current package snapshot without a derived-cache write, and generates a withdrawn snapshot', async () => {
+    const withSnapshot = definition();
+    const replacement = definition(withSnapshot.version, canonical, '4.0.1', false);
+    const differential = { ...replacement, snapshot: undefined, baseDefinition: 'http://hl7.org/fhir/StructureDefinition/Patient',
+      differential: { element: [{ path: 'Patient.active', min: 1 }] } };
+    for (const profile of [withSnapshot, replacement, differential]) {
+      recordProfilePackageProvenance(profile, 'example.profile#1.0.0');
+    }
+    const loader = { loadProfile: vi.fn().mockResolvedValueOnce(withSnapshot)
+      .mockResolvedValueOnce(replacement).mockResolvedValueOnce(differential) };
+    const cache = new ProfileCache();
+    const generator = { generateSnapshot: vi.fn().mockResolvedValue(differential.differential.element) };
+
+    expect(await loadProfileWithSnapshot(loader as never, cache, generator as never, canonical, 'R4')).toBe(withSnapshot);
+    expect(await loadProfileForValidation(loader as never, generator as never, canonical, 'R4', cache)).toBe(replacement);
+    expect(cache.getStats().size).toBe(0);
+    expect(generator.generateSnapshot).not.toHaveBeenCalled();
+
+    const generated = await loadProfileForValidation(loader as never, generator as never, canonical, 'R4', cache);
+    expect(generated?.snapshot?.element).toEqual(differential.differential.element);
+    expect(generator.generateSnapshot).toHaveBeenCalledTimes(1);
+    expect(cache.getStats().size).toBe(1);
   });
   it.each([false, true])('public Single/Multi use exact P/N and preserve U in one runtime (%s)', async unknownFirst => {
     const root = await store([definition('2026.0.0'), definition('2026.0.3', canonical, '4.0.1', false)]);

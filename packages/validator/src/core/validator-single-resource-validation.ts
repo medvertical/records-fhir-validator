@@ -8,7 +8,9 @@ import { withIssuesSchemaVersion } from './issue-schema-version.js';
 import { applyBestPracticeSeverity } from '../strictness/index.js';
 import { isCustomRuleReleaseModelCoherent, normalizeCustomRuleSelectedRelease } from '../custom-rules/applicability.js';
 import { createCustomRuleApplicabilityUnknownIssue } from '../custom-rules/applicability-issue.js';
-import { resourceTypeOf } from './fhir-resource.js';
+import { isFhirResource, resourceTypeOf } from './fhir-resource.js';
+import { getDeclaredProfiles } from './declared-profile-utils.js';
+import { mergeDeclaredProfileIssues } from './validation-issue-dedupe.js';
 import {
   createSafeValidationFailureMessage,
   validationFailureMetadata,
@@ -18,6 +20,8 @@ import {
   type RecordsSingleResourceValidationContext,
   type RecordsSingleResourceValidationInput,
 } from './validator-single-resource-pipeline.js';
+import { applyValidationPackIssuePolicies } from '../validation-pack/validation-pack-policy.js';
+import { evaluateSupportedProfilePolicy } from '../validation-pack/validation-pack-routing.js';
 
 export async function validateRecordsResource(
   input: RecordsSingleResourceValidationInput,
@@ -34,6 +38,7 @@ export async function validateRecordsResource(
     bundleCanonicalResolver,
     enclosingBundle,
     containingResource,
+    launchContext,
     organizationId,
     serverId,
   } = input;
@@ -54,18 +59,32 @@ export async function validateRecordsResource(
     bundleCanonicalResolver,
     enclosingBundle,
     containingResource,
+    launchContext,
     organizationId,
     serverId,
   };
 
   try {
+    if (context.validationPackPolicy && isFhirResource(resource) && !containingResource && !enclosingBundle) {
+      const effectiveProfile = profileUrl ?? getDeclaredProfiles(resource)[0] ?? `http://hl7.org/fhir/StructureDefinition/${resource.resourceType}`;
+      const unsupported = evaluateSupportedProfilePolicy(resource, effectiveProfile, context.validationPackPolicy);
+      if (unsupported) return withIssuesSchemaVersion([unsupported], fhirVersion);
+    }
     // The same best-practice severity as batch validation gives its findings,
     // applied before deduplication: a Bundle entry's dom-6, reported from the
     // Bundle and from the entry, differed only by severity.
     const issues = await executeRecordsResourceValidation(executionInput, {
       ...context,
-      governIssues: found => applyBestPracticeSeverity(found, settings?.bestPracticeSeverity),
+      governIssues: found => applyValidationPackIssuePolicies(
+        applyBestPracticeSeverity(found, settings?.bestPracticeSeverity),
+        context.validationPackPolicy,
+      ).resultIssues,
     }, startTime);
+    if (profileUrl == null && isFhirResource(resource)) {
+      for (const profile of getDeclaredProfiles(resource).slice(1)) {
+        mergeDeclaredProfileIssues(issues, await context.validateAgainstProfile(resource, profile, fhirVersion));
+      }
+    }
     return withIssuesSchemaVersion(issues, fhirVersion);
   } catch (error) {
     logger.error(

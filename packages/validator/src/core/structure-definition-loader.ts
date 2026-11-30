@@ -20,8 +20,9 @@ import { pinProfileReference, type ProfileReferenceSource } from './profile-refe
 import { resolveProfileRequest } from './sd-loader-version-utils.js';
 import { isTenantScopedProfileRequest, resolvedProfileMatchesRequest } from './tenant-profile-source-resolution.js';
 import { loadPackageReferencedProfile } from './sd-loader-referenced-profile.js';
+import { profileResolutionSettingsProjection } from './sd-loader-policy-cache.js';
 import { ProfileVersionAliases } from './profile-version-aliases.js';
-import { withSnapshotProfileLookup } from './snapshot-profile-checks.js';
+import { checkSnapshotProfile, withSnapshotProfileLookup } from './snapshot-profile-checks.js';
 export { normalizeKnownStructureDefinitionCanonicalUrl } from './sd-loader-version-utils.js';
 
 export type { Binding, Constraint, ElementDefinition, ElementType, StructureDefinition } from './structure-definition-types.js';
@@ -65,41 +66,39 @@ export class StructureDefinitionLoader {
   }
 
   /** Load multiple definitions while retaining tenant-scoped resolution. */
-  async loadProfilesBatch(
-    urls: string[],
-    fhirVersion: 'R4' | 'R5' | 'R6' = 'R4'
-  ): Promise<Map<string, StructureDefinition>> {
-    if (this.profileSourceContext?.organizationId !== undefined || this.versionAliases.enabled) {
-      const scopedProfiles = new Map<string, StructureDefinition>();
-      await Promise.all(urls.map(async url => {
-        const profile = await this.loadProfile(url, fhirVersion);
-        if (profile) scopedProfiles.set(url, profile);
-      }));
-      return scopedProfiles;
-    }
-    const profiles = await loadProfilesBatchWithCache({
-      urls,
-      fhirVersion,
-      cache: this.runtime.cache,
-      resolvePinnedCanonical: url => this.runtime.policy.resolvePinnedCanonical(url),
-      loadProfile: (url, version) => this.loadProfile(url, version),
-    });
-    this.runtime.pruneProfileCache();
-    return profiles;
+  async loadProfilesBatch(urls: string[], fhirVersion: 'R4' | 'R5' | 'R6' = 'R4'): Promise<Map<string, StructureDefinition>> {
+    const forceScoped = this.versionAliases.enabled || Boolean(this.profileSourceContext?.terminologySnapshotSha256);
+    const scopedUrls = forceScoped ? urls
+      : urls.filter(url => isTenantScopedProfileRequest(url, this.profileSourceContext) || selectedProfileIdentity(url, fhirVersion));
+    const unscopedUrls = forceScoped ? [] : urls.filter(url => !scopedUrls.includes(url));
+    const results = unscopedUrls.length > 0
+      ? await loadProfilesBatchWithCache({
+          urls: unscopedUrls, fhirVersion, cache: this.runtime.cache,
+          resolvePinnedCanonical: url => this.runtime.policy.resolvePinnedCanonical(url),
+          loadProfile: (url, version) => this.loadProfile(url, version),
+        })
+      : new Map<string, StructureDefinition>();
+    await Promise.all(scopedUrls.map(async url => {
+      const profile = await this.loadProfile(url, fhirVersion);
+      if (profile) results.set(url, profile);
+    }));
+    if (unscopedUrls.length > 0) this.runtime.pruneProfileCache();
+    return results;
   }
 
   /**
    * Bind subsequent profile loads to the current validation request. Scoped
    * validator instances make this stable for the duration of a tenant run.
    */
-  setProfileResolutionContext(
-    context?: ProfileSourceContext,
-    settings?: ValidationSettings,
-  ): void {
+  setProfileResolutionContext(context?: ProfileSourceContext, settings?: ValidationSettings): void {
     const effectiveContext = context && { ...context,
       terminologySnapshotSha256: settings?.terminologyResolution?.snapshot?.sha256 ?? context.terminologySnapshotSha256 };
-    if (isDeepStrictEqual(this.profileSourceContext, effectiveContext)
-      && isDeepStrictEqual(this.profileResolutionSettings, settings)) return;
+    const unchanged = isDeepStrictEqual(this.profileSourceContext, effectiveContext)
+      && isDeepStrictEqual(profileResolutionSettingsProjection(this.profileResolutionSettings), profileResolutionSettingsProjection(settings));
+    if (unchanged) {
+      if (!isDeepStrictEqual(this.profileResolutionSettings, settings)) this.profileResolutionSettings = settings && structuredClone(settings);
+      return;
+    }
     this.profileSourceContext = effectiveContext && structuredClone(effectiveContext);
     this.profileResolutionSettings = settings && structuredClone(settings);
     this.runtime.policy.invalidate(false);
@@ -116,10 +115,15 @@ export class StructureDefinitionLoader {
     return this.runtime.getDependencyCaptureScope();
   }
 
+  private usesTenantExactHost(url: string): boolean {
+    return isTenantScopedProfileRequest(url, this.profileSourceContext)
+      && !(this.runtime.allowScopedProfileVersionAliases && this.versionAliases.enabled);
+  }
+
   /** The current effective request, before any profile source or cache lookup. */
   resolveProfileUrl(url: string, fhirVersion: 'R4' | 'R5' | 'R6'): string | null {
     if (selectedProfileIdentity(url, fhirVersion)) return url;
-    const effective = isTenantScopedProfileRequest(url, this.profileSourceContext) ? url
+    const effective = this.usesTenantExactHost(url) ? url
       : this.versionAliases.resolve(url, fhirVersion, this.runtime.policy.packagePins);
     return resolveProfileRequest(effective, fhirVersion, canonical => this.runtime.policy.resolvePinnedCanonical(canonical));
   }
@@ -127,7 +131,7 @@ export class StructureDefinitionLoader {
   matchesProfileRequest(profile: StructureDefinition, url: string, family: 'R4' | 'R5' | 'R6'): boolean {
     const effective = this.resolveProfileUrl(url, family);
     return effective !== null && (resolvedProfileMatchesRequest(profile, url, family, effective)
-      || (!isTenantScopedProfileRequest(url, this.profileSourceContext)
+      || (!this.usesTenantExactHost(url)
         && this.versionAliases.accepts(profile, url, family, this.runtime.policy.packagePins)));
   }
 
@@ -136,8 +140,9 @@ export class StructureDefinitionLoader {
     fhirVersion: 'R4' | 'R5' | 'R6' = 'R4'
   ): Promise<StructureDefinition | null> {
     const pins = this.runtime.policy.getPackageVersionPins();
-    const alias = !isTenantScopedProfileRequest(url, this.profileSourceContext)
-      && this.versionAliases.binding(url, fhirVersion, pins);
+    const usesExactHost = this.usesTenantExactHost(url);
+    const alias = !usesExactHost && this.versionAliases.binding(url, fhirVersion, pins);
+    const bypassScopedLookup = this.runtime.allowScopedProfileVersionAliases && this.versionAliases.enabled;
     const effective = this.resolveProfileUrl(url, fhirVersion);
     if (!effective) return Promise.resolve(null);
     const selected = selectedProfileLookup(effective, fhirVersion);
@@ -145,13 +150,17 @@ export class StructureDefinitionLoader {
     const context = this.profileSourceContext, settings = this.profileResolutionSettings;
     // Recursive conformance retains an already selected package edition rather than selecting globally again.
     const snapshotRequest = selected?.profile.version ? `${selected.profile.url}|${selected.profile.version}` : url;
-    return withSnapshotProfileLookup(snapshotRequest, context, undefined, () => captureValidationDependency('profile', 'load-profile',
-      [url, fhirVersion, context, settings, selected?.key], () => selected ? Promise.resolve(selected.profile) : this.runtime.loadProfile(
-      effective,
+    const load = (selectedRequest: string) => captureValidationDependency('profile', 'load-profile',
+      [url, selectedRequest, fhirVersion, context, settings, selected?.key], () => selected ? Promise.resolve(selected.profile) : this.runtime.loadProfile(
+      selectedRequest === snapshotRequest ? effective : selectedRequest,
       fhirVersion,
       context,
       settings,
-    ), captureScope, () => this.getDependencyCaptureScope())).then(profile => !alias ? profile
+      bypassScopedLookup ? { bypassScopedLookup: true } : undefined,
+    ), captureScope, () => this.getDependencyCaptureScope());
+    const lookup = selected ? load(snapshotRequest).then(profile => checkSnapshotProfile(snapshotRequest, profile, context))
+      : withSnapshotProfileLookup(snapshotRequest, context, undefined, load);
+    return lookup.then(profile => !alias ? profile
       : profile && this.versionAliases.accepts(profile, url, fhirVersion, pins) ? profile : null);
   }
 
@@ -166,7 +175,7 @@ export class StructureDefinitionLoader {
     if (alias) return this.loadReferencedProfile(url, source, fhirVersion).then(profile => profile ? alias.resolved : url);
     return pinProfileReference(url, source, {
       storeDirs: this.runtime.packageSources,
-      packageVersionPins: this.runtime.policy.packagePins,
+      packageVersionPins: this.runtime.getProfileDependencyPins(),
       dependencyAliases: this.runtime.profileDependencyAliases,
     }, fhirVersion, { reuseScope: this.getDependencyCaptureScope(), currentScope: () => this.getDependencyCaptureScope() });
   }
@@ -198,6 +207,10 @@ export class StructureDefinitionLoader {
 
   async hasBaseProfiles(): Promise<boolean> {
     return this.runtime.hasBaseProfiles();
+  }
+
+  isLazyPackageLookupEnabled(): boolean {
+    return this.runtime.isLazyPackageLookupEnabled();
   }
 
   /**

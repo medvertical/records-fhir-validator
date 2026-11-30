@@ -309,7 +309,10 @@ describe('Type Integrity - DTO Serialization', () => {
         advisorRules: [{
           id: 'identifier-message',
           action: 'suppress',
-          match: { messageRegex: ['Identifier.*missing'] },
+          match: {
+            messageRegex: ['Identifier.*missing'],
+            pathRegex: '^Patient\\.identifier\\[\\d+\\]$',
+          },
         }],
       });
 

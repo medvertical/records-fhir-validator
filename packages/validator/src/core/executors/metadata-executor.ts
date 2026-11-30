@@ -17,6 +17,7 @@ import { validateMetaField } from '../../metadata/meta-field-validator.js';
 import { isObjectRecord } from '../../metadata/metadata-boundary-utils.js';
 import { MetadataFieldRuleSet } from '../../metadata/metadata-field-rule-set.js';
 import { validationFailureMetadata } from '../../utils/validation-execution-failure.js';
+import { observeLiveConformanceInput } from '../profile-conformance-reuse.js';
 
 // ============================================================================
 // Types
@@ -68,6 +69,7 @@ export class MetadataExecutor {
         return issues;
       }
       const meta = resourceRecord.meta;
+      if (meta.lastUpdated) observeLiveConformanceInput();
 
       issues.push(...this.fieldRules.validate(
         resourceRecord,

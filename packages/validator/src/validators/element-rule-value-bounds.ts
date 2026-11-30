@@ -120,6 +120,7 @@ function getRelativeDurationBoundary(
     return undefined;
   }
 
+  observeLiveConformanceInput();
   const boundary = addDurationToDate(new Date(), duration, direction === 'min' ? -1 : 1);
   return boundary?.getTime();
 }
@@ -295,3 +296,4 @@ function formatValue(value: unknown): string {
     return String(value);
   }
 }
+import { observeLiveConformanceInput } from '../core/profile-conformance-reuse.js';

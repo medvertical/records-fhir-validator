@@ -34,13 +34,34 @@ describe('conformance established before invariants are evaluated', () => {
     expect(check).not.toHaveBeenCalled();
   });
 
-  it('lets conformsTo() read an established verdict before the declared profiles', () => {
+  it('requires an established verdict regardless of declared profiles', () => {
     const documentReference = { resourceType: 'DocumentReference', meta: { profile: ['http://fhir.ch/ig/ch-epr-fhir/StructureDefinition/ch-mhd-documentreference-comprehensive'] } };
     const conformsTo = (established?: (resource: object) => boolean | undefined) =>
       createConformsToFunction(established).fn([documentReference], MHD_DOCUMENT_REFERENCE);
 
     expect(conformsTo(() => true)).toEqual([true]);
-    expect(conformsTo(() => undefined)).toEqual([false]);
-    expect(conformsTo()).toEqual([false]);
+    expect(conformsTo(() => false)).toEqual([false]);
+    expect(() => conformsTo(() => undefined)).toThrow('could not be established');
+    expect(() => conformsTo()).toThrow('could not be established');
+  });
+
+  it('visits deeply nested resources once and tolerates shared nodes and cycles', async () => {
+    const patient = { resourceType: 'Patient' };
+    const wrap = (resource: object) => ({ resourceType: 'Bundle', entry: [{ resource }] });
+    const root = { ...wrap(wrap(wrap(patient))), contained: [patient], cycle: {} };
+    root.cycle = root;
+    const check = vi.fn(async (node: Record<string, unknown>) => node !== patient);
+    const lookup = await precomputeProfileConformance(chMhd, root, check);
+    expect(check).toHaveBeenCalledTimes(4);
+    expect(lookup?.(patient, MHD_DOCUMENT_REFERENCE)).toBe(false);
+  });
+
+  it('makes a capture limit explicit for an unvisited node', async () => {
+    const patient = { resourceType: 'Patient', meta: { profile: [MHD_DOCUMENT_REFERENCE] } };
+    const root = { resourceType: 'Bundle', padding: Array.from({ length: 10_001 }, () => ({})),
+      entry: [{ resource: patient }] };
+    const lookup = await precomputeProfileConformance(chMhd, root, async () => true);
+    expect(() => lookup?.(patient, MHD_DOCUMENT_REFERENCE)).toThrow('capture limit');
+    expect(lookup?.(root, MHD_DOCUMENT_REFERENCE)).toBe(true);
   });
 });

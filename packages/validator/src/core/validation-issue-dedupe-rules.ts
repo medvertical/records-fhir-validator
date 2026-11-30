@@ -108,6 +108,8 @@ function createConstraintRules(context: DedupeContext): DedupeSuppressionRule[] 
 
 function createCanonicalAndContentRules(context: DedupeContext): DedupeSuppressionRule[] {
   return [
+    rule('unresolved-system-over-local-unverified', issue =>
+      context.redundantLocalCodeSystemUnverified.has(issue)),
     rule('ref1-over-reference-format', issue =>
       isRedundantReferenceFormatIssue(issue, context.ref1InvariantPaths)),
     rule('invalid-system-over-terminology-not-found', issue =>

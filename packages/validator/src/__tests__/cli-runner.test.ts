@@ -68,6 +68,21 @@ describe('CLI runner input discovery', () => {
     }
   });
 
+  it('reports a declared claim as unknown when validation stops before assessment', async () => {
+    const root = await createTempDir();
+    const claimedCanonical = 'https://example.org/StructureDefinition/claimed';
+    const file = await writeFixture(root, 'profile.json', JSON.stringify({
+      resourceType: 'StructureDefinition',
+      extension: [{ url: 'http://hl7.org/fhir/StructureDefinition/structuredefinition-compliesWithProfile',
+        valueCanonical: claimedCanonical }],
+    }));
+    const result = await runValidation([file], {
+      paths: [file], fhirVersion: 'R4', failOn: 'none', format: 'json',
+      summaryOnly: false, include: [], exclude: [],
+    }, async () => []);
+    expect(result.results[0].profileCompliance).toEqual([{ claimedCanonical, status: 'unknown' }]);
+  });
+
   it('excludes an absolute output report path from recursive input discovery', async () => {
     const root = await createTempDir();
     await writeFixture(root, 'fixtures/patient.json');
@@ -135,5 +150,31 @@ describe('CLI runner input discovery', () => {
       resource: expect.objectContaining({ resourceType: 'Observation', id: 'ndjson-2' }),
     }));
     expect(result.summary).toEqual({ files: 3, errors: 0, warnings: 0, issues: 0 });
+  });
+
+  it('shares a batch profile metadata cache across files in one CLI invocation', async () => {
+    const { isBatchProfileMetadataCacheActive } = await import('../validation-dependency-snapshot.js');
+    const root = await createTempDir();
+    const first = await writeFixture(root, 'a.json', '{"resourceType":"Patient","id":"a"}');
+    const second = await writeFixture(root, 'b.json', '{"resourceType":"Patient","id":"b"}');
+    const activeFlags: boolean[] = [];
+    const validateRequest = vi.fn(async () => {
+      activeFlags.push(isBatchProfileMetadataCacheActive());
+      return [];
+    });
+    const options: CliOptions = {
+      paths: [root],
+      fhirVersion: 'R4',
+      failOn: 'none',
+      format: 'json',
+      summaryOnly: true,
+      include: [],
+      exclude: [],
+    };
+
+    expect(isBatchProfileMetadataCacheActive()).toBe(false);
+    await runValidation([first, second], options, validateRequest);
+    expect(activeFlags).toEqual([true, true]);
+    expect(isBatchProfileMetadataCacheActive()).toBe(false);
   });
 });

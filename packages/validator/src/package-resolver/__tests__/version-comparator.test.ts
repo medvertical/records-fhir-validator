@@ -41,11 +41,38 @@ describe('compareVersions', () => {
   it('returns 0 for equal versions', () => {
     expect(compareVersions('1.0.0', '1.0.0')).toBe(0);
   });
+
+  it('never returns NaN when comparing mixed version formats', () => {
+    const pairs: Array<[string, string]> = [
+      ['20240101', '1.0.0'],
+      ['1.0.0', '20240101'],
+      ['2024-01-01', '1.0.0'],
+      ['2024-01-01', '20240101'],
+      ['draft-v1', '20240101'],
+    ];
+
+    for (const [a, b] of pairs) {
+      for (const algo of [undefined, 'semver', 'integer', 'date', 'alphabetic'] as const) {
+        const ab = compareVersions(a, b, algo);
+        const ba = compareVersions(b, a, algo);
+        expect(Number.isNaN(ab)).toBe(false);
+        expect(Number.isNaN(ba)).toBe(false);
+        expect(Math.sign(ab)).toBe(-Math.sign(ba));
+      }
+    }
+  });
 });
 
 describe('selectHighestVersion (descending sort)', () => {
   it('returns the highest version from a list', () => {
     expect(selectHighestVersion(['1.0.0', '3.0.0', '2.0.0'])).toBe('3.0.0');
+  });
+
+  it('is order-independent for mixed integer, date, and semver formats', () => {
+    const expected = selectHighestVersion(['20240101', '1.0.0', '2024-05-01', '2.0.0']);
+    expect(selectHighestVersion(['1.0.0', '20240101', '2.0.0', '2024-05-01'])).toBe(expected);
+    expect(selectHighestVersion(['2024-05-01', '2.0.0', '20240101', '1.0.0'])).toBe(expected);
+    expect(expected).toBe('2.0.0');
   });
 
   it('prefers release over pre-release at same version', () => {

@@ -7,6 +7,7 @@ import { validateQuestionnaireItems } from './questionnaire-item-validator.js';
 import { validateAuthoredWithinEffectivePeriod } from './questionnaire-response-period.js';
 import { validateResponseItemPlacement } from './questionnaire-response-placement.js';
 import { validateQuestionnaireSdcConstraints } from './questionnaire-sdc-validator.js';
+import { validateQuestionnaireSdcExpressions, type LaunchContextMap } from './questionnaire-sdc-expressions.js';
 import { ValueSetCache } from './valueset-cache.js';
 import type {
     QuestionnaireResponseAnswer,
@@ -28,6 +29,8 @@ export type {
 
 export interface QuestionnaireValidationOptions {
     warnOnUnresolvedQuestionnaireReference?: boolean;
+    launchContext?: LaunchContextMap;
+    fhirVersion?: 'R4' | 'R5' | 'R6';
 }
 
 export class QuestionnaireValidator {
@@ -56,7 +59,7 @@ export class QuestionnaireValidator {
                 );
             }
             issues.push(...this.cache.sourceContexts.run(fhirVersion,
-                () => this.validateQuestionnaireResponse(resourceRecord, q, options)));
+                () => this.validateQuestionnaireResponse(resourceRecord, q, { ...options, fhirVersion })));
         }
 
         if (Array.isArray(resourceRecord.contained)) {
@@ -217,7 +220,7 @@ export class QuestionnaireValidator {
 
         issues.push(...validateResponseItemPlacement(responseItems, questionnaireItems));
         issues.push(...validateAuthoredWithinEffectivePeriod(responseRecord, questionnaireRecord));
-        issues.push(...validateRequiredQuestionnaireItems(responseItems, questionMap, answerMap));
+        issues.push(...validateRequiredQuestionnaireItems(responseItems, questionMap, answerMap, questionnaireItems));
 
         if (responseItems.length > 0) {
             issues.push(...validateQuestionnaireSdcConstraints(
@@ -226,6 +229,14 @@ export class QuestionnaireValidator {
                 'QuestionnaireResponse.item'
             ));
         }
+
+        issues.push(...validateQuestionnaireSdcExpressions({
+            response: responseRecord,
+            questionnaire: questionnaireRecord,
+            questionMap,
+            launchContext: options.launchContext,
+            fhirVersion: options.fhirVersion,
+        }));
 
         return issues;
     }

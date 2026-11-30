@@ -5,6 +5,9 @@ import { createValidationErrorIssue, createValidationInfoIssue } from '../core-v
 import { recordProfilePackageProvenance } from '../../package/canonical-pin-provenance.js';
 import type { MultiAspectDeps } from '../multi-aspect-dependencies.js';
 import type { ValidateOneFn } from '../multi-aspect-types.js';
+import { ProfileConformanceReuse, observeFHIRPathConformanceInputs } from '../profile-conformance-reuse.js';
+import { createValidationDependencySnapshot, withProfileReferenceInventorySnapshot } from '../../validation-dependency-snapshot.js';
+import { recordNumberSource } from '../../input/number-source.js';
 
 const profileUrl = 'https://example.test/StructureDefinition/ScopedPatient';
 const packageProfile = { url: profileUrl, type: 'Patient' };
@@ -109,5 +112,91 @@ describe('profile conformance rechecks its current dependency scope', () => {
     definition.name = 'second';
     await expect(createProfileConformanceCheck(context)!(patient, profileUrl)).resolves.toBe(false);
     expect(validateOne).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('profile conformance under a captured dependency basis', () => {
+  const setup = (validateOne: ValidateOneFn) => {
+    let owner = {};
+    const loader = { loadProfile: vi.fn(async () => packageProfile), getDependencyCaptureScope: () => owner };
+    const context = { ...scope(validateOne), sdLoader: loader as unknown as MultiAspectDeps['sdLoader'],
+      reuse: new ProfileConformanceReuse(), enclosingBundle: { id: 'bundle' }, containingResource: { id: 'owner' } };
+    return { context, loader, changeOwner: () => { owner = {}; } };
+  };
+
+  it.each([true, false])('reuses a complete %s decision within the same scope and checks cancellation', async verdict => {
+    const validateOne = vi.fn<ValidateOneFn>(async () => report(verdict ? [] : [failed()]));
+    const { context, loader } = setup(validateOne);
+    const stop = vi.fn();
+    const patient = resource();
+    await createValidationDependencySnapshot().run(async () => {
+      const check = createProfileConformanceCheck({ ...context, throwIfStopped: stop })!;
+      await expect(check(patient, profileUrl)).resolves.toBe(verdict);
+      await expect(check(patient, profileUrl)).resolves.toBe(verdict);
+      stop.mockImplementationOnce(() => { throw new Error('stopped'); });
+      await expect(check(patient, profileUrl)).rejects.toThrow('stopped');
+    });
+    expect(validateOne).toHaveBeenCalledTimes(1);
+    expect(loader.loadProfile).toHaveBeenCalledTimes(3);
+  });
+
+  it('retains independent failure proof when another checker reuses a negative verdict', async () => {
+    const proof = failed();
+    const validateOne = vi.fn<ValidateOneFn>(async () => report([proof]));
+    const { context } = setup(validateOne);
+    const patient = resource();
+    await createValidationDependencySnapshot().run(async () => {
+      const first = createProfileConformanceCheck(context)!;
+      await expect(first(patient, profileUrl)).resolves.toBe(false);
+      expect(first.failureIssues?.(patient, profileUrl)).toEqual([proof]);
+      const firstEvidence = first.failureIssues?.(patient, profileUrl);
+      if (firstEvidence) firstEvidence.length = 0;
+      const second = createProfileConformanceCheck(context)!;
+      await expect(second(patient, profileUrl)).resolves.toBe(false);
+      expect(second.failureIssues?.(patient, profileUrl)).toEqual([proof]);
+      expect(validateOne).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('rechecks changed lexical input, containing resource, resolution owner and dependency capture', async () => {
+    const validateOne = vi.fn<ValidateOneFn>(async () => report());
+    const { context, changeOwner } = setup(validateOne);
+    const check = createProfileConformanceCheck(context)!;
+    const patient = { ...resource(), syntheticDecimal: 1 };
+    const snapshot = createValidationDependencySnapshot();
+    await snapshot.run(async () => {
+      await check(patient, profileUrl);
+      recordNumberSource(patient, 'syntheticDecimal', '1.0', 1);
+      await check(patient, profileUrl);
+      context.containingResource.id = 'changed';
+      await check(patient, profileUrl);
+      changeOwner();
+      await check(patient, profileUrl);
+      await check(patient, profileUrl);
+    });
+    await createValidationDependencySnapshot().run(() => check(patient, profileUrl));
+    await withProfileReferenceInventorySnapshot(() => check(patient, profileUrl));
+    expect(validateOne).toHaveBeenCalledTimes(6);
+  });
+
+  it('rechecks incomplete evidence, optional terminology and live FHIRPath inputs', async () => {
+    const unknown = createValidationInfoIssue('profile', 'profile-conformance-incomplete', 'Unknown dependency.', { validationComplete: false });
+    const optional = createValidationInfoIssue('terminology', 'terminology-binding-unverified', 'Optional terminology.',
+      { validationComplete: false, strength: 'preferred' });
+    const validateOne = vi.fn<ValidateOneFn>()
+      .mockResolvedValueOnce(report([unknown]))
+      .mockResolvedValueOnce(report([optional]))
+      .mockImplementationOnce(async () => { observeFHIRPathConformanceInputs('birthDate < `today`()'); return report(); })
+      .mockResolvedValue(report());
+    const onIncomplete = vi.fn();
+    const { context } = setup(validateOne);
+    const check = createProfileConformanceCheck({ ...context, onIncomplete })!;
+    const patient = resource();
+    await createValidationDependencySnapshot().run(async () => {
+      await expect(check(patient, profileUrl)).resolves.toBeUndefined();
+      for (let index = 0; index < 4; index++) await expect(check(patient, profileUrl)).resolves.toBe(true);
+    });
+    expect(validateOne).toHaveBeenCalledTimes(4);
+    expect(onIncomplete).toHaveBeenCalledTimes(1);
   });
 });

@@ -123,6 +123,128 @@ describe('remote validation with a package ValueSet definition', () => {
     const loader = { loadValueSetResource: vi.fn(async (url: string) => url === canonical ? root : nested) };
     const inline = await loadInlineValueSet(loader, canonical, 'R4', system);
     expect(inline?.compose?.include).toEqual([{ system, concept: [{ code: 'alpha' }] }]);
+    expect(inline?.contained).toBeUndefined();
     expect(root.compose?.include).toHaveLength(3);
+  });
+
+  it('retries with inline POST ValueSet/$validate-code across >3 Blaze HTTP 400 missing-ValueSet responses without opening the circuit', async () => {
+    transport.get.mockRejectedValue({
+      isAxiosError: true,
+      response: {
+        status: 400,
+        data: {
+          resourceType: 'OperationOutcome',
+          issue: [{
+            severity: 'error',
+            code: 'not-found',
+            details: {
+              coding: [{ system: 'http://hl7.org/fhir/tools/CodeSystem/tx-issue-type', code: 'not-found' }],
+              text: 'A definition for the value Set `http://hl7.org/fhir/uv/ips/ValueSet/results-laboratory-pathology-observations-uv-ips` could not be found.',
+            },
+          }],
+        },
+      },
+    });
+    transport.post.mockResolvedValue(response(true));
+
+    const client = new TerminologyApiClient(config);
+    const ipsVs: ValueSet = {
+      resourceType: 'ValueSet',
+      url: 'http://hl7.org/fhir/uv/ips/ValueSet/results-laboratory-pathology-observations-uv-ips',
+      version: '2.0.1',
+      status: 'active',
+      compose: {
+        include: [{ system: 'http://loinc.org', filter: [{ property: 'CLASSTYPE', op: '=', value: '1' }] }],
+      },
+    };
+    const packageLoader = { loadValueSetResource: vi.fn().mockResolvedValue(ipsVs) };
+
+    for (const loincCode of ['718-7', '4548-4', '2160-0', '2951-2']) {
+      const outcome = await validateCodeViaTerminologyServerWithFilters({
+        apiClient: client,
+        packageLoader: packageLoader as never,
+        hasTerminologyServer: () => true,
+        code: loincCode,
+        system: 'http://loinc.org',
+        valueSetUrl: ipsVs.url!,
+        bindingStrength: 'extensible',
+        override: undefined,
+        fhirVersion: 'R4',
+      });
+      expect(outcome).toBe('valid');
+    }
+
+    // Canonical GET ran once and cached not-resolvable; all 4 codes validated via inline POST without circuit opening
+    expect(transport.get).toHaveBeenCalledTimes(1);
+    expect(transport.post).toHaveBeenCalledTimes(4);
+  });
+
+  it('emits nested imported ValueSets as tx-resource parameters instead of contained fragment references on POST', async () => {
+    transport.get.mockRejectedValue({
+      isAxiosError: true,
+      response: {
+        status: 400,
+        data: {
+          resourceType: 'OperationOutcome',
+          issue: [{ severity: 'error', code: 'not-found', diagnostics: 'ValueSet definition could not be found.' }],
+        },
+      },
+    });
+    transport.post.mockResolvedValue(response(true));
+
+    const edqmUrl = 'http://ig.fhir.de/igs/medication/ValueSet/EDQMUnitOfPresentation';
+    const dosageUrl = 'http://ig.fhir.de/igs/medication/ValueSet/DosageDoseQuantityDE';
+    const edqmVs: ValueSet = {
+      resourceType: 'ValueSet',
+      url: edqmUrl,
+      version: '1.0.7',
+      status: 'active',
+      compose: { include: [{ system: 'http://standardterms.edqm.eu', concept: [{ code: '15054000' }] }] },
+    };
+    const dosageVs: ValueSet = {
+      resourceType: 'ValueSet',
+      url: dosageUrl,
+      version: '1.0.7',
+      status: 'active',
+      compose: { include: [{ system: 'http://unitsofmeasure.org' }, { valueSet: [edqmUrl] }] },
+    };
+    const packageLoader = {
+      loadValueSetResource: vi.fn(async (url: string) => url.startsWith(dosageUrl) ? dosageVs : edqmVs),
+    };
+    const client = new TerminologyApiClient(config);
+
+    const outcome = await validateCodeViaTerminologyServerWithFilters({
+      apiClient: client,
+      packageLoader: packageLoader as never,
+      hasTerminologyServer: () => true,
+      code: '15054000',
+      system: 'http://standardterms.edqm.eu',
+      valueSetUrl: dosageUrl,
+      bindingStrength: 'required',
+      override: undefined,
+      fhirVersion: 'R4',
+    });
+
+    expect(outcome).toBe('valid');
+    expect(transport.post).toHaveBeenCalledWith(
+      expect.stringContaining('/ValueSet/$validate-code'),
+      expect.objectContaining({
+        resourceType: 'Parameters',
+        parameter: expect.arrayContaining([
+          { name: 'tx-resource', resource: edqmVs },
+          {
+            name: 'valueSet',
+            resource: {
+              resourceType: 'ValueSet',
+              url: dosageUrl,
+              version: '1.0.7',
+              status: 'active',
+              compose: { include: [{ valueSet: [`${edqmUrl}|1.0.7`] }] },
+            },
+          },
+        ]),
+      }),
+      expect.anything(),
+    );
   });
 });

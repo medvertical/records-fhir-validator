@@ -16,6 +16,7 @@ import { getSubExtensionDefinitions } from './extension-subdefinition-loader.js'
 import { undefinedSubExtensionIssues } from './extension-subextension-url-rule.js';
 import type { ExtensionDefinition, ExtensionValidationContext } from './extension-types.js';
 import type { ProfileReferenceSource } from '../core/structure-definition-loader.js';
+import type { StructureDefinition } from '../core/structure-definition-types.js';
 import { filterDefinitionsForFhirVersion } from './extension-version-filter.js';
 
 export interface ExtensionInstanceValidationDependencies extends ExtensionInstanceRuleDependencies {
@@ -91,9 +92,12 @@ export function validateOwnSubExtensions(
   extensionPath: string,
   context: ExtensionValidationContext,
   referencingProfile: ProfileReferenceSource | null = context.profileSD,
+  preloadedDefinition?: StructureDefinition | null,
 ): Promise<ValidationIssue[]> {
   const definition: ExtensionDefinition = { url: profileUrl, path: 'Extension', min: 0, max: '*', profileUrl };
-  return validateNestedExtensions(dependencies, extension, definition, extensionPath, context, 0, true, referencingProfile);
+  return validateNestedExtensions(
+    dependencies, extension, definition, extensionPath, context, 0, true, referencingProfile, preloadedDefinition,
+  );
 }
 
 async function validateNestedExtensions(
@@ -105,6 +109,7 @@ async function validateNestedExtensions(
   depth: number,
   skipUniversalChecks = false,
   referencingProfile?: ProfileReferenceSource | null,
+  preloadedDefinition?: StructureDefinition | null,
 ): Promise<ValidationIssue[]> {
   if (extension.extension !== undefined && !Array.isArray(extension.extension)) return [];
   const nestedExtensions = Array.isArray(extension.extension) ? extension.extension : [];
@@ -130,6 +135,8 @@ async function validateNestedExtensions(
       dependencies.sdLoader,
       dependencies.subExtensionDefinitionsCache,
       referencingProfile === undefined ? definitionReferencingProfile(definition, context.profileSD) : referencingProfile,
+      dependencies.snapshotGenerator,
+      preloadedDefinition,
     )
     : undefined;
   } catch (error: unknown) {

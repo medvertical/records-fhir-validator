@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { qualityDocumentAssertionSchema, qualityDocumentPopulationSchema, refineDocumentAssertionScope } from './quality-document-assertion.js';
 import { qualityAdvisoryRuleDefinitionSchema } from './quality-advisory-rule.js';
 import {
   QUALITY_ADVISORY_ACTIONS,
@@ -58,7 +59,7 @@ const qualityApplicabilitySchema = z.object({
   fhirVersions: z.array(z.enum(['R4', 'R4B', 'R5', 'R6'])).max(4).default([]),
   profilesAny: z.array(z.string().url().max(2_048)).max(64).default([]),
   profileSelection: profilePopulationSelectionSchema.optional(),
-  documentPopulation: z.literal('eu-laboratory-document').optional(),
+  documentPopulation: qualityDocumentPopulationSchema.optional(),
 }).strict().superRefine((applicability, context) => {
   if (applicability.documentPopulation && (applicability.resourceTypes.length !== 1 || applicability.resourceTypes[0] !== 'Bundle')) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['documentPopulation'], message: 'Document populations require the Bundle resource type' });
@@ -124,8 +125,7 @@ const externalMembershipImplementationSchema = z.object({
 }).strict();
 
 export const qualityRuleImplementationSchema = z.discriminatedUnion('kind', [
-  presenceImplementationSchema,
-  booleanImplementationSchema,
+  presenceImplementationSchema, booleanImplementationSchema, qualityDocumentAssertionSchema,
   referenceImplementationSchema,
   cohortRateImplementationSchema,
   cohortTemporalImplementationSchema,
@@ -205,7 +205,7 @@ export const qualityRuleDefinitionSchema = z.object({
   findingMessage: z.string().min(1).max(2_048).optional(),
   source: qualityRuleSourceSchema,
   limitations: z.array(z.string().min(1).max(1_024)).max(32).default([]),
-}).strict();
+}).strict().superRefine(refineDocumentAssertionScope);
 
 export const qualityReferenceSetDefinitionSchema = z.object({
   id: boundedQualityRuleId,
@@ -278,7 +278,7 @@ export const qualityRulePackManifestSchema = z.object({
     }
     ids.add(rule.id);
     if (rule.scope === 'resource'
-      && rule.implementation.kind !== 'path-presence'
+      && rule.implementation.kind !== 'path-presence' && rule.implementation.kind !== 'document-assertion'
       && rule.implementation.kind !== 'fhirpath-boolean') {
       context.addIssue({
         code: z.ZodIssueCode.custom,

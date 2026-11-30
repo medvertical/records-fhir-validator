@@ -12,7 +12,7 @@
  */
 
 import type { PinnedCanonical, CanonicalCandidate, PinOverride } from './types.js';
-import { compareVersions, detectVersionAlgorithm } from './version-comparator.js';
+import { compareVersions } from './version-comparator.js';
 
 const STATUS_PRIORITY: Record<string, number> = {
   active: 0,
@@ -21,8 +21,8 @@ const STATUS_PRIORITY: Record<string, number> = {
   unknown: 3,
 };
 
-const EXAMPLE_PACKAGE_PATTERN = /\.examples$/;
-const COREXML_PACKAGE_PATTERN = /\.corexml$/;
+const EXAMPLE_PACKAGE_PATTERN = /\.examples(?:[@#].*)?$/;
+const COREXML_PACKAGE_PATTERN = /\.corexml(?:[@#].*)?$/;
 
 function isExcluded(candidate: CanonicalCandidate): boolean {
   if (candidate.hasExpansion) return true;
@@ -74,9 +74,8 @@ function selectCandidate(
   const pool3 = coreCandidates.length > 0 ? coreCandidates : pool2;
 
   // Stage 4: Highest version
-  const algo = detectVersionAlgorithm(pool3[0].version);
   const sorted = [...pool3].sort((a, b) => {
-    const byVersion = compareVersions(b.version, a.version, algo);
+    const byVersion = compareVersions(b.version, a.version);
     if (byVersion !== 0) return byVersion;
     const byPackage = a.sourcePackage.localeCompare(b.sourcePackage);
     if (byPackage !== 0) return byPackage;
@@ -133,15 +132,22 @@ export function pinCanonicals(
       continue;
     }
 
-    // Check explicit pin
+    const filtered = candidates.filter(c => !skippedPackages.has(c.sourcePackage));
+
+    // Check explicit pin (still respects skip overrides and exclusion rules)
     const pinOverride = pinOverrides.get(url);
     if (pinOverride) {
-      const match = candidates.find(c => c.version === pinOverride.version);
-      if (match) {
-        pinned.set(`${url}|${match.version}`, {
+      const matchingVersion = filtered.filter(
+        c => !isExcluded(c)
+          && c.version === pinOverride.version
+          && (!pinOverride.package || c.sourcePackage === pinOverride.package),
+      );
+      const selected = matchingVersion.length > 0 ? selectCandidate(matchingVersion)?.selected : undefined;
+      if (selected) {
+        pinned.set(`${url}|${selected.version}`, {
           url,
-          version: match.version,
-          sourcePackage: match.sourcePackage,
+          version: selected.version,
+          sourcePackage: selected.sourcePackage,
           resolvedBy: 'override-pin',
         });
         continue;
@@ -149,7 +155,6 @@ export function pinCanonicals(
     }
 
     // Standard 4-stage selection
-    const filtered = candidates.filter(c => !skippedPackages.has(c.sourcePackage));
     const result = selectCandidate(filtered);
     if (result) {
       pinned.set(`${url}|${result.selected.version}`, {

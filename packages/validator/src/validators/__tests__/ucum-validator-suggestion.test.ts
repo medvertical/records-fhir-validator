@@ -58,9 +58,7 @@ describe('ucum-lhc suggestion engine (gap P-5)', () => {
     expect(ucumValidator.validate('mg/dL')).toEqual({ valid: true });
   });
 
-  it('suggests a correction for a code absent from the static table', () => {
-    // `mmHg` is NOT in COMMON_UCUM_CORRECTIONS — only the ucum-lhc engine
-    // can propose `mm[Hg]` here.
+  it('preserves revalidated advice for a common transcription', () => {
     const result = ucumValidator.validate('mmHg');
     expect(result.valid).toBe(false);
     expect(result.suggestion?.code).toBe('mm[Hg]');

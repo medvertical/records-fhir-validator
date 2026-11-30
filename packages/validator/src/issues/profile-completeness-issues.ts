@@ -7,6 +7,17 @@ import { createValidationIssue } from './issue-factory.js';
 import { profileCanonicalMetadata } from '../utils/sensitive-logging-metadata.js';
 import { validationFailureMetadata } from '../utils/validation-execution-failure.js';
 
+/** An incomplete check is never independent evidence that a resource violates a profile. */
+export function isIncompleteConformanceIssue(issue: ValidationIssue): boolean {
+    const details = typeof issue.details === 'object' && issue.details !== null ? issue.details : undefined;
+    const optionalTerminology = issue.code === 'terminology-binding-unverified'
+        && !['error', 'fatal'].includes(issue.severity)
+        && ['preferred', 'example'].includes(String(details?.strength));
+    return !optionalTerminology && (
+        ['internal-error', 'validation-error', 'profile-not-found', 'profile-not-resolved'].includes(issue.code ?? '')
+        || details?.validationComplete === false || details?.validationStatus === 'incomplete');
+}
+
 /**
  * Create a "profile could not be loaded" completeness diagnostic.
  *

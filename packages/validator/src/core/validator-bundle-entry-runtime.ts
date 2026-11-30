@@ -12,6 +12,7 @@ import {
   type BundleCanonicalResolver,
 } from './multi-aspect-bundle-reference-resolver.js';
 import type { FhirResource } from './fhir-resource.js';
+import type { SupportingResourceRegistry } from './supporting-resource-registry.js';
 
 interface ValidatorBundleEntryRuntime {
   sdLoader: StructureDefinitionLoader;
@@ -19,6 +20,8 @@ interface ValidatorBundleEntryRuntime {
   snapshotGenerator: SnapshotGenerator;
   structuralExecutor: StructuralExecutor;
   maxDepth: number;
+  bundleProfileUrl?: string;
+  supportingResources?: SupportingResourceRegistry;
   validateResource: (
     resource: FhirResource,
     profileUrl: string | undefined,
@@ -27,6 +30,7 @@ interface ValidatorBundleEntryRuntime {
     bundleCanonicalResolver: BundleCanonicalResolver | null,
     recursionDepth: number,
     skipEmbeddedValidation: boolean,
+    referenceIndexCache: BundleReferenceIndexCache,
   ) => Promise<ValidationIssue[]>;
 }
 
@@ -43,6 +47,8 @@ export async function validateRecordsBundleEntries(
     profileCache: runtime.profileCache,
     snapshotGenerator: runtime.snapshotGenerator,
     maxDepth: runtime.maxDepth,
+    bundleProfileUrl: runtime.bundleProfileUrl,
+    supportingResources: runtime.supportingResources,
     structuralExecutor: runtime.structuralExecutor,
     validateResource: (resource, profileUrl, version, skipEmbeddedValidation = false) => runtime.validateResource(
       resource,
@@ -52,6 +58,7 @@ export async function validateRecordsBundleEntries(
       bundleCanonicalResolver,
       recursionDepth + 1,
       skipEmbeddedValidation,
+      referenceIndexCache,
     ),
     validateNestedBundleEntries: (nestedBundle, version, nextDepth) =>
       validateRecordsBundleEntries(

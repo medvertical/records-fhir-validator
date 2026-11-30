@@ -261,13 +261,13 @@ describe('ValueSetValidator CodeSystem display fallback', () => {
     const validateCodeInCodeSystem = vi.fn().mockResolvedValue({
       valid: false,
       reason: 'code-unknown',
-      message: "Unknown code '237600007' in CodeSystem 'http://snomed.info/sct'",
+      message: "Unknown code '237600004' in CodeSystem 'http://snomed.info/sct'",
     });
 
     (validator as any).apiClient.validateCodeInCodeSystem = validateCodeInCodeSystem;
 
     const result = await validator.validateCodeInCodeSystem(
-      '237600007',
+      '237600004',
       'http://snomed.info/sct',
       'Porphyria',
     );

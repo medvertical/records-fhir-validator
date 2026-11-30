@@ -11,6 +11,11 @@ import { createMultiAspectRunner } from './multi-aspect-runner.js';
 import type { AspectResult, MultiAspectValidateResult } from './multi-aspect-types.js';
 import { shouldRunCustomRules, shouldValidateBundleEntryResources } from './validation-settings-predicates.js';
 import type { StructureDefinition } from './structure-definition-types.js';
+import { annotateIssueCausalEvidence, issueCausalBasis } from './issue-causal-evidence.js';
+import {
+  applyValidationPackIssuePolicies,
+  type ValidationPackPolicyConfig,
+} from '../validation-pack/validation-pack-policy.js';
 
 interface MultiAspectSessionRunnerOptions {
   collectedAspects: AspectResult[];
@@ -29,7 +34,10 @@ export class MultiAspectSessionPolicy {
   readonly validateBundleEntries: boolean;
   readonly runCustomRules: boolean;
 
-  constructor(settings: ValidationSettings | undefined) {
+  constructor(
+    private readonly settings: ValidationSettings | undefined,
+    private readonly validationPackPolicy?: ValidationPackPolicyConfig,
+  ) {
     this.strictnessConfig = resolveStrictnessConfig(settings);
     this.advisorRules = settings?.advisorRules ?? [];
     this.bestPracticeSeverity = settings?.bestPracticeSeverity;
@@ -50,6 +58,7 @@ export class MultiAspectSessionPolicy {
       profileUrl: options.profileUrl,
       strictness: this.strictnessConfig.strictness,
       throwIfStopped: options.throwIfStopped,
+      validationPackPolicy: this.validationPackPolicy,
     });
   }
 
@@ -58,13 +67,25 @@ export class MultiAspectSessionPolicy {
     structureDef: StructureDefinition,
     profileFallbackIssue: ValidationIssue | null,
     fhirVersion?: 'R4' | 'R5' | 'R6',
+    resource?: unknown,
   ): MultiAspectValidateResult {
     const aspects = normalizeIssuesByAspect(collectedAspects, structureDef, fhirVersion);
     if (profileFallbackIssue) {
       const profileAspect = aspects.find(aspect => aspect.aspect === 'profile');
       if (profileAspect) profileAspect.isValid = false;
     }
-    return { isValid: aspects.every(aspect => aspect.isValid), aspects, structureDef };
+    const basis = fhirVersion && resource !== undefined
+      ? issueCausalBasis(resource, structureDef, fhirVersion, this.settings)
+      : undefined;
+    return {
+      isValid: aspects.every(aspect => aspect.isValid),
+      aspects: basis ? aspects.map(aspect => ({
+        ...aspect,
+        issues: annotateIssueCausalEvidence(aspect.issues, basis),
+        ...(aspect.evidenceIssues ? { evidenceIssues: annotateIssueCausalEvidence(aspect.evidenceIssues, basis) } : {}),
+      })) : aspects,
+      structureDef,
+    };
   }
 
   applyProfileIssuePolicies(issues: ValidationIssue[]): {
@@ -76,10 +97,12 @@ export class MultiAspectSessionPolicy {
     const afterStrictness = applyStrictnessByIssueAspect(
       rawIssues, this.strictnessConfig.strictness, this.strictnessConfig.aspectSeverityFor, 'profile',
     );
-    const governed = applyAdvisorRules(afterStrictness, this.advisorRules);
+    const packGoverned = applyValidationPackIssuePolicies(afterStrictness, this.validationPackPolicy);
+    const governed = applyAdvisorRules(packGoverned.resultIssues, this.advisorRules);
+    const suppressedByPack = packGoverned.evidenceIssues.filter(issue => issue.disposition === 'suppressed');
     return {
       resultIssues: applyPublicationEscalation(governed.resultIssues, this.forPublication),
-      evidenceIssues: applyPublicationEscalation(governed.evidenceIssues, this.forPublication),
+      evidenceIssues: applyPublicationEscalation([...suppressedByPack, ...governed.evidenceIssues], this.forPublication),
     };
   }
 }

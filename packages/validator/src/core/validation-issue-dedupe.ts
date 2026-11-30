@@ -16,6 +16,80 @@ import {
   isIndexedBundleEntryResourcePath,
 } from './validation-issue-dedupe-bundle-path-utils.js';
 
+const SEVERITY_RANK: Record<string, number> = { information: 0, info: 0, warning: 1, error: 2, fatal: 3 };
+
+const INDEXED_EXTENSION_SELECTOR_RE = /(?:^|\.)(?:extension|modifierExtension)\[\d+\]/;
+const URL_EXTENSION_SELECTOR_RE = /(?:^|\.)(?:extension|modifierExtension)\[url=(?:'[^']*'|"[^"]*")\]/;
+const ANY_EXTENSION_SELECTOR_RE = /((?:^|\.)(?:extension|modifierExtension))\[(?:\d+|url=(?:'[^']*'|"[^"]*"))\]/g;
+
+function normalizeDeclaredExtensionPath(path: string): string {
+  return path.replace(ANY_EXTENSION_SELECTOR_RE, '$1');
+}
+
+function isCrossSelectorExtensionMatch(existingPath: string, incomingPath: string): boolean {
+  return (INDEXED_EXTENSION_SELECTOR_RE.test(existingPath) && URL_EXTENSION_SELECTOR_RE.test(incomingPath))
+    || (URL_EXTENSION_SELECTOR_RE.test(existingPath) && INDEXED_EXTENSION_SELECTOR_RE.test(incomingPath));
+}
+
+/** Profile-independent findings can recur at different severities across declared profile passes. */
+export function mergeDeclaredProfileIssues(existing: ValidationIssue[], incoming: ValidationIssue[]): void {
+  const identity = (issue: ValidationIssue) => issue.code === 'dom-6'
+    ? patientNarrativeDedupeKey(issue, issue.path ?? '')
+    : [issue.aspect, issue.code, issue.path, issue.message].join('\u0000');
+  const extensionIdentity = (issue: ValidationIssue) => [
+    issue.aspect,
+    issue.code,
+    normalizeDeclaredExtensionPath(issue.path ?? ''),
+    issue.message,
+  ].join('\u0000');
+  const positions = new Map(existing.map((issue, index) => [identity(issue), index]));
+  const extensionPositions = new Map<string, number[]>();
+  for (let index = 0; index < existing.length; index++) {
+    const path = existing[index].path ?? '';
+    if (!INDEXED_EXTENSION_SELECTOR_RE.test(path) && !URL_EXTENSION_SELECTOR_RE.test(path)) continue;
+    const key = extensionIdentity(existing[index]);
+    const list = extensionPositions.get(key);
+    if (list) list.push(index);
+    else extensionPositions.set(key, [index]);
+  }
+  for (const issue of incoming) {
+    const key = identity(issue);
+    let position = positions.get(key);
+    let matchedByExtensionSelector = false;
+    if (position === undefined && issue.code !== 'dom-6') {
+      const incomingPath = issue.path ?? '';
+      const candidates = extensionPositions.get(extensionIdentity(issue));
+      if (candidates) {
+        position = candidates.find(index => isCrossSelectorExtensionMatch(existing[index].path ?? '', incomingPath));
+        matchedByExtensionSelector = position !== undefined;
+      }
+    }
+    if (position === undefined) {
+      const nextIndex = existing.length;
+      positions.set(key, nextIndex);
+      const path = issue.path ?? '';
+      if (INDEXED_EXTENSION_SELECTOR_RE.test(path) || URL_EXTENSION_SELECTOR_RE.test(path)) {
+        const extKey = extensionIdentity(issue);
+        const list = extensionPositions.get(extKey);
+        if (list) list.push(nextIndex);
+        else extensionPositions.set(extKey, [nextIndex]);
+      }
+      existing.push(issue);
+    } else {
+      const current = existing[position];
+      const incomingRank = SEVERITY_RANK[issue.severity] ?? 0;
+      const currentRank = SEVERITY_RANK[current.severity] ?? 0;
+      const preferIndexedPath = matchedByExtensionSelector
+        && URL_EXTENSION_SELECTOR_RE.test(current.path ?? '')
+        && INDEXED_EXTENSION_SELECTOR_RE.test(issue.path ?? '');
+      if (incomingRank > currentRank || (incomingRank === currentRank && preferIndexedPath)) {
+        existing[position] = issue;
+        positions.set(key, position);
+      }
+    }
+  }
+}
+
 /**
  * Dedupe issues by (code, path, severity, rule). Prevents reporting the same
  * constraint violation (e.g. dom-6) multiple times when several validators
@@ -186,6 +260,13 @@ function getSemanticDedupeKey(issue: ValidationIssue, ruleKey: string): string {
     const targetId = getIssueDetails(issue)?.targetId;
     return `${issue.code}:${pathKey}:${severityKey}:${String(targetId ?? issue.message)}`;
   }
+  if (issue.code === 'narrative-url-invalid' || issue.code === 'narrative-forbidden-content') {
+    const details = getIssueDetails(issue);
+    const identity = details?.occurrenceIndex !== undefined
+      ? `${String(details.occurrenceIndex)}:${String(details.url ?? issue.message)}`
+      : String(details?.url ?? details?.pattern ?? issue.message);
+    return `${issue.code}:${pathKey}:${severityKey}:${identity}`;
+  }
   // Reference target validation can legitimately produce two findings at the
   // same Reference element: the declared Reference.type may be disallowed,
   // and the resolved target may independently disagree with that declaration.
@@ -194,6 +275,7 @@ function getSemanticDedupeKey(issue: ValidationIssue, ruleKey: string): string {
     const allowedTargets = Array.isArray(details?.allowedTargets)
       ? details.allowedTargets.join('|')
       : '';
+    const hasUrlExtensionPath = URL_EXTENSION_SELECTOR_RE.test(issue.path ?? '');
     return [
       issue.code,
       pathKey,
@@ -202,6 +284,7 @@ function getSemanticDedupeKey(issue: ValidationIssue, ruleKey: string): string {
       details?.actualTarget ?? '',
       details?.declaredTargetType ?? '',
       allowedTargets,
+      ...(hasUrlExtensionPath && typeof details?.reference === 'string' ? [details.reference] : []),
     ].join(':');
   }
   // A required child can be discovered both by the structural snapshot walk
@@ -232,5 +315,6 @@ function getCardinalityDedupeKey(
   const details = getIssueDetails(issue);
   const expectedMin = details?.expectedMin ?? details?.min ?? '';
   const actualCount = details?.actualCount ?? details?.actual ?? '';
-  return `${issue.code}:${pathKey}:${severityKey}:${expectedMin}:${actualCount}`;
+  const alternativeProfile = typeof details?.alternativeProfile === 'string' ? `:${details.alternativeProfile}` : '';
+  return `${issue.code}:${pathKey}:${severityKey}:${expectedMin}:${actualCount}${alternativeProfile}`;
 }

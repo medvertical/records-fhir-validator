@@ -43,7 +43,7 @@ export async function scanCacheDirectory(
     const deduplicateEnabled = process.env.FHIR_DEDUPLICATE_PACKAGES !== 'false';
 
     // 1. Try to load from persistent index first
-    if (!hasVersionPins) {
+    if (!hasVersionPins && !options.indexWriter) {
       const cachedProfiles = await loadFromPersistentIndex(sourcePath, { deduplicatePackages: deduplicateEnabled });
       if (cachedProfiles) {
         // Index is valid - use cached profiles
@@ -55,7 +55,7 @@ export async function scanCacheDirectory(
         logger.info(`[SDLoader] ⚡ Loaded ${profilesAdded} profiles from persistent index in ${elapsed}ms`);
         return cachedProfiles.size; // Return approximate package count
       }
-    } else {
+    } else if (hasVersionPins) {
       logger.info(
         '[SDLoader] Skipping persistent index; package version pins are active',
         sensitiveValueMetadata(sourcePath),

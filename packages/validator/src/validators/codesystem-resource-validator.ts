@@ -9,6 +9,11 @@ import {
   isAbsoluteUri,
   isHl7Url,
 } from './terminology-resource-utils.js';
+import {
+  validateCodeSystemClassifiedWith,
+  validateCodeSystemExtraPropertyRules,
+  validateCodeSystemSupplementRules,
+} from './codesystem-supplement-rules.js';
 import { ValueSetCache } from './valueset-cache.js';
 
 type FhirRecord = Record<string, unknown>;
@@ -31,6 +36,8 @@ export function validateCodeSystemResource(
   return [
     ...validateCodeSystemCaseSensitive(codeSystem, 'CodeSystem', 'CodeSystem', hl7),
     ...validateCodeSystemSupplementContent(codeSystem),
+    ...validateCodeSystemClassifiedWith(codeSystem),
+    ...validateCodeSystemSupplementRules(codeSystem, cache),
     ...validateCompleteCodeSystem(codeSystem),
     ...validateHl7ConceptDefinitions(
       codeSystem,
@@ -39,6 +46,7 @@ export function validateCodeSystemResource(
       hl7,
     ),
     ...validateCodeSystemPropertyDeclarations(codeSystem, fhirVersion),
+    ...validateCodeSystemExtraPropertyRules(codeSystem, cache, hl7),
     ...validateConceptPropertyValueCodes(codeSystem, 'CodeSystem.concept', cache),
   ];
 }
@@ -84,10 +92,10 @@ function validateCodeSystemCaseSensitive(
   resourceType: string,
   hl7: boolean,
 ): ValidationIssue[] {
+  if (codeSystem.content === 'supplement' || getString(codeSystem.supplements)) return [];
   const contentDefinesCodes =
     codeSystem.content === 'complete'
-    || codeSystem.content === 'example'
-    || codeSystem.content === 'supplement';
+    || codeSystem.content === 'example';
   const caseSensitivePresent =
     codeSystem.caseSensitive !== undefined
     && codeSystem.caseSensitive !== null;
@@ -260,7 +268,7 @@ function validateConceptPropertyValueCodes(
       if (!system || !code) continue;
 
       const targetCodeSystem = getCachedCodeSystem(system, cache);
-      if (!targetCodeSystem || codeSystemHasCode(targetCodeSystem, code)) continue;
+      if (!targetCodeSystem || targetCodeSystem.content !== 'complete' || codeSystemHasCode(targetCodeSystem, code)) continue;
 
       const version = getString(targetCodeSystem.version) ?? 'null';
       const path = `${node.path}.property[${index}].value.ofType(Coding).code`;

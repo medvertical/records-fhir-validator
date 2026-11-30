@@ -48,6 +48,7 @@ const RELATIVE_FHIR_TYPE_CODE_PATH_SUFFIXES = [
     '.observationRequirement.type',
     '.observationResultRequirement.type',
     '.data.type',
+    '.select.column.type',
 ];
 
 const CANONICAL_REFERENCE_PATH_SUFFIXES = [

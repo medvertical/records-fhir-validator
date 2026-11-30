@@ -147,10 +147,7 @@ export function getParentPath(path: string): string | null {
  * isRootElement('Patient.communication.language', 'Patient') // false
  */
 export function isRootElement(path: string, resourceType: string): boolean {
-  const parts = path.split('.');
-
-  // Root element: ResourceType.element (exactly 2 parts)
-  return parts.length === 2 && parts[0] === resourceType;
+  return path.startsWith(resourceType + '.') && path.indexOf('.', resourceType.length + 1) === -1;
 }
 
 /**

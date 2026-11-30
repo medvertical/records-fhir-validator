@@ -1,6 +1,8 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { captureValidationDependency } from '../validation-dependency-snapshot.js';
+import { captureValidationDependency, PROFILE_REFERENCE_FALLBACK_INVENTORY } from '../validation-dependency-snapshot.js';
+import { preparedMetadataKey } from '../validation-dependency-encoding.js';
+import { requirePreparedPackageCatalogVerification } from './package-catalog-preparation.js';
 import { readStablePackageFile } from '../package/package-file-read-authority.js';
 import { readProfileFileResult } from './sd-loader-package-profile-reader.js';
 import { readFallbackInventory, type ProfileDescriptor } from './profile-reference-fallback-catalog.js';
@@ -22,6 +24,11 @@ type PackageIndex = { status: 'read'; files: IndexDeclaration[]; boundary: strin
 
 function capture<T>(operation: string, directory: string, read: () => Promise<T>, owner?: ProfileReferenceCaptureOwner) {
   return captureValidationDependency('profile', operation, path.resolve(directory), read, owner?.reuseScope, owner?.currentScope);
+}
+
+function attestProfileReferenceFallbackInventory(directory: string, owner?: ProfileReferenceCaptureOwner): void {
+  const key = preparedMetadataKey(PROFILE_REFERENCE_FALLBACK_INVENTORY, path.resolve(directory));
+  requirePreparedPackageCatalogVerification(key, owner?.reuseScope);
 }
 
 /** Actual index misses still inspect unindexed content; neither absence nor unreadability is inferred from the index. */
@@ -96,23 +103,28 @@ async function readIndexedReference(
 async function readFallbackReference(
   directory: string, canonical: string, family: FhirVersionFamily, owner?: ProfileReferenceCaptureOwner, expectedBoundary?: string, identityOnly = false,
 ): Promise<PackageReference> {
-  const inventory = await capture('profile-reference-fallback-inventory', directory, () => readFallbackInventory(directory), owner);
+  const inventory = await capture(PROFILE_REFERENCE_FALLBACK_INVENTORY, directory, () => readFallbackInventory(directory), owner);
   if (inventory.status === 'unavailable') return inventory;
   if (expectedBoundary !== undefined && inventory.boundary !== expectedBoundary) return { status: 'unavailable', cause: 'source-changed' };
   let selected: ProfileDescriptor | null = null;
   for (const candidate of inventory.profiles) {
     if (matchesReferenceIdentity(candidate.sd, canonical, family, identityOnly)) selected = selectBetterUnversionedProfile(selected, candidate);
   }
-  if (!selected) return { status: 'absent' };
+  if (!selected) {
+    attestProfileReferenceFallbackInventory(directory, owner);
+    return { status: 'absent' };
+  }
   const descriptor = selected;
   // Retain compact identities, then verify the chosen bytes against the scan before returning the full definition.
-  return captureValidationDependency('profile', 'profile-reference-fallback-definition',
+  const reference = await captureValidationDependency<PackageReference>('profile', 'profile-reference-fallback-definition',
     [path.resolve(directory), inventory.boundary, descriptor.filename, descriptor.sha256], async () => {
       const result = await readProfileFileResult(directory, descriptor.filename, inventory.boundary);
       if (result.status === 'unavailable') return result;
       if (result.status !== 'read' || result.sha256 !== descriptor.sha256) return { status: 'unavailable', cause: 'source-changed' };
       return { status: 'found', profile: result.profile, filename: descriptor.filename };
     }, owner?.reuseScope, owner?.currentScope);
+  if (reference.status === 'found') attestProfileReferenceFallbackInventory(directory, owner);
+  return reference;
 }
 
 async function readExampleDirectory(directory: string): Promise<{ status: 'found'; directory: string; rootBoundary: string; boundary: string }

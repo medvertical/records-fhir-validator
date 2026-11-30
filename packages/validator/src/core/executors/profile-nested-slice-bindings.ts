@@ -2,19 +2,13 @@ import type { ElementDefinition, StructureDefinition } from '../structure-defini
 import { codingMatchesBindingCodes } from '../../validators/slice-binding-code-matching.js';
 import { normalizeCodes } from '../../validators/slice-info-input.js';
 
-/**
- * An enclosing slice whose discriminator element fixes no value is told apart
- * by a required binding, as the reference validator tells it (CH Lab's CBC
- * names its RDW component by a value set alone). The scoping that reads the
- * codes is synchronous, so they are loaded beforehand; every validation
- * replaces what an earlier one loaded for the same profile.
- */
-const codesByProfile = new WeakMap<StructureDefinition, Map<string, Set<string>>>();
+export type NestedSliceBindings = ReadonlyMap<string, Set<string>>;
 
+/** Prepare required binding codes for the current evaluation and terminology context. */
 export async function prepareNestedSliceBindings(
   structureDef: StructureDefinition,
   loadCodes: (valueSet: string) => Promise<string[] | null>,
-): Promise<void> {
+): Promise<NestedSliceBindings> {
   const codes = new Map<string, Set<string>>();
   for (const valueSet of enclosingBindingValueSets(structureDef.snapshot?.element ?? [])) {
     try {
@@ -24,7 +18,7 @@ export async function prepareNestedSliceBindings(
       // A value set that cannot be expanded leaves the slice undecided.
     }
   }
-  codesByProfile.set(structureDef, codes);
+  return codes;
 }
 
 /**
@@ -35,12 +29,12 @@ export async function prepareNestedSliceBindings(
  * a single value only: an item with two codings there is in no such slice.
  */
 export function bindingDiscriminatorPredicate(
-  structureDef: StructureDefinition,
+  bindings: NestedSliceBindings | undefined,
   constraintElements: ElementDefinition[],
   readValue: (item: unknown) => unknown,
 ): ((item: unknown) => boolean) | null {
   const valueSet = requiredValueSet(constraintElements.find(element => !element.slicing));
-  const codes = valueSet ? codesByProfile.get(structureDef)?.get(valueSet) : undefined;
+  const codes = valueSet ? bindings?.get(valueSet) : undefined;
   if (!codes) return null;
   return item => {
     const values = [readValue(item) ?? []].flat();

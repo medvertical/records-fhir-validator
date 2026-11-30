@@ -145,6 +145,31 @@ function observeSiblingResolver(validator: RecordsValidator, list: unknown) {
   return resolved;
 }
 describe('single-resource recursive profile conformance', () => {
+  it('retains the admitted immutable snapshot through the single-resource aspect orchestrator', async () => withValidator(async (validator, settings) => {
+    const sha256 = 'a'.repeat(64), scopes: unknown[] = [];
+    settings.terminologyResolution = { ...settings.terminologyResolution, snapshot: { sha256 } };
+    setProfileSource({
+      assertTerminologySnapshot: async (_settings, context) => {
+        expect(context).toMatchObject({ organizationId: 7, serverId: 11, terminologySnapshotSha256: sha256 });
+      },
+      assertSnapshotProfile: async () => {}, assertSnapshotProfileClaims: async () => {},
+      isSnapshotProfileUnavailable: async () => false,
+      resolveProfile: async url => [...profiles(), ...coreProfiles()].find(profile => profile.url === url.split('|')[0]) ?? null,
+    });
+    const components = Reflect.get(validator, 'components') as { terminologyExecutor: {
+      withSourceContext: (scope: unknown, run: () => unknown) => unknown;
+    } };
+    const execute = components.terminologyExecutor.withSourceContext.bind(components.terminologyExecutor);
+    vi.spyOn(components.terminologyExecutor, 'withSourceContext').mockImplementation((scope, run) => {
+      scopes.push(scope); return execute(scope, run);
+    });
+    await expect(validator.validate({ resourceType: 'Patient', identifier: [{ value: 'synthetic' }] }, patientUrl, 'R4', settings,
+      undefined, undefined, 7, 11)).resolves.toEqual(expect.any(Array));
+    expect(scopes.length).toBeGreaterThan(0);
+    expect(scopes.every(scope => scope && typeof scope === 'object'
+      && Reflect.get(scope, 'terminologySnapshotSha256') === sha256)).toBe(true);
+  }));
+
   it('proves a nested target failure despite independently incomplete terminology', async () => withValidator(async (validator, settings) => {
     const { bundle, patient, composition } = fixture(false);
     const observed = observe(validator, bundle);

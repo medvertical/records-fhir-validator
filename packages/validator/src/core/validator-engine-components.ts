@@ -45,6 +45,7 @@ export function createRecordsValidatorComponents(
     bestPracticeValidator: execution.bestPracticeValidator,
     anomalyDetector: execution.anomalyDetector,
     questionnaireRegistry: execution.questionnaireRegistry,
+    supportingResources: execution.supportingResources,
     sdFHIRPathExecutor: core.sdFHIRPathExecutor,
     terminologyResourceValidator: core.terminologyResourceValidator,
     profileAdministration: administration.profileAdministration,

@@ -2,7 +2,15 @@ import type { VersionAlgorithm } from './types.js';
 
 const SEMVER_REGEX = /^(\d+)\.(\d+)\.(\d+)(?:-([a-zA-Z0-9.-]+))?(?:\+[a-zA-Z0-9.-]+)?$/;
 const INTEGER_REGEX = /^\d{6,}$/;
+const DIGITS_REGEX = /^\d+$/;
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+const ALGORITHM_PRECEDENCE: Record<VersionAlgorithm, number> = {
+  alphabetic: 0,
+  integer: 1,
+  date: 2,
+  semver: 3,
+};
 
 export function detectVersionAlgorithm(version: string): VersionAlgorithm {
   if (SEMVER_REGEX.test(version)) return 'semver';
@@ -12,25 +20,59 @@ export function detectVersionAlgorithm(version: string): VersionAlgorithm {
 }
 
 export function compareVersions(a: string, b: string, algorithm?: VersionAlgorithm): number {
-  const algo = algorithm ?? detectVersionAlgorithm(a);
+  if (a === b) return 0;
 
+  if (!algorithm) {
+    const algoA = detectVersionAlgorithm(a);
+    const algoB = detectVersionAlgorithm(b);
+    if (algoA !== algoB) {
+      return ALGORITHM_PRECEDENCE[algoA] - ALGORITHM_PRECEDENCE[algoB];
+    }
+    return compareWithAlgorithm(a, b, algoA);
+  }
+
+  return compareWithAlgorithm(a, b, algorithm);
+}
+
+function compareWithAlgorithm(a: string, b: string, algo: VersionAlgorithm): number {
   switch (algo) {
     case 'semver':
       return compareSemver(a, b);
     case 'integer':
-      return Number(a) - Number(b);
+      return compareInteger(a, b);
     case 'date':
-      return new Date(a).getTime() - new Date(b).getTime();
+      return compareDate(a, b);
     case 'alphabetic':
       return a.localeCompare(b);
   }
+}
+
+function compareInteger(a: string, b: string): number {
+  const validA = DIGITS_REGEX.test(a);
+  const validB = DIGITS_REGEX.test(b);
+  if (!validA && !validB) return a.localeCompare(b);
+  if (validA !== validB) return validA ? 1 : -1;
+  const diff = BigInt(a) - BigInt(b);
+  return diff < 0n ? -1 : diff > 0n ? 1 : 0;
+}
+
+function compareDate(a: string, b: string): number {
+  const timeA = DATE_REGEX.test(a) ? Date.parse(`${a}T00:00:00Z`) : Number.NaN;
+  const timeB = DATE_REGEX.test(b) ? Date.parse(`${b}T00:00:00Z`) : Number.NaN;
+  const validA = Number.isFinite(timeA);
+  const validB = Number.isFinite(timeB);
+  if (!validA && !validB) return a.localeCompare(b);
+  if (validA !== validB) return validA ? 1 : -1;
+  return timeA - timeB;
 }
 
 function compareSemver(a: string, b: string): number {
   const matchA = a.match(SEMVER_REGEX);
   const matchB = b.match(SEMVER_REGEX);
 
-  if (!matchA || !matchB) return a.localeCompare(b);
+  if (!matchA && !matchB) return a.localeCompare(b);
+  if (Boolean(matchA) !== Boolean(matchB)) return matchA ? 1 : -1;
+  if (!matchA || !matchB) return 0;
 
   const major = Number(matchA[1]) - Number(matchB[1]);
   if (major !== 0) return major;
@@ -80,6 +122,5 @@ export function selectHighestVersion(versions: string[]): string | undefined {
   if (versions.length === 0) return undefined;
   if (versions.length === 1) return versions[0];
 
-  const algo = detectVersionAlgorithm(versions[0]);
-  return [...versions].sort((a, b) => compareVersions(b, a, algo))[0];
+  return [...versions].sort((a, b) => compareVersions(b, a))[0];
 }

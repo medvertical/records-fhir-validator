@@ -1,7 +1,7 @@
 import { copyNestedElementProfileSources } from './element-profile-reference-provenance.js';
 import { parsePackageDirName, type PackageRef } from './canonical-pin-store.js';
 
-interface ProfileIdentity {
+export interface ProfileIdentity {
   url?: string;
   version?: string;
 }

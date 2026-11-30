@@ -16,6 +16,7 @@ interface Control {
   edition?: string;
   alternative?: 'true' | 'missing';
   requestedEdition?: string;
+  unprofiled?: boolean;
 }
 
 async function run(control: Control) {
@@ -26,12 +27,18 @@ async function run(control: Control) {
   const type = { type: 'type' as const, path: discriminatorPath };
   const profile = { type: 'profile' as const, path: discriminatorPath };
   const profiles = [canonical('A') + (control.requestedEdition ? `|${control.requestedEdition}` : ''), ...(control.alternative ? [canonical('B')] : [])];
-  const typeSpec = [{ code: control.sliceType ?? 'Composition', profile: profiles }];
+  const typeSpec = [{ code: control.sliceType ?? 'Composition', ...(control.unprofiled ? {} : { profile: profiles }) }];
   const definition: StructureDefinition = { resourceType: 'StructureDefinition', url: canonical('host'), name: 'CompositeHost', status: 'active', kind: 'resource', abstract: false, type: hostType, snapshot: { element: [
     { id: hostType, path: hostType, min: 0, max: '*' },
     { id: groupPath, path: groupPath, min: 0, max: '*', type: [{ code: thisPath ? 'Resource' : 'BackboneElement' }], slicing: { discriminator: control.order === 'profile-first' ? [profile, type] : [type, profile], rules: 'closed' } },
     { id: `${groupPath}:A`, path: groupPath, sliceName: 'A', min: 1, max: '1', ...(thisPath ? { type: typeSpec } : {}) },
     ...(!thisPath ? [{ id: `${groupPath}:A.resource`, path: `${groupPath}.resource`, min: 1, max: '1', type: typeSpec }] : []),
+    ...(control.unprofiled ? [
+      { id: `${groupPath}:B`, path: groupPath, sliceName: 'B', min: 0, max: '*',
+        ...(thisPath ? { type: [{ code: 'Organization', profile: [canonical('B')] }] } : {}) },
+      ...(!thisPath ? [{ id: `${groupPath}:B.resource`, path: `${groupPath}.resource`, min: 1, max: '1',
+        type: [{ code: 'Organization', profile: [canonical('B')] }] }] : []),
+    ] : []),
   ] } };
   const target = { resourceType: control.targetType ?? 'Composition', ...(control.claim ? { meta: { profile: [canonical('A')] } } : {}) };
   const elements = thisPath ? [target] : [{ resource: target }];
@@ -39,7 +46,8 @@ async function run(control: Control) {
   const calls: { sameTarget: boolean; canonical: string }[] = [];
   const resolve = async (url: string): Promise<StructureDefinition | null> => {
     if (url === canonical('B') && control.alternative === 'missing') return null;
-    return { resourceType: 'StructureDefinition', url: url.split('|')[0], version: control.edition ?? '2', name: 'CompositeTarget', status: 'active', kind: 'resource', abstract: false, type: target.resourceType, fhirVersion: control.family ?? '4.0.1', snapshot: { element: [{ id: target.resourceType, path: target.resourceType, min: 0, max: '*' }] } };
+    const resourceType = control.unprofiled && url === canonical('B') ? 'Organization' : target.resourceType;
+    return { resourceType: 'StructureDefinition', url: url.split('|')[0], version: control.edition ?? '2', name: 'CompositeTarget', status: 'active', kind: 'resource', abstract: false, type: resourceType, fhirVersion: control.family ?? '4.0.1', snapshot: { element: [{ id: resourceType, path: resourceType, min: 0, max: '*' }] } };
   };
   const validator = new SlicingValidator({ valueSetLoader: { loadValueSet: async () => null } });
   validator.setTypeProfileResolver(resolve);
@@ -71,6 +79,10 @@ describe('same-path direct TYPE and PROFILE conjunction', () => {
     ['wrong business edition remains unknown', { requestedEdition: '2', edition: '1', verdict: true }, { min: false, closed: false, incomplete: true }],
     ['OR true then type conjunction', { alternative: 'true', verdict: false }, { min: false, closed: false, incomplete: false }],
     ['OR false plus unavailable then type conjunction', { alternative: 'missing', verdict: false }, { min: false, closed: false, incomplete: true }],
+    ['concrete unprofiled type needs no profile verdict', { unprofiled: true }, { min: false, closed: false, incomplete: false }],
+    ['unprofiled type with reversed discriminators', { unprofiled: true, order: 'profile-first' }, { min: false, closed: false, incomplete: false }],
+    ['unprofiled contained resource type', { unprofiled: true, path: '$this' }, { min: false, closed: false, incomplete: false }],
+    ['unprofiled type still rejects another resource kind', { unprofiled: true, targetType: 'Patient' }, { min: true, closed: true, incomplete: false }],
   ] as const)('%s', async (_name, control, expected) => {
     expect(await run(control)).toMatchObject({ ...expected, samePhysicalTarget: true });
   });

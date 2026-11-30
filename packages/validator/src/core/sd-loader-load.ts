@@ -14,7 +14,7 @@ import { logger } from '../logger.js';
 import type { StructureDefinition } from './structure-definition-types.js';
 import type { ProfileSourcesConfig, ValidationSettings } from '@records-fhir/validation-types';
 import type { ProfileSourceContext } from '../persistence/index.js';
-import { loadFromLocalCache } from './sd-loader-filesystem.js';
+import { loadFromLocalCache, needsPreparationBasisRefresh } from './sd-loader-filesystem.js';
 import { loadExampleFolderProfile } from './sd-loader-example-profiles.js';
 import { checkDatabaseCache } from './sd-loader-db-cache.js';
 import { attemptAutoDownload, isPublicProfile, type AutoDownloadState } from './sd-loader-auto-download.js';
@@ -38,6 +38,7 @@ import {
 
 export interface LoadProfileContext {
   availableProfiles: Set<string>;
+  lazyPackageLookup?: boolean;
   packageSources: string[];
   cache: Map<string, StructureDefinition>;
   profileLoadPromises: Map<string, Promise<StructureDefinition | null>>;
@@ -56,6 +57,8 @@ export interface LoadProfileContext {
   refreshHostProfile?: boolean;
   /** Legacy top-level loads keep null on failure; referenced definitions retain incomplete authority. */
   retainUnavailableFailures?: boolean;
+  /** Tenant-owned module/pack runtimes with pinned package aliases resolve directly from their pinned package store. */
+  bypassScopedLookup?: boolean;
   externalProfileCacheKeys?: ReadonlySet<string>;
   autoDownloadState: AutoDownloadState;
   packageProfileIndexCache?: PackageProfileIndexCache;
@@ -72,9 +75,6 @@ export async function loadProfile(
   fhirVersion: 'R4' | 'R5' | 'R6' = 'R4',
 ): Promise<StructureDefinition | null> {
   try {
-    // OPTIMIZATION: Skip filesystem scanning entirely - rely on DB cache + auto-download
-    // Filesystem scans are extremely slow (30s for 36 packages with 1000+ profiles)
-    // DB cache is fast (2ms) and auto-download handles missing profiles (20s timeout)
     // Canonical pinning: if the URL is unversioned and we have a pinned
     // resolution, redirect to the versioned form. This makes runtime
     // resolution deterministic regardless of which packages are loaded.
@@ -128,47 +128,43 @@ export async function loadProfile(
     // Check in-memory cache first (version-specific)
     const cached = policyAllowsCaching(ctx) ? ctx.cache.get(cacheKey) : undefined;
     if (cached && matchesRequest(cached) && (!ctx.refreshHostProfile || ctx.externalProfileCacheKeys?.has(cacheKey))) {
-      logger.debug('[SDLoader] Loading profile from in-memory cache', profileCanonicalMetadata(resolvedUrl));
-      return cached;
+      return await refreshCachedProfileIfNeeded(ctx, cached, cacheKey, resolvedUrl, fhirVersion, matchesRequest);
     }
     if (cached && policyAllowsCaching(ctx)) ctx.cache.delete(cacheKey);
 
-    // Check database cache (from ProfileResolver downloads)
-    const dbCachedProfile = await checkDatabaseCache(
-      resolvedUrl,
-      fhirVersion,
-      ctx.profileSourceContext,
-    );
-    if (dbCachedProfile && matchesRequest(dbCachedProfile)) {
-      // Cache it in memory with version-specific key
-      const sanitized = sanitizeProfile(dbCachedProfile);
+    // Check database cache (from ProfileResolver downloads); when a pinned module
+    // or pack runtime bypasses scoped lookup, local package sources run first so
+    // package provenance stays attached, falling back to ProfileSource if absent on disk.
+    if (!ctx.bypassScopedLookup) {
+      const dbCachedProfile = await checkDatabaseCache(
+        resolvedUrl,
+        fhirVersion,
+        ctx.profileSourceContext,
+      );
+      if (dbCachedProfile && matchesRequest(dbCachedProfile)) {
+        const sanitized = sanitizeProfile(dbCachedProfile);
+        if (policyAllowsCaching(ctx)) {
+          ctx.cache.set(cacheKey, sanitized);
+          ctx.availableProfiles.add(resolvedUrl);
+          if (lookupUrl !== resolvedUrl) ctx.availableProfiles.add(lookupUrl);
+        }
+        return sanitized;
+      }
+    }
+
+    const knownLocalProfile = [url, lookupUrl, resolvedUrl].some(canonical => ctx.availableProfiles.has(canonical));
+    const publicProfile = isPublicProfile(lookupUrl);
+    if (!publicProfile && !knownLocalProfile && !ctx.lazyPackageLookup) {
+      if (!ctx.bypassScopedLookup) return null;
+      const fallbackProfile = await checkDatabaseCache(resolvedUrl, fhirVersion, ctx.profileSourceContext);
+      if (!fallbackProfile || !matchesRequest(fallbackProfile)) return null;
+      const sanitized = sanitizeProfile(fallbackProfile);
       if (policyAllowsCaching(ctx)) {
         ctx.cache.set(cacheKey, sanitized);
         ctx.availableProfiles.add(resolvedUrl);
-        if (lookupUrl !== resolvedUrl) ctx.availableProfiles.add(lookupUrl);
       }
       return sanitized;
     }
-
-    // Skip scanning for private profiles UNLESS they're in availableProfiles
-    const isInBundledProfiles = ctx.availableProfiles.has(url) ||
-      ctx.availableProfiles.has(lookupUrl) ||
-      ctx.availableProfiles.has(resolvedUrl);
-    const publicProfile = isPublicProfile(lookupUrl);
-
-    if (!publicProfile && !isInBundledProfiles) {
-      logger.debug('[SDLoader] Skipping filesystem/auto-download for private profile', profileCanonicalMetadata(url));
-      return null;
-    }
-
-    if (!publicProfile && isInBundledProfiles) {
-      logger.debug('[SDLoader] Bundled profile will load from filesystem', profileCanonicalMetadata(url));
-    }
-
-    // OPTIMIZATION: Filesystem scanning disabled entirely
-    // Filesystem scans are too slow (30s+ for 36 packages with 1000+ profiles)
-    // DB cache (2ms) + auto-download (20s timeout) is much faster
-    logger.debug('[SDLoader] Filesystem scan skipped by policy', profileCanonicalMetadata(url));
 
     // A legacy load may resolve failure as null; it cannot own a reference's completeness receipt.
     const pendingKey = ctx.retainUnavailableFailures ? `${cacheKey}:reference-authority` : cacheKey;
@@ -178,7 +174,7 @@ export async function loadProfile(
       return loaded && matchesRequest(loaded) ? loaded : null;
     }
 
-    const loadPromise = loadProfileFromKnownSources(ctx, url, lookupUrl, resolvedUrl, cacheKey, fhirVersion).finally(() => {
+    const loadPromise = loadProfileFromKnownSources(ctx, url, resolvedUrl, cacheKey, fhirVersion, { knownLocalProfile, publicProfile }).finally(() => {
       if (ctx.profileLoadPromises.get(pendingKey) === loadPromise) {
         ctx.profileLoadPromises.delete(pendingKey);
       }
@@ -186,7 +182,19 @@ export async function loadProfile(
 
     if (policyAllowsCaching(ctx)) ctx.profileLoadPromises.set(pendingKey, loadPromise);
     const loaded = await loadPromise;
-    return loaded && matchesRequest(loaded) ? loaded : null;
+    if (loaded && matchesRequest(loaded)) return loaded;
+    if (ctx.bypassScopedLookup) {
+      const fallbackProfile = await checkDatabaseCache(resolvedUrl, fhirVersion, ctx.profileSourceContext);
+      if (fallbackProfile && matchesRequest(fallbackProfile)) {
+        const sanitized = sanitizeProfile(fallbackProfile);
+        if (policyAllowsCaching(ctx)) {
+          ctx.cache.set(cacheKey, sanitized);
+          ctx.availableProfiles.add(resolvedUrl);
+        }
+        return sanitized;
+      }
+    }
+    return null;
 
   } catch (error: unknown) {
     if (ctx.retainUnavailableFailures && error instanceof ProfileReferenceUnavailableError) throw error;
@@ -204,6 +212,9 @@ async function resolveScopedProfile(
   url: string,
   fhirVersion: 'R4' | 'R5' | 'R6',
 ): Promise<StructureDefinition | null | undefined> {
+  if (ctx.bypassScopedLookup) {
+    return undefined;
+  }
   const context = ctx.profileSourceContext;
   if (!isTenantScopedProfileRequest(url, context)) {
     return undefined;
@@ -227,18 +238,13 @@ function hasExplicitCanonicalVersion(url: string): boolean {
 async function loadProfileFromKnownSources(
   ctx: LoadProfileContext,
   url: string,
-  lookupUrl: string,
   resolvedUrl: string,
   cacheKey: string,
   fhirVersion: 'R4' | 'R5' | 'R6',
+  { knownLocalProfile, publicProfile }: { knownLocalProfile: boolean; publicProfile: boolean },
 ): Promise<StructureDefinition | null> {
-  const shouldTryFilesystem =
-    ctx.availableProfiles.has(url) ||
-    ctx.availableProfiles.has(lookupUrl) ||
-    ctx.availableProfiles.has(resolvedUrl) ||
-    hasExplicitCanonicalVersion(resolvedUrl);
-
-  if (shouldTryFilesystem) {
+  // A cold module has no inventory entries until it looks up a canonical.
+  if (ctx.lazyPackageLookup || knownLocalProfile || hasExplicitCanonicalVersion(resolvedUrl)) {
     logger.debug('[SDLoader] Loading profile from filesystem', profileCanonicalMetadata(url));
     const sd = await loadFromLocalCache(
       resolvedUrl,
@@ -255,7 +261,7 @@ async function loadProfileFromKnownSources(
       return sanitized;
     }
 
-    logger.warn('[SDLoader] Available profile failed to load', profileCanonicalMetadata(url));
+    if (knownLocalProfile) logger.warn('[SDLoader] Available profile failed to load', profileCanonicalMetadata(url));
   }
 
   const exampleProfile = await loadExampleFolderProfile(resolvedUrl, ctx.packageSources, fhirVersion);
@@ -265,7 +271,7 @@ async function loadProfileFromKnownSources(
     return sanitized;
   }
 
-  if (ctx.autoDownload) {
+  if (publicProfile && ctx.autoDownload) {
     const downloadedProfile = await attemptAutoDownload(resolvedUrl, {
       registryClient: ctx.registryClient,
       packageDownloader: ctx.packageDownloader,
@@ -301,4 +307,31 @@ async function loadProfileFromKnownSources(
 
 function policyAllowsCaching(ctx: LoadProfileContext): boolean {
   return ctx.canCache?.() ?? true;
+}
+
+async function refreshCachedProfileIfNeeded(
+  ctx: LoadProfileContext,
+  cached: StructureDefinition,
+  cacheKey: string,
+  resolvedUrl: string,
+  fhirVersion: 'R4' | 'R5' | 'R6',
+  matchesRequest: (profile: StructureDefinition) => boolean,
+): Promise<StructureDefinition> {
+  if (!ctx.externalProfileCacheKeys?.has(cacheKey) && needsPreparationBasisRefresh(cached)) {
+    const refreshed = await loadFromLocalCache(
+      resolvedUrl,
+      ctx.packageSources,
+      fhirVersion,
+      ctx.packageVersionPins,
+      ctx.packageProfileIndexCache,
+      ctx.selectedCorePackageId,
+    );
+    if (refreshed && matchesRequest(refreshed)) {
+      const sanitized = sanitizeProfile(refreshed);
+      if (policyAllowsCaching(ctx)) ctx.cache.set(cacheKey, sanitized);
+      return sanitized;
+    }
+  }
+  logger.debug('[SDLoader] Loading profile from in-memory cache', profileCanonicalMetadata(resolvedUrl));
+  return cached;
 }

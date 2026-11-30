@@ -37,7 +37,55 @@ describe('aggregateRemoteCodeSystemBudgetIssues', () => {
     expect(aggregated[0].details).not.toHaveProperty('code');
     expect(aggregated[0].details).not.toHaveProperty('display');
   });
+
+  it('keeps a single snapshot-unavailable issue path-specific and aggregates 2+ for the same system', () => {
+    const single = [snapshotUnavailableIssue('2.16.840.1.113883.3.1937.777.24.5.3.6', 'Consent.provision.provision[0].code[0].coding[0].code')];
+    expect(aggregateRemoteCodeSystemBudgetIssues(single)).toEqual(single);
+
+    const repeated = [
+      snapshotUnavailableIssue('2.16.840.1.113883.3.1937.777.24.5.3.6', 'Consent.provision.provision[0].code[0].coding[0].code'),
+      snapshotUnavailableIssue('2.16.840.1.113883.3.1937.777.24.5.3.1', 'Consent.provision.provision[2].code[0].coding[0].code'),
+    ];
+    const aggregated = aggregateRemoteCodeSystemBudgetIssues(repeated);
+    expect(aggregated).toHaveLength(1);
+    expect(aggregated[0]).toMatchObject({
+      aspect: 'terminology',
+      severity: 'information',
+      code: 'terminology-codesystem-unverified',
+      path: 'Consent.provision.provision[0].code[0].coding[0].code',
+      details: {
+        system: 'urn:oid:2.16.840.1.113883.3.1937.777.24.5.3',
+        reason: 'snapshot-unavailable',
+        count: 2,
+        sampleCodes: ['2.16.840.1.113883.3.1937.777.24.5.3.6', '2.16.840.1.113883.3.1937.777.24.5.3.1'],
+        samplePaths: [
+          'Consent.provision.provision[0].code[0].coding[0].code',
+          'Consent.provision.provision[2].code[0].coding[0].code',
+        ],
+      },
+    });
+    expect(aggregated[0].message).toContain("CodeSystem 'urn:oid:2.16.840.1.113883.3.1937.777.24.5.3'");
+    expect(aggregated[0].message).toContain('2 codes were not verified');
+    expect(aggregated[0].details).not.toHaveProperty('code');
+  });
 });
+
+function snapshotUnavailableIssue(code: string, path: string): ValidationIssue {
+  return issue({
+    aspect: 'terminology',
+    severity: 'information',
+    code: 'terminology-codesystem-unverified',
+    message: `The selected terminology snapshot has no complete authority for CodeSystem 'urn:oid:2.16.840.1.113883.3.1937.777.24.5.3'; code '${code}' remains unverified.`,
+    path,
+    details: {
+      code,
+      system: 'urn:oid:2.16.840.1.113883.3.1937.777.24.5.3',
+      reason: 'snapshot-unavailable',
+      validationComplete: false,
+      validationStatus: 'incomplete',
+    },
+  });
+}
 
 function remoteBudgetIssue(code: string, path: string): ValidationIssue {
   return issue({

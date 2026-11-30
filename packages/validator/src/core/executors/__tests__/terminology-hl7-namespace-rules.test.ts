@@ -6,6 +6,9 @@ import { inInstalledHl7CodeSystemSpace } from '../../../validators/hl7-registrar
 import { clearPackageCanonicalIndex } from '../../../validators/valueset-package-search';
 import { isHl7CoreNamespaceUrl } from '../terminology-hl7-namespace-rules';
 import { validateCodeSystemReference } from '../terminology-code-system-reference-rules';
+import { ValueSetValidator } from '../../../validators/valueset-validator';
+
+const lookupFor = (directories: string[]) => new ValueSetValidator(undefined, undefined, directories).getDefinitionLookup();
 
 describe('isHl7CoreNamespaceUrl', () => {
   it('covers URLs only the core specification can define', () => {
@@ -26,6 +29,24 @@ describe('isHl7CoreNamespaceUrl', () => {
 });
 
 describe('undefined HL7 core-namespace code systems', () => {
+  let root = '';
+  let lookup: ReturnType<typeof lookupFor>;
+  beforeAll(async () => {
+    root = await mkdtemp(path.join(tmpdir(), 'core-namespace-'));
+    for (const [name, version, canonical, system] of [
+      ['hl7.fhir.r4.core', '4.0.1', 'http://hl7.org/fhir', 'http://hl7.org/fhir/administrative-gender'],
+      ['hl7.terminology.r4', '99.0.0', 'http://terminology.hl7.org', 'http://terminology.hl7.org/CodeSystem/security-source-type'],
+    ]) {
+      const directory = path.join(root, `${name}#${version}`, 'package');
+      await mkdir(directory, { recursive: true });
+      const filename = `CodeSystem-${system.split('/').pop()}.json`;
+      await writeFile(path.join(directory, 'package.json'), JSON.stringify({ name, version, canonical, fhirVersions: ['4.0.1'] }));
+      await writeFile(path.join(directory, '.index.json'), JSON.stringify({ files: [{ filename, resourceType: 'CodeSystem', url: system }] }));
+      await writeFile(path.join(directory, filename), JSON.stringify({ resourceType: 'CodeSystem', url: system, content: 'not-present' }));
+    }
+    lookup = lookupFor([root]);
+  });
+  afterAll(async () => { await rm(root, { recursive: true, force: true }); });
   const check = (system: string, code = 'x') => validateCodeSystemReference(
     { system, code },
     'AuditEvent.source.type',
@@ -33,6 +54,7 @@ describe('undefined HL7 core-namespace code systems', () => {
     true,
     'not-found',
     'R4',
+    undefined, undefined, undefined, lookup,
   );
 
   it('rejects a retired core URL no HL7 package defines', async () => {
@@ -58,8 +80,8 @@ describe('undefined HL7 core-namespace code systems', () => {
 });
 
 describe('undefined HL7 Terminology code systems', () => {
-  const originalCache = process.env.FHIR_PACKAGE_CACHE_PATH;
   let root = '';
+  let lookup: ReturnType<typeof lookupFor>;
   const defined = 'http://terminology.hl7.org/CodeSystem/records-test-defined';
 
   beforeAll(async () => {
@@ -106,19 +128,18 @@ describe('undefined HL7 Terminology code systems', () => {
     await writeFile(path.join(packageDir, 'CodeSystem-records-test-defined.json'), JSON.stringify({
       resourceType: 'CodeSystem', url: defined, content: 'complete', concept: [{ code: 'x' }],
     }));
-    process.env.FHIR_PACKAGE_CACHE_PATH = root;
+    lookup = lookupFor([root]);
     clearPackageCanonicalIndex();
   });
 
   afterAll(async () => {
-    if (originalCache === undefined) delete process.env.FHIR_PACKAGE_CACHE_PATH;
-    else process.env.FHIR_PACKAGE_CACHE_PATH = originalCache;
     clearPackageCanonicalIndex();
     await rm(root, { recursive: true, force: true });
   });
 
   const check = (system: string) => validateCodeSystemReference(
     { system, code: 'x' }, 'Practitioner.qualification[0].code.coding', 1, true, 'not-found', 'R4',
+    undefined, undefined, undefined, lookup,
   );
 
   it('rejects a URL no installed release defines', async () => {

@@ -1,0 +1,117 @@
+name: Reference Runtime Benchmark
+
+on:
+  schedule:
+    # 04:30 UTC each Monday on free public ubuntu-latest runners.
+    - cron: '30 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      resources:
+        description: 'Number of synthetic standard FHIR R4 resources (1-200)'
+        required: false
+        default: '25'
+        type: string
+      rounds:
+        description: 'Warm SDK rounds (1-10)'
+        required: false
+        default: '3'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: reference-benchmark
+  cancel-in-progress: true
+
+jobs:
+  benchmark-r4-vs-hapi:
+    name: Generic FHIR R4 runtime benchmark vs HL7/HAPI CLI
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version-file: '.nvmrc'
+          cache: npm
+
+      - name: Install declared npm version
+        run: npm install --global "$(node -p 'require("./package.json").packageManager')" --ignore-scripts
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build validator packages
+        run: npm run build
+
+      - name: Verify Java runtime
+        run: java -version
+
+      - name: Cache pinned HL7/HAPI validator CLI
+        id: cache-hapi-jar
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: .cache/hapi/validator_cli.jar
+          key: hapi-validator-cli-${{ hashFiles('scripts/hapi-validator-version.sh') }}
+
+      - name: Download and verify pinned HL7/HAPI validator CLI
+        run: |
+          set -euo pipefail
+          source scripts/hapi-validator-version.sh
+          mkdir -p .cache/hapi
+          jar_path=".cache/hapi/validator_cli.jar"
+          if [ ! -f "$jar_path" ] || ! echo "${HAPI_VALIDATOR_PINNED_SHA256}  ${jar_path}" | sha256sum --check --strict >/dev/null 2>&1; then
+            curl -fSL -o "$jar_path" \
+              "https://github.com/hapifhir/org.hl7.fhir.core/releases/download/${HAPI_VALIDATOR_PINNED_VERSION}/validator_cli.jar"
+            echo "${HAPI_VALIDATOR_PINNED_SHA256}  ${jar_path}" | sha256sum --check --strict
+          fi
+
+      - name: Cache separate FHIR R4 Core package stores
+        id: cache-r4-packages
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: |
+            ~/.fhir/packages
+            .cache/records-fhir-packages
+          key: r4-core-packages-v1-${{ hashFiles('scripts/hapi-validator-version.sh') }}
+
+      - name: Warm package caches outside timed window
+        if: steps.cache-r4-packages.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          warmup_file="$(mktemp /tmp/fhir-r4-warmup-XXXXXX.json)"
+          printf '{"resourceType":"Patient","id":"warmup","gender":"female"}\n' > "$warmup_file"
+          mkdir -p .cache/records-fhir-packages
+          FHIR_PACKAGE_CACHE_PATH="$PWD/.cache/records-fhir-packages" \
+            node packages/validator/dist/cli.js "$warmup_file" --fhir-version R4 --fail-on=none --summary-only >/dev/null
+          java -Xmx2g -jar .cache/hapi/validator_cli.jar "$warmup_file" -version 4.0.1 -tx n/a >/dev/null || true
+          rm -f "$warmup_file"
+
+      - name: Run offline generic FHIR R4 runtime benchmark
+        env:
+          BENCH_RESOURCES: ${{ github.event.inputs.resources || '25' }}
+          BENCH_ROUNDS: ${{ github.event.inputs.rounds || '3' }}
+        run: |
+          set -euo pipefail
+          source scripts/hapi-validator-version.sh
+          export HAPI_VALIDATOR_PINNED_VERSION
+          npm run benchmark:reference -- \
+            --hapi-jar .cache/hapi/validator_cli.jar \
+            --package-cache "$PWD/.cache/records-fhir-packages" \
+            --resources "$BENCH_RESOURCES" \
+            --rounds "$BENCH_ROUNDS" \
+            --require-hapi \
+            --output benchmark-results/records-vs-hapi-reference.json \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload benchmark report artifact
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: reference-benchmark-${{ github.run_id }}
+          path: benchmark-results/records-vs-hapi-reference.json
+          retention-days: 30

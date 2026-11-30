@@ -17,6 +17,7 @@ import type { ValueSetCache } from './valueset-cache.js';
 import type { SynchronousFHIRPathExpressionCache } from './constraint-expression-cache.js';
 import type { ReferenceResolver } from './slice-types.js';
 import type { FhirPathDecimalInput } from './fhirpath-decimal-input.js';
+import { observeFHIRPathConformanceInputs } from '../core/profile-conformance-reuse.js';
 
 type FhirVersion = 'R4' | 'R5' | 'R6';
 
@@ -57,6 +58,7 @@ export async function evaluateConstraintTarget(
 ): Promise<ValidationIssue[]> {
   const issues: ValidationIssue[] = [];
   if (appendHtmlIssues(target, issues)) return issues;
+  observeFHIRPathConformanceInputs(target.expression);
 
   // Local prechecks must not override the configured resolver's stores or policy.
   const memberOfPassed = target.terminologyResolver ? null : await evaluateSimpleMemberOfExists(

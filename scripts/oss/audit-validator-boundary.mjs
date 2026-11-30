@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
-import { inspectRootPackagePolicy } from './validator-boundary-policy.mjs';
+import { inspectRootPackagePolicy, isPinnedValidatorRuntimeImport } from './validator-boundary-policy.mjs';
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 
@@ -157,7 +157,7 @@ for (const file of files) {
   for (const specifier of collectModuleSpecifiers(source)) {
     if (isForbiddenSpecifier(specifier)) {
       violations.push({ file, specifier });
-    } else if (escapesPackageRoot(file, specifier)) {
+    } else if (escapesPackageRoot(file, specifier) && !await isPinnedValidatorRuntimeImport(repoRoot, file, specifier)) {
       violations.push({ file, specifier: `${specifier} (escapes package root)` });
     }
   }

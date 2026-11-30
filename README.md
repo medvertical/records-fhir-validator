@@ -8,6 +8,9 @@ StructureDefinitions, FHIRPath invariants, terminology bindings, references,
 slicing, extensions, Bundle rules, metadata, and optional custom rules without
 requiring a JVM, database, or Records server.
 
+Use your own FHIR [terminology server](#terminology-servers) from the CLI,
+GitHub Action, or Node.js SDK. The SDK also supports authentication and multiple servers.
+
 [![npm](https://img.shields.io/npm/v/@records-fhir/validator)](https://www.npmjs.com/package/@records-fhir/validator)
 [![CI](https://github.com/medvertical/records-fhir-validator/actions/workflows/ci.yml/badge.svg)](https://github.com/medvertical/records-fhir-validator/actions/workflows/ci.yml)
 [![FHIR](https://img.shields.io/badge/FHIR-R4%20%7C%20R4B%20%7C%20R5%20%7C%20R6-blue)](#fhir-version-support)
@@ -35,9 +38,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: medvertical/records-fhir-validator@v0.10.2
+      - uses: medvertical/records-fhir-validator@v0.11.1
         with:
-          validator-version: '0.10.2'
+          validator-version: '0.11.1'
           paths: |
             examples/**/*.json
             test/fixtures/**/*.json
@@ -48,9 +51,9 @@ jobs:
 The same two pins apply when validating against a specific profile:
 
 ```yaml
-- uses: medvertical/records-fhir-validator@v0.10.2
+- uses: medvertical/records-fhir-validator@v0.11.1
   with:
-    validator-version: '0.10.2'
+    validator-version: '0.11.1'
     paths: resources/**/*.json
     profile-url: http://hl7.org/fhir/StructureDefinition/Patient
     fhir-version: R4
@@ -66,7 +69,7 @@ Action pinning (always pair a fixed Action ref with an exact `validator-version`
 | Goal | Pin in `uses:` | Notes |
 |---|---|---|
 | Latest stable in current major | `medvertical/records-fhir-validator@v0` | Floating tag, force-moved on stable releases only |
-| Exact released version | `medvertical/records-fhir-validator@v0.10.2` | Immutable consumer tag |
+| Exact released version | `medvertical/records-fhir-validator@v0.11.1` | Immutable consumer tag |
 | Fixed Action source | `medvertical/records-fhir-validator@<commit-sha>` | Full commit SHA; npm version still needs its own pin |
 
 The floating major tag is an explicit opt-in to Action updates. These two pins
@@ -101,7 +104,7 @@ within the dependency's existing range.
 ```
 
 ```sh
-npm install @records-fhir/validator@0.10.2 @records-fhir/validation-types@0.2.1
+npm install @records-fhir/validator@0.11.1 @records-fhir/validation-types@0.2.6
 ```
 
 Run the CLI against one file or a folder:
@@ -118,6 +121,7 @@ Useful CLI options:
 | Option | Default | Purpose |
 |---|---|---|
 | `--profile-url <url>` | declared or FHIR-implied profiles, then the base profile | Override profile selection with one canonical profile for every resource. |
+| `--tx-server <url>` | unset | Consult this FHIR terminology server when local evidence is insufficient. |
 | `--fhir-version R4\|R4B\|R5\|R6` | `R4` | Select the public FHIR version. |
 | `--fail-on error\|warning\|none` | `error` | Control the process exit threshold. |
 | `--format text\|json` | `text` | Print human-readable lines or structured JSON. |
@@ -146,18 +150,39 @@ const issues = await recordsValidator.validateRequest({
 });
 ```
 
-Supply the exact FHIR Core and implementation-guide packages required by your
-inputs through the package APIs. Standalone use does not imply offline use:
-package downloads are enabled by default. For controlled offline validation,
-configure local package directories and version pins, disable downloads in the
-validator and request settings, and configure local terminology separately.
-Missing or incomplete content remains unverifiable.
+Supply the exact FHIR Core and implementation-guide packages required by your inputs through the package APIs. Standalone use does not imply offline use: package downloads are enabled by default. For controlled offline validation, configure local package directories and version pins, disable downloads in the validator and request settings, and configure local terminology separately. Missing or incomplete content remains unverifiable.
 
-The default public export excludes bundled third-party IG artifacts until their
-upstream licenses and notices have been reviewed; installing the validator alone
-does not provide every profile or complete terminology content.
-Configure an ISO 4217 CodeSystem or a terminology server with currency coverage
-to validate currency membership.
+The default public export excludes bundled third-party IG artifacts until their upstream licenses and notices have been reviewed; installing the validator alone does not provide every profile or complete terminology content. Configure an ISO 4217 CodeSystem or a terminology server with currency coverage to validate currency membership.
+
+## Terminology Servers
+
+From version 0.10.6, the CLI and GitHub Action accept an HTTP(S) FHIR base URL
+and use local terminology evidence first.
+
+```sh
+npx --no-install records-fhir-validator ./fixtures --tx-server https://terminology.example.org/fhir
+```
+
+Set `tx-server: https://terminology.example.org/fhir` in the GitHub Action's
+`with` inputs. Include the FHIR version path when the endpoint requires one.
+
+In the SDK, configure the server before calling `validateRequest()`.
+
+```ts
+import { recordsValidator } from '@records-fhir/validator';
+await recordsValidator.configureTerminologyResolution({
+  strategy: 'local-first',
+  serverUrl: 'https://terminology.example.org/fhir',
+  reportUnverifiedBindings: true,
+  strictUnverifiedRequiredBindings: true,
+});
+```
+
+The SDK supports authenticated endpoints and routing across multiple servers.
+When supplying request `settings`, set `terminologyServers` and
+`terminologyResolution` there. See the
+[terminology configuration guide](./packages/validator/README.md#terminology-servers)
+for authentication examples, request settings and offline use.
 
 ## Output Shape
 
@@ -180,8 +205,8 @@ includes `file`, `resourceType`, `profileUrl`, and `issues`. With
 
 ## What Is Included
 
-- `@records-fhir/validator` 0.10.2 - Apache-2.0 validation engine.
-- `@records-fhir/validation-types` 0.2.1 - Apache-2.0 validation-domain types.
+- `@records-fhir/validator` 0.11.1 - Apache-2.0 validation engine.
+- `@records-fhir/validation-types` 0.2.6 - Apache-2.0 validation-domain types.
 - Composite GitHub Action at repository root.
 - Standalone examples under `packages/validator/examples/`.
 - Boundary audit and smoke-test scripts.
@@ -190,33 +215,34 @@ includes `file`, `resourceType`, `profileUrl`, and `issues`. With
 
 ## Repository Scope
 
-Records itself is commercial closed-source software. This repository contains
-only the open-source validator packages extracted from Records.
+Records itself is commercial closed-source software. This repository contains only the open-source validator packages extracted from Records.
 
-This public repository must not contain the Records web application, Records
-API server, database schema, migrations, repositories, governance reports,
-customer integrations, environment files, or commercial deployment
-configuration.
+This public repository must not contain the Records web application, Records API server, database schema, migrations, repositories, governance reports, customer integrations, environment files, or commercial deployment configuration.
 
 `@records-fhir/bundled-profiles` is intentionally excluded from the default export until all bundled upstream FHIR and implementation-guide artifact licenses have been reviewed. Re-run the export with `--include-bundled-profiles` only after that review.
 
-The validator packages are designed for standalone embedding. Host applications
-can provide optional profile, rule, persistence, and logging integrations
-through explicit package APIs.
+The validator packages are designed for standalone embedding. Host applications can provide optional profile, rule, persistence, and logging integrations through explicit package APIs.
 
 ## Practical Scope
 
-Use this project when you need a TypeScript-native validator that runs in Node,
-CI, GitHub Actions, or product backends without starting the Java validator.
-It is strongest for FHIR JSON resource validation, StructureDefinition
-constraints, slicing, references, terminology checks, and structured issue
-metadata that downstream applications can store or display.
+Use this project when you need a TypeScript-native validator that runs in Node, CI, GitHub Actions, or product backends without starting the Java validator. It is strongest for FHIR JSON resource validation, StructureDefinition constraints, slicing, references, terminology checks, and structured issue metadata that downstream applications can store or display.
 
-It is not a universal FHIR ecosystem implementation. XML and NDJSON input do
-not change the JSON parity headline. CDA, HL7 v2, CDS Hooks, SHC, DSIG, JSON5
-harnesses, legacy STU3/DSTU versions, logical models, and site-level MII
-certification are outside the current headline support scope unless called out
-by a dedicated conformance lane.
+It is not a universal FHIR ecosystem implementation. XML and NDJSON input do not change the JSON parity headline. CDA, HL7 v2, CDS Hooks, SHC, DSIG, JSON5 harnesses, legacy STU3/DSTU versions, logical models, and site-level MII certification are outside the current headline support scope unless called out by a dedicated conformance lane.
+
+## Runtime Profile & Reference Validators
+
+`@records-fhir/validator` is a pure TypeScript / Node.js engine with no JVM setup. It is intended for CI pipelines, developer tooling, and Node.js backends that want fast, repeatable FHIR R4/R4B/R5/R6 feedback without embedding or provisioning a Java validator runtime.
+
+Official reference validators — such as the upstream HL7 / HAPI `validator_cli.jar` or national reference validators — remain the reference oracle and arbiter. Use `@records-fhir/validator` alongside them rather than as a drop-in replacement. Specific national or implementation-guide scopes (such as German MII) are documented separately as scoped evidence lanes below rather than the primary positioning of this generic validator.
+
+To keep runtime and memory comparisons verifiable on standard FHIR R4 resources (offline, `-tx n/a` / `local-only`), this repository ships a reproducible benchmark script and a weekly public GitHub Actions workflow (`.github/workflows/reference-benchmark.yml`):
+
+```sh
+npm run build
+npm run benchmark:reference -- --hapi-jar /path/to/validator_cli.jar
+```
+
+Public workflow runs publish wall-clock timings, warm SDK throughput, and peak process RSS directly in the GitHub Actions job summary and JSON report artifact.
 
 ## FHIR Version Support
 
@@ -234,8 +260,8 @@ The exporting package versions are listed above. They are not the measured versi
 
 ### Current candidate release acceptance
 
-Candidate validator 0.10.2; validation-types 0.2.1.
-Scoped R4 JSON acceptance was **390/390**. The raw criterion passed **387/390**, with 3 raw failures, 0 skips and 0 runtime errors. The 3 cases accepted by contract retain their Unknown verdicts.
+Candidate validator 0.11.1; validation-types 0.2.6.
+Scoped R4 JSON acceptance was **571/571**. The raw criterion passed **568/571**, with 0 raw failures, 3 skips and 0 runtime errors. The 3 cases accepted by contract retain their Unknown verdicts.
 MII clean precision: **442/442**, with **110 explicit exclusions**. This is clean-corpus precision, not reference parity or site certification.
 Export verification authenticates the selected artifacts, unchanged validation/measurement inputs and retained input archives. Consumer guidance and evidence-verification tooling are compared separately; the original full inventory and measurement epoch remain unchanged. This does not verify a built runtime or installed profile packages, replay validation, or create a fresh measurement.
 The mandatory release check recomputes the saved SDK outcomes and all separate reference contracts under an identical candidate content inventory. It retains the original measurement epoch and explicitly reports freshlyMeasured=false. Live R4 profile caches and imported terminology are not reloaded or claimed identical by the replay; Unknown membership remains unknown.

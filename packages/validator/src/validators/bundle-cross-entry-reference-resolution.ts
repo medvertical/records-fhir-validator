@@ -97,6 +97,9 @@ export function resolveReferenceInBundle(
         matchedRequestUrls,
     };
 
+    if (sourceFullUrl === '') {
+        return { resolvable: false, hasTypeIdMatch, ...requestUrlState };
+    }
     if (!sourceFullUrl) {
         return {
             ...resolveWithoutSourceFullUrl(ref, refIsVersioned, hasTypeIdMatch, typeIdMatchCount, indexes),

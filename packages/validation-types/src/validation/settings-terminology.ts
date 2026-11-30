@@ -65,6 +65,23 @@ export interface TerminologyAuthConfig {
 }
 
 /**
+ * Observed summary from a server's FHIR `GET /metadata?mode=terminology`
+ * (`TerminologyCapabilities`) endpoint. Diagnostic metadata only.
+ */
+export interface TerminologyServerCapabilities {
+  softwareName?: string;
+  softwareVersion?: string;
+  codeSystemCount: number;
+  snomedEditions: string[];
+  notableSystems: string[];
+  bfarmSystemCount: number;
+  supportsValidateCode: boolean;
+  supportsExpansion: boolean;
+  supportsTranslation: boolean;
+  discoveredAt: string;
+}
+
+/**
  * Terminology server configuration
  */
 export interface TerminologyServer {
@@ -134,6 +151,12 @@ export interface TerminologyServer {
    * generic SNOMED-preferred endpoint.
    */
   snomedEditions?: string[];
+
+  /**
+   * Latest observed TerminologyCapabilities summary discovered from
+   * `GET /metadata?mode=terminology`. Diagnostic metadata only.
+   */
+  capabilities?: TerminologyServerCapabilities;
 }
 
 // ============================================================================

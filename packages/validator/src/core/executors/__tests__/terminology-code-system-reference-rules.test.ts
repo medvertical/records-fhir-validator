@@ -58,6 +58,7 @@ describe('terminology CodeSystem reference rules', () => {
         severity: 'warning',
         code: 'terminology-codesystem-unresolvable',
         path: 'Measure.subjectCodeableConcept.coding.system',
+        details: expect.objectContaining({ validationComplete: false, validationStatus: 'incomplete' }),
       }),
     );
   });

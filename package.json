@@ -24,7 +24,8 @@
     "pack:dry": "npm run pack:dry --workspace @records-fhir/validation-types && npm run pack:dry --workspace @records-fhir/validator",
     "oss:audit-validator": "node scripts/oss/audit-validator-boundary.mjs",
     "oss:audit-validator:tests": "node scripts/oss/audit-validator-boundary.mjs --include-tests",
-    "oss:smoke-validator": "node scripts/oss/smoke-validator-package.mjs"
+    "oss:smoke-validator": "node scripts/oss/smoke-validator-package.mjs",
+    "benchmark:reference": "node scripts/oss/benchmark-vs-hapi.mjs"
   },
   "overrides": {
     "@lhncbc/ucum-lhc": {

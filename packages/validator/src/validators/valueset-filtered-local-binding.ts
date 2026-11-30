@@ -14,7 +14,8 @@ type Loader = Pick<ValueSetPackageLoader, 'loadValueSetResource' | 'loadCodeSyst
   & Partial<Pick<ValueSetPackageLoader, 'loadLocalTerminologyAuthority' | 'providerSnapshotForContext' | 'getComposeSystems'>>;
 export type LocalFilteredBinding = { kind: 'not-applicable' }
   | { kind: 'evaluated'; outcome: CodeBindingOutcome; reason: TerminologyUnverifiedReason;
-    localExpansion: UnverifiedBindingDiagnostic['localExpansion'] };
+    localExpansion: UnverifiedBindingDiagnostic['localExpansion'];
+    evidencedCodeSystemVersion?: string; usedProvider?: boolean };
 type Membership = ConceptMembership;
 interface DefinitionGraph {
   definitions: Map<string, ValueSet | null>;
@@ -87,9 +88,15 @@ export async function resolveUnversionedLocalFilteredBinding(
   if (!graph.hasFilters && !hasProvider && !hasInsensitive) return { kind: 'not-applicable' };
   if (!graph.editions.size) graph.editions.add(undefined);
   const membership = union(await Promise.all([...graph.editions].map(edition => matchesValueSet(context, reference, edition, new Set()))));
+  const concreteEditions = [...graph.editions].filter((edition): edition is string => Boolean(edition));
+  const evidencedCodeSystemVersion = graph.editions.size === 1 && concreteEditions.length === 1
+    ? concreteEditions[0]
+    : undefined;
   return { kind: 'evaluated', outcome: membership === null ? 'unverified' : membership ? 'valid' : 'invalid',
     reason: graph.failedLookup ? 'validation-error' : graph.unsupported ? 'unsupported-filter' : 'unenumerable-system-include',
-    localExpansion: graph.hasLocalConcepts ? 'incomplete' : 'none' };
+    localExpansion: graph.hasLocalConcepts ? 'incomplete' : 'none',
+    ...(evidencedCodeSystemVersion ? { evidencedCodeSystemVersion } : {}),
+    ...(hasProvider ? { usedProvider: true } : {}) };
 }
 async function discover(context: ResolutionContext, url: string, visited: Set<string>, candidatePath: boolean): Promise<void> {
   const { graph, loader, canonical, fhirVersion } = context;

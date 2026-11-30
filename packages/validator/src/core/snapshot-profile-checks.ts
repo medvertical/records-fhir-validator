@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { getProfileSource, type ProfileSourceContext } from '../persistence/profile-source.js';
+import { recordProfilePackageProvenance } from '../package/canonical-pin-provenance.js';
 import type { StructureDefinition } from './structure-definition-types.js';
 
 const checks = new AsyncLocalStorage<{ sha256: string; failure?: Error }>();
@@ -11,12 +12,21 @@ export function recordSnapshotExecutionFailure(error: Error, context: ProfileSou
 }
 
 export async function withSnapshotProfileLookup(request: string, context: ProfileSourceContext | undefined,
-  parent: { url?: string; version?: string } | undefined, load: () => Promise<StructureDefinition | null>) {
+  parent: { url?: string; version?: string } | undefined, load: (selectedRequest: string) => Promise<StructureDefinition | null>) {
   try {
+    if (!context?.terminologySnapshotSha256) return load(request);
     const source = getProfileSource();
-    const unavailable = context?.terminologySnapshotSha256
-      && await source.isSnapshotProfileUnavailable?.(request, context, parent);
-    return await checkSnapshotProfile(request, unavailable ? null : await load(), context, parent);
+    const unavailable = await source.isSnapshotProfileUnavailable?.(request, context, parent);
+    const captured = unavailable ? undefined : parent
+      ? await source.findSnapshotReferencedProfile?.(request, context, parent)
+      : await source.findSnapshotProfile?.(request, context);
+    if (captured?.packageEdition) {
+      const { name, version } = captured.packageEdition;
+      recordProfilePackageProvenance(captured.profile, `${name}#${version}`);
+    }
+    const selectedRequest = !parent && !unavailable && !captured
+      ? await source.pinSnapshotProfileRequest?.(request, context) ?? request : request;
+    return await checkSnapshotProfile(request, unavailable ? null : captured?.profile ?? await load(selectedRequest), context, parent);
   } catch (error: unknown) {
     const state = checks.getStore();
     if (context?.terminologySnapshotSha256 && state?.sha256 === context.terminologySnapshotSha256) {
@@ -50,7 +60,7 @@ export async function withSnapshotProfileChecks<T>(context: ProfileSourceContext
 }
 
 /** Only canonical identities leave the transient clinical input traversal. */
-function collectSnapshotProfileClaims(resources: readonly unknown[]): string[] {
+export function collectSnapshotProfileClaims(resources: readonly unknown[]): string[] {
   const claims = new Set<string>();
   let nodes = 0;
   const add = (value: unknown) => {

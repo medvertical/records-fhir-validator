@@ -76,6 +76,11 @@ export type {
   TerminologyRemoteOperation,
 } from './validators/terminology-request-broker.js';
 export {
+  getTerminologyHttpTransport,
+  setTerminologyHttpTransport,
+  type TerminologyHttpTransport,
+} from './validators/terminology-http-transport.js';
+export {
   getCustomRulesSource,
   getProfileSource,
   setCustomRulesSource,

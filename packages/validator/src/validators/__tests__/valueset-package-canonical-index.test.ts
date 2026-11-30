@@ -1,7 +1,7 @@
 import { mkdtemp, mkdir, writeFile, readdir, rm, stat, symlink } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PackageCanonicalIndex } from '../valueset-package-canonical-index';
 
 const ACCOUNT_STATUS = 'http://hl7.org/fhir/ValueSet/account-status';
@@ -10,6 +10,7 @@ describe('package canonical index', () => {
   const roots: string[] = [];
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     await Promise.all(roots.splice(0).map(dir => rm(dir, { recursive: true, force: true })));
   });
 
@@ -38,6 +39,17 @@ describe('package canonical index', () => {
     const index = new PackageCanonicalIndex();
     expect([...(await index.packagesFor([root], 'ValueSet', ACCOUNT_STATUS))!]).toEqual(['holder#1.0.0']);
     expect([...(await index.packagesFor([root], 'ValueSet', 'http://example.test/ValueSet/absent'))!]).toEqual([]);
+  });
+
+  it('resolves declarations without writing an index by default', async () => {
+    vi.stubEnv('RECORDS_PERSIST_TERMINOLOGY_INDEX', undefined);
+    const root = await store();
+    await indexedPackage(root, 'holder#1.0.0', [
+      { filename: 'ValueSet-account-status.json', resourceType: 'ValueSet', url: ACCOUNT_STATUS },
+    ]);
+    const index = new PackageCanonicalIndex();
+    expect(await index.packagesFor([root], 'ValueSet', ACCOUNT_STATUS)).toEqual(new Set(['holder#1.0.0']));
+    expect(await readdir(root)).toEqual(['holder#1.0.0']);
   });
 
   // Callers ask for `url|version`; the index keys on the bare canonical, and
@@ -144,6 +156,7 @@ describe('package canonical index', () => {
   // Storing the index inside a store used to change the signature that had just
   // been computed, so every process built the index, wrote it, and then rebuilt.
   it('does not invalidate itself by storing the index', async () => {
+    vi.stubEnv('RECORDS_PERSIST_TERMINOLOGY_INDEX', 'true');
     const root = await store();
     await indexedPackage(root, 'holder#1.0.0', [
       { filename: 'ValueSet-a.json', resourceType: 'ValueSet', url: 'http://example.test/ValueSet/a' },
@@ -159,8 +172,7 @@ describe('package canonical index', () => {
   });
 
   async function storedIndexIdentity(root: string): Promise<string> {
-    const name = (await readdir(root)).find(entry => entry.startsWith('.terminology-canonical-index'))!;
-    return String((await stat(path.join(root, name), { bigint: true })).ino);
+    return String((await stat(path.join(root, '.terminology-canonical-index.json'), { bigint: true })).ino);
   }
 
   // Two installed packages ship `"files": []` beside their resources. Reading

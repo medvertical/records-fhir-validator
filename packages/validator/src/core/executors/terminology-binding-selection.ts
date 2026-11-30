@@ -1,4 +1,6 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
+import { hasContradictorySliceCardinality } from '../../validators/slice-cardinality-authority.js';
+import { createValidationIssue } from '../../issues/index.js';
 import type { ElementDefinition, StructureDefinition } from '../structure-definition-types.js';
 import { getValidationTargets } from '../../business-rules/index.js';
 import { matchesPattern } from '../../validators/slice-utils.js';
@@ -127,6 +129,7 @@ function selectChoiceTypeSliceValues(
 }
 
 export interface SliceScopedSelection {
+  issues?: ValidationIssue[];
   hasMatchingSliceElements: boolean;
   values: unknown[];
   /** Where each value sits in the instance, parallel to `values`; undefined where it cannot be told. */
@@ -142,6 +145,16 @@ export function selectSliceScopedValues(
 ): SliceScopedSelection | null {
   const sliceElement = planCache.getOwningSliceElement(structureDef, elementDef);
   if (!sliceElement) return null;
+  if (hasContradictorySliceCardinality(sliceElement)) return {
+    hasMatchingSliceElements: false, values: [], paths: [],
+    issues: [createValidationIssue({
+      code: 'terminology-binding-unverified', path: elementDef.path,
+      resourceType: structureDef.type, profile: structureDef.url, severityOverride: 'information',
+      customMessage: 'The binding could not be verified because its owning slice has contradictory cardinalities in the profile definition.',
+      details: { reason: 'inconsistent-slice-cardinality', sliceName: sliceElement.sliceName, elementId: sliceElement.id,
+        checkOutcome: 'unverified', validationComplete: false, validationStatus: 'incomplete' },
+    })],
+  };
 
   const enclosed = valuesWithinEnclosingSlices(resource, sliceElement, structureDef);
   const sliceParentValue = enclosed ?? getValueAtPath(resource, sliceElement.path);

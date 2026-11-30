@@ -48,6 +48,8 @@ interface OriginalQualityProgramBasis {
   artifactBundleFingerprint: `sha256:${string}`;
   dependenciesFingerprint: `sha256:${string}`;
   runtimeTreeSha256: string;
+  /** Absent only on older captures; never derive historical output plans from current software. */
+  outputsFingerprint?: `sha256:${string}`;
   executionCapsuleFingerprint?: `sha256:${string}`;
   qualified: false;
   execution: 'blocked';

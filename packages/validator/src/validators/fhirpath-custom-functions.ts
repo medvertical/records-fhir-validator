@@ -14,6 +14,7 @@ import { makeSubsumesCacheSuffix } from './terminology-subsumes-cache.js';
 import { resolveFunction, type FHIRPathEvaluationContext } from './fhirpath-custom-resolve-function.js';
 import type { ProfileConformanceLookup } from './sd-fhirpath-profile-conformance.js';
 import { createConformsToFunction } from './fhirpath-conforms-to.js';
+import { createDocumentFhirPathFunctions } from './fhirpath-document-functions.js';
 
 export { resolveFunction, type FHIRPathEvaluationContext } from './fhirpath-custom-resolve-function.js';
 
@@ -153,16 +154,8 @@ function unwrapMemberOfValue(value: unknown): unknown {
 }
 
 /**
- * subsumes() — Check if codeA subsumes codeB (SNOMED-CT hierarchy).
- *
- * This is a **synchronous best-effort** implementation. It checks the
- * `TerminologyHierarchyValidator` subsumption cache (populated during
- * previous validations or explicit $subsumes calls). When the pair is
- * not cached, returns `[]` (undetermined).
- *
- * The async SNOMED $subsumes call happens in the TerminologyExecutor;
- * FHIRPath constraints that rely on `subsumes()` should degrade
- * gracefully when the cache is cold.
+ * subsumes() — synchronous best-effort check against the operation cache;
+ * returns `[]` (undetermined) on cache miss.
  */
 export function createSubsumesFunction(operationCache?: TerminologyOperationCache) {
     return {
@@ -319,6 +312,7 @@ export function buildUserInvocationTable(
         conformsTo: createConformsToFunction(profileConformance),
         memberOf: createMemberOfFunction(cache),
         subsumes: createSubsumesFunction(operationCache),
+        ...createDocumentFhirPathFunctions(rootResource, bundle, cache),
     };
 }
 

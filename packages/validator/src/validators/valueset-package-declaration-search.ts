@@ -1,4 +1,5 @@
 import type { PackageResourceReadObserver } from './valueset-package-publication-context.js';
+import { prepareDecodedCodeSystem } from './immutable-code-system-metadata.js';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import {
@@ -139,7 +140,7 @@ async function readDeclaration<T>(entry: RankedDeclaration, onRead?: PackageReso
     try {
         const sourcePath = path.join(entry.packagePath, entry.declaration.filename);
         const content = await fs.readFile(sourcePath, 'utf8');
-        const parsed = JSON.parse(content) as T;
+        const parsed = prepareDecodedCodeSystem(JSON.parse(content)) as T;
         if (parsed && typeof parsed === 'object') await onRead?.(parsed, sourcePath, content);
         return parsed;
     } catch {

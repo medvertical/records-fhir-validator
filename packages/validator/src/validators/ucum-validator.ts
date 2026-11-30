@@ -2,31 +2,23 @@
  * UCUM Validator
  * --------------
  *
- * Thin wrapper around `@lhncbc/ucum-lhc` to validate Unified Code for
+ * Uses a generated, isolated UCUM 2.2 syntax authority to validate Unified Code for
  * Units of Measure (UCUM) expressions that appear in FHIR `Quantity`
  * (and its specialisations: `SimpleQuantity`, `Age`, `Duration`,
  * `Distance`, `Count`, `Money`, …) `code` fields when the `system`
  * is `http://unitsofmeasure.org`.
  *
- * The `ucum-lhc` package has to build its unit tables on first use
- * which is ~100-300 ms. We initialise the singleton lazily so the
- * validator startup is not penalised when no UCUM codes are present.
+ * The backend builds its official unit tables on first use, so resources
+ * without UCUM codes do not pay that initialization cost.
  *
- * This closes the Phase A corpus miss for
- * `observation-ucum-code-rewritten.json` — Records used to only
- * check CodeableConcept/Coding elements, which left
- * `Quantity.code` silently unvalidated.
+ * Quantities require their own syntax check: the Coding/CodeableConcept
+ * validation path does not visit Quantity.code.
  */
 
-import { createRequire } from 'module';
+import ucum22 from '../../vendor/ucum22.cjs';
 import { logger } from '../logger.js';
 import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
 import { validationFailureMetadata } from '../utils/validation-execution-failure.js';
-
-// `ucum-lhc` ships only a CJS entry point (`source-cjs/ucumPkg.js`) and
-// exports a singleton factory. Under ESM the plain `require` keyword is
-// undefined, so we build a real CJS-style `require` via `createRequire`.
-const cjsRequire = createRequire(import.meta.url);
 
 export const UCUM_SYSTEM_URL = 'http://unitsofmeasure.org';
 
@@ -34,11 +26,12 @@ export interface UcumValidationResult {
   valid: boolean;
   /** Compatibility acceptance does not attest a skipped parser check. */
   validationComplete?: false;
-  reason?: 'parser-unavailable' | 'parser-error' | 'invalid-parser-response';
+  reason?: 'parser-unavailable' | 'parser-error' | 'invalid-parser-response' | 'unsupported-edition';
+  requestedVersion?: string;
   message?: string;
   /**
-   * Correction suggested by ucum-lhc's own engine for an invalid code
-   * (e.g. `mmHg` → `mm[Hg]`). Generalises beyond the curated static table.
+   * Proposed correction, revalidated as a complete expression. Suggestions
+   * are advice and never modify the caller's input.
    */
   suggestion?: { code: string; display?: string };
 }
@@ -63,11 +56,15 @@ export class UcumCodeValidator {
   private ucumUtils: UcumLhcUtils | null = null;
   private initFailed = false;
 
-  validate(code: string | undefined | null): UcumValidationResult {
+  validate(code: string | undefined | null, requestedVersion?: string): UcumValidationResult {
     if (code === undefined || code === null || code === '') return { valid: true };
     // UCUM's 7-bit requirement is provable even when its parser is unavailable.
     if ([...code].some(character => character.charCodeAt(0) > 127)) return {
       valid: false, message: 'UCUM expressions must use only 7-bit US-ASCII characters.',
+    };
+    if (requestedVersion !== undefined && requestedVersion !== '2.2') return {
+      ...unverifiedUcumResult('unsupported-edition'), requestedVersion,
+      message: 'UCUM code could not be verified because the requested edition differs from the supported UCUM 2.2 syntax authority.',
     };
     const cached = this.codeCache.get(code);
     if (cached) return cached;
@@ -108,12 +105,7 @@ export class UcumCodeValidator {
     if (this.initFailed) return null;
     if (this.ucumUtils) return this.ucumUtils;
     try {
-      const moduleValue: unknown = cjsRequire('@lhncbc/ucum-lhc');
-      const factory = asPropertyBag(asPropertyBag(moduleValue)?.UcumLhcUtils);
-      if (typeof factory?.getInstance !== 'function') {
-        throw new TypeError('UCUM module does not expose UcumLhcUtils.getInstance');
-      }
-      const instance: unknown = factory.getInstance.call(factory);
+      const instance: unknown = ucum22;
       if (!isUcumLhcUtils(instance)) {
         throw new TypeError('UCUM utility instance does not expose validateUnitString');
       }
@@ -122,12 +114,19 @@ export class UcumCodeValidator {
     } catch (err) {
       this.initFailed = true;
       logger.warn(
-        '[UcumValidator] @lhncbc/ucum-lhc not available, UCUM validation disabled',
+        '[UcumValidator] UCUM 2.2 syntax authority unavailable',
         validationFailureMetadata(err),
       );
       return null;
     }
   }
+}
+
+let defaultUcumCodeValidator: UcumCodeValidator | null = null;
+
+export function getDefaultUcumCodeValidator(): UcumCodeValidator {
+  defaultUcumCodeValidator ??= new UcumCodeValidator();
+  return defaultUcumCodeValidator;
 }
 
 function unverifiedUcumResult(reason: NonNullable<UcumValidationResult['reason']>): UcumValidationResult {
@@ -179,6 +178,11 @@ function extractUcumLhcSuggestion(
       candidate = replaceUcumAtom(candidate, correction[1], correction[2]);
     }
   }
+  // These common transcription aliases are advice only; the complete proposed
+  // expression must pass the selected authority before it reaches the caller.
+  for (const [alias, replacement] of [['mcg', 'ug'], ['mIU', 'm[IU]'], ['mmHg', 'mm[Hg]']] as const) {
+    candidate = replaceUcumAtom(candidate, alias, replacement);
+  }
   return candidate !== originalCode && isValidCorrection(candidate, utils)
     ? { code: candidate, ...(display ? { display } : {}) }
     : undefined;
@@ -214,12 +218,6 @@ function isUcumLhcUtils(value: unknown): value is UcumLhcUtils {
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : undefined;
-}
-
-function asPropertyBag(value: unknown): Record<string, unknown> | undefined {
-  return (typeof value === 'object' && value !== null) || typeof value === 'function'
     ? value as Record<string, unknown>
     : undefined;
 }

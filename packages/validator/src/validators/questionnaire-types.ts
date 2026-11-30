@@ -78,4 +78,8 @@ export interface QuestionnaireResponseAnswer {
     valueReference?: { reference: string };
     /** Raw nested items are normalized by the iterative traversal boundary. */
     item?: unknown[];
+    /** Extra `value*` keys present in JSON that are not valid FHIR answer value[x] choices. */
+    unrecognizedValueKeys?: string[];
+    /** Whether the raw answer object carries non-value FHIR properties (e.g. extension). */
+    hasOtherFhirChildren?: boolean;
 }

@@ -67,6 +67,70 @@ describe('terminology response boundaries', () => {
         { code: 'code-invalid', details: { text: "The provided code was not found in the value set 'https://example.org/vs'" } },
       ] } },
     ] })).toBe('invalid');
+
+    // Blaze inferSystem=true non-membership includes issue.code="not-found" with tx-issue-type="cannot-infer"
+    expect(valueSetValidationOutcome({ resourceType: 'Parameters', parameter: [
+      { name: 'result', valueBoolean: false },
+      { name: 'message', valueString: 'The provided code `NOT_A_UNIT` was not found in the value set `http://example.org/ValueSet/ucum-only|1.0.0`.' },
+      { name: 'issues', resource: { resourceType: 'OperationOutcome', issue: [
+        {
+          severity: 'error',
+          code: 'code-invalid',
+          details: {
+            coding: [{ system: 'http://hl7.org/fhir/tools/CodeSystem/tx-issue-type', code: 'not-in-vs' }],
+            text: 'The provided code `NOT_A_UNIT` was not found in the value set `http://example.org/ValueSet/ucum-only|1.0.0`.',
+          },
+        },
+        {
+          severity: 'error',
+          code: 'not-found',
+          details: {
+            coding: [{ system: 'http://hl7.org/fhir/tools/CodeSystem/tx-issue-type', code: 'cannot-infer' }],
+            text: 'The provided code `NOT_A_UNIT` is not known to belong to the inferred code system `http://unitsofmeasure.org`.',
+          },
+        },
+      ] } },
+    ] })).toBe('invalid');
+  });
+
+  it.each([
+    {
+      resourceType: 'OperationOutcome',
+      issue: [{
+        severity: 'error',
+        code: 'not-found',
+        details: {
+          coding: [{ system: 'http://hl7.org/fhir/tools/CodeSystem/tx-issue-type', code: 'not-found' }],
+          text: 'A definition for the value Set `https://www.medizininformatik-initiative.de/fhir/core/modul-diagnose/ValueSet/diagnoses-icd-10-gm` could not be found.',
+        },
+      }],
+    },
+    {
+      resourceType: 'OperationOutcome',
+      issue: [{
+        severity: 'error',
+        code: 'not-found',
+        diagnostics: 'The code system `http://snomed.info/sct` was not found.',
+      }],
+    },
+    {
+      resourceType: 'OperationOutcome',
+      issue: [{
+        severity: 'error',
+        code: 'not-found',
+        diagnostics: 'The code system `http://fhir.de/CodeSystem/bfarm/icd-10-gm|2099` was not found.',
+      }],
+    },
+    {
+      resourceType: 'OperationOutcome',
+      issue: [{
+        severity: 'error',
+        code: 'exception',
+        diagnostics: 'Error while expanding the value set `https://www.medizininformatik-initiative.de/fhir/core/modul-diagnose/ValueSet/diagnoses-sct`. The code system `http://snomed.info/sct|http://snomed.info/sct/900000000000207008/version/20250701` was not found.',
+      }],
+    },
+  ])('matches Blaze missing-ValueSet and missing-CodeSystem OperationOutcomes: %j', outcome => {
+    expect(operationOutcomeCannotResolveBinding(outcome)).toBe(true);
   });
 
   it('does not accept malformed Parameters as successful validation', () => {

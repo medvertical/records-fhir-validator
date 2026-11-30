@@ -12,6 +12,7 @@ import {
   isContainedUnreferencedInvalidIssue,
   isSpecificRequiredElementMissingIssue,
   isTerminologySystemInvalidIssue,
+  redundantLocalCodeSystemUnverifiedIssues,
 } from './validation-issue-dedupe-rule-predicates.js';
 import {
   compareDisplayMismatchSpecificity,
@@ -53,6 +54,7 @@ export interface DedupeContext {
   ref1InvariantPaths: Set<string>;
   invalidUriPaths: Set<string>;
   invalidTerminologySystemPaths: Set<string>;
+  redundantLocalCodeSystemUnverified: Set<ValidationIssue>;
   invalidQuestionnaireCanonicalReferences: Set<string>;
   invalidProfileCanonicalValues: Set<string>;
   containedInvalidPaths: Set<string>;
@@ -87,6 +89,9 @@ export function collectDedupeContext(issues: ValidationIssue[]): DedupeContext {
     indexCanonicalAndContentIssues(context, issue);
     indexReferenceAndProfileIssues(context, issue);
   }
+  context.redundantLocalCodeSystemUnverified = redundantLocalCodeSystemUnverifiedIssues(
+    issues, context.invalidUriPaths, context.invalidTerminologySystemPaths,
+  );
   return context;
 }
 
@@ -105,6 +110,7 @@ function createDedupeContext(issues: ValidationIssue[]): DedupeContext {
     ref1InvariantPaths: new Set(),
     invalidUriPaths: new Set(),
     invalidTerminologySystemPaths: new Set(),
+    redundantLocalCodeSystemUnverified: new Set(),
     invalidQuestionnaireCanonicalReferences: new Set(),
     invalidProfileCanonicalValues: new Set(),
     containedInvalidPaths: new Set(),

@@ -8,6 +8,7 @@ import { logger } from '../logger.js';
 import { applyConceptFilter, extractCodesFromCodeSystem } from './valueset-concept-utils.js';
 import type { FhirVersion } from './valueset-package-utils.js';
 import { terminologyTargetMetadata } from '../utils/sensitive-logging-metadata.js';
+import { v2YesNoAlternateSystem } from './v2-special-concepts.js';
 
 export interface ValueSetConceptFilter {
     system: string;
@@ -58,7 +59,7 @@ export async function collectCodesFromValueSet(
     if (valueSet.url) visited.add(valueSet.url);
 
     const accumulator = new Set<string>();
-    flattenExpansion(valueSet.expansion?.contains).forEach(code => accumulator.add(code));
+    flattenExpansion(valueSet.expansion?.contains, preferredFhirMajor).forEach(code => accumulator.add(code));
 
     for (const include of valueSet.compose?.include ?? []) {
         const included = await resolveIncludeOrExclude(include, resolver, new Set(visited), depth, preferredFhirMajor);
@@ -208,12 +209,19 @@ function isEnumerableCodeSystem(codeSystem: CodeSystem | null): boolean {
     return extractCodesFromCodeSystem(codeSystem).length > 0;
 }
 
-function flattenExpansion(contains: NonNullable<ValueSet['expansion']>['contains'] | undefined): string[] {
+function flattenExpansion(
+    contains: NonNullable<ValueSet['expansion']>['contains'] | undefined,
+    preferredFhirMajor?: string,
+): string[] {
     const codes: string[] = [];
     const visit = (entries: ValueSetExpansionEntry[]): void => {
         for (const entry of entries) {
             if (entry.code) {
-                if (entry.system) codes.push(`${entry.system}|${entry.code}`);
+                if (entry.system) {
+                    codes.push(`${entry.system}|${entry.code}`);
+                    const alternate = v2YesNoAlternateSystem(entry.system, entry.code, preferredFhirMajor);
+                    if (alternate) codes.push(`${alternate}|${entry.code}`);
+                }
                 codes.push(entry.code);
             }
             if (entry.contains?.length) visit(entry.contains);
@@ -288,8 +296,14 @@ async function resolveIncludeOrExclude(
         if ((system && !candidate.startsWith(`${system}|`))
             || constraints.some(constraint => !constraint.has(candidate))) intersection.delete(candidate);
     }
-    return Array.from(new Set([...intersection].flatMap(code => code.includes('|')
-        ? [code, code.slice(code.lastIndexOf('|') + 1)] : [code])));
+    return Array.from(new Set([...intersection].flatMap(code => {
+        if (!code.includes('|')) return [code];
+        const sep = code.lastIndexOf('|');
+        const entrySystem = code.slice(0, sep);
+        const entryCode = code.slice(sep + 1);
+        const alternate = v2YesNoAlternateSystem(entrySystem, entryCode, preferredFhirMajor);
+        return alternate ? [code, `${alternate}|${entryCode}`, entryCode] : [code, entryCode];
+    })));
 }
 
 function membershipKeys(codes: string[]): Set<string> {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildBundleDocumentContextIssues, withoutSupersededSliceMinimums } from '../bundle-document-context';
+import { buildBundleDocumentContextIssues, getTargetProfileBlockingIssues, withoutSupersededSliceMinimums } from '../bundle-document-context';
 import type { StructureDefinition } from '../structure-definition-types';
 import type { ValidationIssue } from '@records-fhir/validation-types';
 
@@ -13,6 +13,14 @@ const terminologyBindingIssue: ValidationIssue = {
 };
 
 describe('buildBundleDocumentContextIssues', () => {
+  it('preserves definite child failures without promoting failed checks to conformance evidence', () => {
+    const incomplete: ValidationIssue = { aspect: 'profile', severity: 'error', code: 'profile-slice-validation-error',
+      message: 'Slicing cannot be evaluated', details: { validationComplete: false, checkOutcome: 'unverified' } };
+    const definite: ValidationIssue = { aspect: 'structural', severity: 'error', code: 'structural-cardinality-min',
+      message: 'Required field missing' };
+    expect(getTargetProfileBlockingIssues([incomplete])).toEqual([]);
+    expect(getTargetProfileBlockingIssues([incomplete, definite])).toEqual([definite]);
+  });
   it.each(['terminology-binding-required', 'terminology-binding-required-code'])(
     'propagates %s to a constrained Composition section target', code => {
       const condition = { resourceType: 'Condition', id: 'condition-1',

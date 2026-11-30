@@ -19,6 +19,54 @@ export function numberSource(owner: object, key: string, current: number): strin
   return source && Object.is(source.numeric, current) ? source.lexical : undefined;
 }
 
+export type SerializedNumberSource = readonly [path: readonly string[], lexical: string];
+
+/** Extract lexical number sources into a structured-clone-safe list for worker/IPC transport. */
+export function extractNumberSources(root: unknown): SerializedNumberSource[] {
+  if (!root || typeof root !== 'object') return [];
+  const extracted: SerializedNumberSource[] = [];
+  const pending: Array<[object, readonly string[]]> = [[root, []]];
+  const seen = new WeakSet<object>();
+  while (pending.length) {
+    const [node, segments] = pending.pop()!;
+    if (seen.has(node)) continue;
+    seen.add(node);
+    const fields = sources.get(node);
+    for (const [key, value] of Object.entries(node)) {
+      if (key === '__path__') continue;
+      if (typeof value === 'number') {
+        const entry = fields?.get(key);
+        if (entry && Object.is(entry.numeric, value)) {
+          extracted.push([[...segments, key], entry.lexical]);
+        }
+      } else if (value && typeof value === 'object') {
+        pending.push([value, [...segments, key]]);
+      }
+    }
+  }
+  return extracted;
+}
+
+/** Restore lexical number sources onto a structured-cloned or JSON-parsed resource tree. */
+export function applyNumberSources<T>(root: T, entries: readonly SerializedNumberSource[] | undefined): T {
+  if (!entries?.length || !root || typeof root !== 'object') return root;
+  for (const [segments, lexical] of entries) {
+    if (segments.length === 0) continue;
+    let current: unknown = root;
+    for (let i = 0; i < segments.length - 1; i++) {
+      if (!current || typeof current !== 'object') { current = undefined; break; }
+      current = Reflect.get(current, segments[i]);
+    }
+    if (!current || typeof current !== 'object') continue;
+    const leafKey = segments[segments.length - 1];
+    const value: unknown = Reflect.get(current, leafKey);
+    if (typeof value === 'number') {
+      recordNumberSource(current, leafKey, lexical, value);
+    }
+  }
+  return root;
+}
+
 /** Preserve source context across the engine's own datatype/resource projections. */
 export function copyNumberSources<T>(source: unknown, target: T): T {
   const pending: Array<[unknown, unknown]> = [[source, target]];

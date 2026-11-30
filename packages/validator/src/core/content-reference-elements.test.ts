@@ -140,4 +140,14 @@ describe('contentReference element expansion ownership', () => {
     }));
     expect(expanded.filter(element => element.id?.startsWith('Parameters.parameter:status.part.'))).toEqual([]);
   });
+
+  it('lists the paths of input that contains itself or shares a value', () => {
+    const concept: Record<string, unknown> = { code: 'a' };
+    concept.concept = [concept];
+    expect([...instanceElementPaths({ resourceType: 'CodeSystem', concept: [concept] })].sort())
+      .toEqual(['CodeSystem.concept', 'CodeSystem.concept.code', 'CodeSystem.concept.concept']);
+    const shared = { text: 'x' };
+    expect([...instanceElementPaths({ resourceType: 'Observation', code: shared, valueCodeableConcept: shared })].sort())
+      .toEqual(['Observation.code', 'Observation.code.text', 'Observation.valueCodeableConcept', 'Observation.valueCodeableConcept.text']);
+  });
 });

@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   findResourceByCanonicalScan,
   findResourceInPackages,
@@ -47,6 +47,41 @@ describe('ValueSet package index cache', () => {
       undefined,
       indexCache,
     )).resolves.toMatchObject({ version: '2.0.0' });
+  });
+
+  it('reuses Questionnaire declarations, rereads bodies and observes replaced indexes', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'records-questionnaire-index-'));
+    temporaryRoots.push(root);
+    const dir = path.join(root, 'test.ig#1', 'package');
+    await fs.mkdir(dir, { recursive: true });
+    const cache = new ValueSetPackageIndexCache({ byResourceType: true });
+    const url = 'https://example.org/Questionnaire/item';
+    const index = path.join(dir, '.index.json');
+    const body = (name: string, title: string) => fs.writeFile(path.join(dir, name),
+      JSON.stringify({ resourceType: 'Questionnaire', url, title }));
+    const publish = (name: string) => fs.writeFile(index, JSON.stringify({ files: [
+      { filename: name, resourceType: 'Questionnaire', url },
+    ] }));
+    const lookup = () => findResourceByCanonicalScan([root], url, 'Questionnaire', '4', undefined, cache);
+    await publish('one.json');
+    await body('one.json', 'first');
+    const reads = vi.spyOn(fs, 'readFile');
+    try {
+      // The alternative filename can only resolve from the index. Retry a transient read failure.
+      reads.mockImplementationOnce(() => Promise.reject(new Error('interrupted')));
+      await expect(lookup()).resolves.toBeNull();
+      await expect(lookup()).resolves.toMatchObject({ title: 'first' });
+      await body('one.json', 'edited body');
+      reads.mockClear();
+      await expect(lookup()).resolves.toMatchObject({ title: 'edited body' });
+      expect(reads.mock.calls.some(([file]) => String(file) === index)).toBe(false);
+      await body('other-name.json', 'new definition');
+      await publish('other-name.json');
+      await expect(lookup()).resolves.toMatchObject({ title: 'new definition' });
+      expect(reads.mock.calls.some(([file]) => String(file) === index)).toBe(true);
+    } finally {
+      reads.mockRestore();
+    }
   });
 
   it('resolves packages reached through a symlinked package directory', async () => {

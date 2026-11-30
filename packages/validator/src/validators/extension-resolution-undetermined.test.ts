@@ -41,11 +41,19 @@ describe('extension URL resolution that could not be determined', () => {
   it('does not report a modifierExtension as not-found on a loader failure', async () => {
     const issues = await runRules('modifierExtension', 'undetermined');
     expect(issues.map(issue => issue.code)).not.toContain('profile-extension-not-found');
+    expect(issues).toEqual(expect.arrayContaining([expect.objectContaining({
+      code: 'profile-extension-validation-error', severity: 'error',
+      details: expect.objectContaining({ validationComplete: false, checkOutcome: 'execution-failure' }),
+    })]));
   });
 
   it('does not report a plain extension as not-found either', async () => {
     const issues = await runRules('extension', 'undetermined');
     expect(issues.map(issue => issue.code)).not.toContain('profile-extension-not-found');
+    expect(issues).toEqual(expect.arrayContaining([expect.objectContaining({
+      code: 'profile-extension-validation-error', severity: 'information',
+      details: expect.objectContaining({ validationComplete: false }),
+    })]));
   });
 
   it('still reports a genuinely unresolvable modifierExtension as an error', async () => {
@@ -53,6 +61,7 @@ describe('extension URL resolution that could not be determined', () => {
     const notFound = issues.filter(issue => issue.code === 'profile-extension-not-found');
     expect(notFound).toHaveLength(1);
     expect(notFound[0].severity).toBe('error');
+    expect(notFound[0].details).toMatchObject({ checkOutcome: 'unverified', validationComplete: false });
   });
 
   it('stays quiet for an extension that resolves', async () => {

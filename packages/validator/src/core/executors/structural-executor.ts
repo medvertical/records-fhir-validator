@@ -1,6 +1,7 @@
 import { logger } from '../../logger.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import type { TerminologyResolutionConfig } from '../../validators/valueset-validator.js';
+import type { LaunchContextMap } from '../../validators/questionnaire-sdc-expressions.js';
 import type { StructureDefinitionLoader } from '../structure-definition-loader.js';
 import type { StructureDefinition } from '../structure-definition-types.js';
 import { createExecutorFailureIssue } from './executor-failure-issue.js';
@@ -79,7 +80,7 @@ export class StructuralExecutor {
   validateResourceIdAndArrays(
     resource: StructuralResource,
     contextQuestionnaire?: unknown,
-    options: { warnOnUnresolvedQuestionnaireReference?: boolean; enclosingBundle?: Record<string, unknown>; forPublication?: boolean } = {},
+    options: { warnOnUnresolvedQuestionnaireReference?: boolean; enclosingBundle?: Record<string, unknown>; launchContext?: LaunchContextMap; forPublication?: boolean } = {},
     fhirVersion: 'R4' | 'R5' | 'R6' = 'R4',
   ): ValidationIssue[] {
     return this.pipeline.validateResourceIdAndArrays(

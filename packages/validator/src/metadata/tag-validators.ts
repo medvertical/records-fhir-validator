@@ -134,12 +134,15 @@ export class TagValidator {
         // Note: We don't warn about missing display since it's optional per FHIR spec.
         // The Coding.display field is 0..1 cardinality.
 
-        // Check for duplicates
+        // Check for duplicates (display-only tags without system/code are distinct when display differs)
+        const hasIdentity = Boolean(tag.system || tag.code);
         const duplicateIndex = tags.findIndex((otherTag: unknown, otherIndex: number) =>
           otherIndex > index &&
-          isObjectRecord(otherTag) &&
-          otherTag.system === tag.system &&
-          otherTag.code === tag.code
+          isObjectRecord(otherTag) && (
+            hasIdentity
+              ? otherTag.system === tag.system && otherTag.code === tag.code
+              : !otherTag.system && !otherTag.code && otherTag.display === tag.display
+          )
         );
 
         if (duplicateIndex !== -1) {

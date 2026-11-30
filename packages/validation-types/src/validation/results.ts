@@ -8,6 +8,7 @@
 
 import type { ValidationStatus } from './enums.js';
 import type { ValidationIssue } from './messages.js';
+import type { TerminologyBindingEvidence } from './terminology-binding-evidence.js';
 
 // ============================================================================
 // Validation Result
@@ -18,6 +19,7 @@ export interface ValidationAspectResult {
   isValid: boolean;
   issues: ValidationIssue[];
   evidenceIssues?: ValidationIssue[];
+  bindingEvidence?: TerminologyBindingEvidence[];
   validationTime?: number;
   durationMs?: number;
   executionTime?: number;

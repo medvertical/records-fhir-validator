@@ -1,4 +1,10 @@
 import { markValidationDependencyUnattested } from '../validation-dependency-snapshot.js';
+import { observeLiveConformanceInput } from '../core/profile-conformance-reuse.js';
+import {
+  dispatchTerminologyApi,
+  type RemoteValueSetExpansionWithProvenance,
+  type TerminologyApiOperations,
+} from './terminology-api-host-dispatch.js';
 /**
  * HTTP client facade for terminology server operations.
  */
@@ -17,6 +23,8 @@ import type { TerminologyRequestBroker } from './terminology-request-broker.js';
 import { executeRemoteSubsumption } from './terminology-subsumption-operation.js';
 import {
   executeRemoteValueSetExpansion,
+  executeRemoteValueSetExpansionWithProvenance,
+  executeRemoteValueSetResourceExpansion,
   isRemoteValueSetNotResolvable,
   validateCodeAgainstRemoteValueSet,
 } from './terminology-valueset-operations.js';
@@ -25,6 +33,7 @@ import { canDelegateCodeValidation } from './valueset-delegation-policy.js';
 import type {
   TerminologyResolutionConfig,
   TerminologyServerOverride,
+  ValueSet,
 } from './valueset-types.js';
 
 export type {
@@ -34,12 +43,12 @@ export type {
 } from './terminology-api-types.js';
 export { isSnomedNationalExtensionCode } from './terminology-code-system-result.js';
 
-export class TerminologyApiClient {
+export class TerminologyApiClient implements TerminologyApiOperations {
   private readonly runtime: TerminologyApiClientRuntime;
 
   constructor(
     config: TerminologyResolutionConfig,
-    cache?: ValueSetCache,
+    private readonly cache?: ValueSetCache,
     operationCache?: TerminologyOperationCache,
     circuitBreakers?: TerminologyCircuitBreakerRegistry,
     requestBroker?: TerminologyRequestBroker,
@@ -62,11 +71,43 @@ export class TerminologyApiClient {
     override?: TerminologyServerOverride,
   ): Promise<Set<string> | null> {
     markValidationDependencyUnattested('Online terminology does not attest an immutable dataset for this comparison.');
+    observeLiveConformanceInput();
+    const delegated = dispatchTerminologyApi('expandValueSet', this.runtime.getConfig(), this.cache?.sourceContexts.context(), [valueSetUrl, override]);
+    if (delegated) return delegated.value;
     return executeRemoteValueSetExpansion(
       this.runtime.valueSetOperationsContext(),
       valueSetUrl,
       override,
     );
+  }
+
+  async expandValueSetWithProvenance(
+    valueSetUrl: string,
+    override?: TerminologyServerOverride,
+  ): Promise<RemoteValueSetExpansionWithProvenance | null> {
+    markValidationDependencyUnattested('Online terminology does not attest an immutable dataset for this comparison.');
+    observeLiveConformanceInput();
+    const delegated = dispatchTerminologyApi(
+      'expandValueSetWithProvenance',
+      this.runtime.getConfig(),
+      this.cache?.sourceContexts.context(),
+      [valueSetUrl, override],
+    );
+    if (delegated) return delegated.value;
+    return executeRemoteValueSetExpansionWithProvenance(
+      this.runtime.valueSetOperationsContext(),
+      valueSetUrl,
+      override,
+    );
+  }
+
+  async expandValueSetResource(valueSetUrl: string): Promise<ValueSet | null> {
+    const config = this.runtime.getConfig();
+    if (config.strategy === 'local-only' || !config.serverUrl || config.serverDelegation?.expandValueSets === false) return null;
+    markValidationDependencyUnattested('Online terminology does not attest an immutable dataset for this comparison.');
+    observeLiveConformanceInput();
+    const delegated = dispatchTerminologyApi('expandValueSetResource', config, this.cache?.sourceContexts.context(), [valueSetUrl]);
+    return delegated ? delegated.value : executeRemoteValueSetResourceExpansion(this.runtime.valueSetOperationsContext(), valueSetUrl);
   }
 
   async validateCode(
@@ -78,6 +119,10 @@ export class TerminologyApiClient {
     codeSystemVersion?: string,
   ): Promise<boolean> {
     markValidationDependencyUnattested('Online terminology does not attest an immutable dataset for this comparison.');
+    observeLiveConformanceInput();
+    const delegated = dispatchTerminologyApi('validateCode', this.runtime.getConfig(), this.cache?.sourceContexts.context(),
+      [code, system, valueSetUrl, bindingStrength, override, codeSystemVersion]);
+    if (delegated) return delegated.value;
     const result = await validateCodeAgainstRemoteValueSet(
       this.runtime.valueSetOperationsContext(),
       { code, system, valueSetUrl, bindingStrength, override, codeSystemVersion },
@@ -111,6 +156,10 @@ export class TerminologyApiClient {
     valueSet?: import('./valueset-types.js').ValueSet,
   ): Promise<RemoteValueSetValidationResult> {
     markValidationDependencyUnattested('Online terminology does not attest an immutable dataset for this comparison.');
+    observeLiveConformanceInput();
+    const delegated = dispatchTerminologyApi('validateCodeAttempt', this.runtime.getConfig(), this.cache?.sourceContexts.context(),
+      [code, system, valueSetUrl, bindingStrength, override, codeSystemVersion, valueSet]);
+    if (delegated) return delegated.value;
     return validateCodeAgainstRemoteValueSet(
       this.runtime.valueSetOperationsContext(),
       { code, system, valueSetUrl, bindingStrength, override, codeSystemVersion, valueSet },
@@ -123,6 +172,9 @@ export class TerminologyApiClient {
     system?: string,
     codeSystemVersion?: string,
   ): boolean {
+    const delegated = dispatchTerminologyApi('isValueSetNotResolvable', this.runtime.getConfig(), this.cache?.sourceContexts.context(),
+      [valueSetUrl, override, system, codeSystemVersion]);
+    if (delegated) return delegated.value;
     return isRemoteValueSetNotResolvable(
       this.runtime.valueSetOperationsContext(),
       valueSetUrl,
@@ -141,6 +193,10 @@ export class TerminologyApiClient {
     displayLanguage?: string,
   ): Promise<CodeSystemValidationResult> {
     markValidationDependencyUnattested('Online terminology does not attest an immutable dataset for this comparison.');
+    observeLiveConformanceInput();
+    const delegated = dispatchTerminologyApi('validateCodeInCodeSystem', this.runtime.getConfig(), this.cache?.sourceContexts.context(),
+      [code, system, display, override, codeSystemVersion, displayLanguage]);
+    if (delegated) return delegated.value;
     if (!canDelegateCodeValidation(this.runtime.getConfig())) return {
       valid: true,
       reason: 'delegation-disabled',
@@ -164,6 +220,9 @@ export class TerminologyApiClient {
     override?: TerminologyServerOverride,
   ): Promise<SubsumptionOutcome> {
     markValidationDependencyUnattested('Online terminology does not attest an immutable dataset for this comparison.');
+    observeLiveConformanceInput();
+    const delegated = dispatchTerminologyApi('subsumes', this.runtime.getConfig(), this.cache?.sourceContexts.context(), [system, codeA, codeB, override]);
+    if (delegated) return delegated.value;
     return executeRemoteSubsumption(
       this.runtime.subsumptionContext(),
       { codeA, codeB, system, override },

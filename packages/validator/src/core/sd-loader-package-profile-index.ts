@@ -1,3 +1,4 @@
+import { preparedPackageCatalog } from './package-catalog-preparation.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { compareVersions, parsePackageName } from './sd-loader-package-scanner.js';
@@ -5,11 +6,12 @@ import { canonicalVersionMatches, isPartialCanonicalVersion, matchesRequestedFhi
 import {
   addProfileToIndex,
   loadCanonicalUrlsFromPackageIndex,
-  readProfileFile,
+  readProfileFileResult,
   type IndexedProfile,
   type PackageProfileIndex,
 } from './sd-loader-package-profile-reader.js';
 import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
+import { VerifiedLocalProfileCache } from './sd-loader-verified-local-cache.js';
 
 export type { IndexedProfile, PackageProfileIndex } from './sd-loader-package-profile-reader.js';
 
@@ -25,38 +27,29 @@ type CachedPackageCanonicalIndex = {
 };
 
 const MAX_PACKAGE_PROFILE_INDEX_ENTRIES = 256;
+const MAX_SHARED_CANONICAL_INDEX_ENTRIES = 1024;
 const MAX_PACKAGE_INDEX_BYTES = 8 * 1024 * 1024;
+
+const sharedCanonicalIndexes = new BoundedLruCache<string, CachedPackageCanonicalIndex>(
+  MAX_SHARED_CANONICAL_INDEX_ENTRIES,
+);
+const sharedVerifiedLocalProfiles = new VerifiedLocalProfileCache(packageDirectory => {
+  sharedCanonicalIndexes.delete(path.join(packageDirectory, '.index.json'));
+});
+
+export function clearSharedPackageProfileIndexCaches(): void {
+  sharedCanonicalIndexes.clear();
+  sharedVerifiedLocalProfiles.clear();
+}
 
 export class PackageProfileIndexCache {
   private readonly profileIndexes = new BoundedLruCache<string, CachedPackageProfileIndex>(
     MAX_PACKAGE_PROFILE_INDEX_ENTRIES,
   );
-  private readonly canonicalIndexes = new BoundedLruCache<string, CachedPackageCanonicalIndex>(
-    MAX_PACKAGE_PROFILE_INDEX_ENTRIES,
-  );
+  readonly verifiedLocalProfiles = sharedVerifiedLocalProfiles;
 
   async mayContainCanonical(packagePath: string, targetUrl: string): Promise<boolean> {
-    const indexPath = path.join(packagePath, '.index.json');
-    let signature: string;
-    try {
-      const stats = await fs.stat(indexPath, { bigint: true });
-      if (!stats.isFile() || stats.size > BigInt(MAX_PACKAGE_INDEX_BYTES)) return true;
-      signature = `${stats.dev}:${stats.ino}:${stats.mtimeNs}:${stats.ctimeNs}:${stats.size}`;
-    } catch {
-      return true;
-    }
-
-    let cached = this.canonicalIndexes.get(indexPath);
-    if (cached?.signature !== signature) {
-      cached = {
-        signature,
-        promise: loadCanonicalUrlsFromPackageIndex(indexPath),
-      };
-      this.canonicalIndexes.set(indexPath, cached);
-    }
-
-    const canonicalUrls = await cached.promise;
-    return canonicalUrls?.has(targetUrl) ?? true;
+    return (await this.canonicalFilenames(packagePath))?.has(targetUrl) ?? true;
   }
 
   /**
@@ -80,13 +73,17 @@ export class PackageProfileIndexCache {
 
     const index: PackageProfileIndex = { byUrl: new Map(), byVersionedUrl: new Map() };
     for (const filename of filenames) {
-      const profile = await readProfileFile(packagePath, filename);
-      if (profile) addProfileToIndex(index, profile, packageName, filename);
+      const result = await readProfileFileResult(packagePath, filename);
+      if (result.status === 'read') addProfileToIndex(index, result.profile, packageName, filename, result.sha256);
     }
     return index.byUrl.size === 0 ? null : index;
   }
 
   private async canonicalFilenames(packagePath: string): Promise<Map<string, string[]> | null> {
+    return preparedPackageCatalog(`index:${path.resolve(packagePath)}`, () => this.readCanonicalFilenames(packagePath));
+  }
+
+  private async readCanonicalFilenames(packagePath: string): Promise<Map<string, string[]> | null> {
     const indexPath = path.join(packagePath, '.index.json');
     let signature: string;
     try {
@@ -97,10 +94,10 @@ export class PackageProfileIndexCache {
       return null;
     }
 
-    let cached = this.canonicalIndexes.get(indexPath);
+    let cached = sharedCanonicalIndexes.get(indexPath);
     if (cached?.signature !== signature) {
       cached = { signature, promise: loadCanonicalUrlsFromPackageIndex(indexPath) };
-      this.canonicalIndexes.set(indexPath, cached);
+      sharedCanonicalIndexes.set(indexPath, cached);
     }
     return cached.promise;
   }
@@ -130,9 +127,13 @@ export class PackageProfileIndexCache {
     }
   }
 
+  invalidateDirectory(packageDirectory: string): void {
+    this.profileIndexes.delete(packageDirectory);
+    sharedCanonicalIndexes.delete(path.join(packageDirectory, '.index.json'));
+  }
+
   clear(): void {
     this.profileIndexes.clear();
-    this.canonicalIndexes.clear();
   }
 }
 
@@ -259,8 +260,8 @@ async function buildPackageProfileIndex(
     });
 
   for (const file of jsonFiles) {
-    const profile = await readProfileFile(packagePath, file);
-    if (profile) addProfileToIndex(index, profile, packageName, file);
+    const result = await readProfileFileResult(packagePath, file);
+    if (result.status === 'read') addProfileToIndex(index, result.profile, packageName, file, result.sha256);
   }
   return index;
 }

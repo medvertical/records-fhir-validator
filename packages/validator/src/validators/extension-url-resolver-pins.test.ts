@@ -30,6 +30,17 @@ function loaderFor(definitions: Record<string, unknown>) {
 }
 
 describe('ExtensionUrlResolver dependency pins', () => {
+  it('reads current contexts after same-version edits and isolates returned arrays', async () => {
+    const current = definition('1.0.0', 'Patient');
+    const { loader } = loaderFor({ [EXTENSION]: current });
+    const resolver = new ExtensionUrlResolver(loader);
+    const first = await resolver.getDeclaredContexts(EXTENSION, 'R4');
+    first![0].expression = 'mutated by caller';
+    expect(await resolver.getDeclaredContexts(EXTENSION, 'R4')).toEqual([{ type: 'element', expression: 'Patient' }]);
+    current.context[0].expression = 'Observation';
+    expect(await resolver.getDeclaredContexts(EXTENSION, 'R4')).toEqual([{ type: 'element', expression: 'Observation' }]);
+  });
+
   it('reads the declared contexts of the release the referencing profile depends on', async () => {
     const { loader } = loaderFor({
       [`${EXTENSION}|1.0.0`]: definition('1.0.0', 'Patient'),

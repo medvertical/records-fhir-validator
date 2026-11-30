@@ -19,6 +19,10 @@ inputs:
       resourceType (`http://hl7.org/fhir/StructureDefinition/<type>`).
     required: false
     default: ''
+  tx-server:
+    description: 'Optional FHIR terminology server base URL for local-first lookups.'
+    required: false
+    default: ''
   fhir-version:
     description: 'FHIR version: R4, R4B, R5, or R6.'
     required: false
@@ -95,6 +99,7 @@ runs:
       env:
         INPUT_PATHS: ${{ inputs.paths }}
         INPUT_PROFILE_URL: ${{ inputs.profile-url }}
+        INPUT_TX_SERVER: ${{ inputs.tx-server }}
         INPUT_FHIR_VERSION: ${{ inputs.fhir-version }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
         INPUT_OUTPUT_FILE: ${{ inputs.output-file }}

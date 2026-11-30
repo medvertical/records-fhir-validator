@@ -3,12 +3,9 @@
 import type { TerminologyServer, CircuitBreakerConfig } from '../settings.js';
 
 /**
- * Default terminology servers based on TERMINOLOGY_SERVER_TEST_RESULTS.md
- * 
- * Priority order (sequential fallback):
- * 1. CSIRO Ontoserver R4 - Primary (more reliable, fewer 422 errors)
- * 2. tx.fhir.org/r4 - Fallback for R4
- * 3. tx.fhir.org/r5 - Fallback for R5/R6
+ * Ordered public development/evaluation services: Termbox for R4 LOINC/SNOMED,
+ * HL7 as fallback and for R5/R6, then CSIRO. No production SLA is implied.
+ * Version pins remain request-owned; providers are not interchangeable editions.
  */
 // The editions tx.fhir.org advertises through /metadata?mode=terminology on
 // both releases: International, Switzerland, Denmark, IPS, Netherlands, UK and
@@ -25,6 +22,50 @@ const TX_FHIR_ORG_SNOMED_EDITIONS = [
 
 export const DEFAULT_TERMINOLOGY_SERVERS: TerminologyServer[] = [
   {
+    id: 'termbox-healthsamurai',
+    name: 'Health Samurai Termbox',
+    url: 'https://tx.health-samurai.io/fhir/r4',
+    enabled: true,
+    fhirVersions: ['R4'],
+    status: 'unknown',
+    failureCount: 0,
+    lastFailureTime: null,
+    circuitOpen: false,
+    responseTimeAvg: 0,
+    testScore: 0,
+    preferredSystems: ['http://loinc.org', 'http://snomed.info/sct', 'urn:iso:std:iso:3166'],
+    snomedEditions: ['900000000000207008']
+  },
+  {
+    id: 'tx-fhir-org-r4',
+    name: 'HL7 TX Server (R4)',
+    url: 'https://tx.fhir.org/r4',
+    enabled: true,
+    fhirVersions: ['R4'],
+    status: 'unknown',
+    failureCount: 0,
+    lastFailureTime: null,
+    circuitOpen: false,
+    responseTimeAvg: 0,
+    testScore: 98,
+    preferredSystems: ['http://www.whocc.no/atc'],
+    snomedEditions: [...TX_FHIR_ORG_SNOMED_EDITIONS]
+  },
+  {
+    id: 'tx-fhir-org-r5',
+    name: 'HL7 TX Server (R5)',
+    url: 'https://tx.fhir.org/r5',
+    enabled: true,
+    fhirVersions: ['R5', 'R6'],
+    status: 'unknown',
+    failureCount: 0,
+    lastFailureTime: null,
+    circuitOpen: false,
+    responseTimeAvg: 0,
+    testScore: 98,
+    snomedEditions: [...TX_FHIR_ORG_SNOMED_EDITIONS]
+  },
+  {
     id: 'csiro-ontoserver-r4',
     name: 'CSIRO Ontoserver (R4)',
     url: 'https://r4.ontoserver.csiro.au/fhir',
@@ -38,6 +79,21 @@ export const DEFAULT_TERMINOLOGY_SERVERS: TerminologyServer[] = [
     testScore: 96,
     // Advertised by /metadata?mode=terminology, including the 20230731 release.
     snomedEditions: ['900000000000207008']
+  },
+  {
+    id: 'loinc-official',
+    name: 'LOINC Official FHIR',
+    url: 'https://fhir.loinc.org',
+    enabled: false,
+    fhirVersions: ['R4'],
+    status: 'unknown',
+    failureCount: 0,
+    lastFailureTime: null,
+    circuitOpen: false,
+    responseTimeAvg: 0,
+    testScore: 0,
+    // Place an authenticated official service above public evaluation services.
+    preferredSystems: ['http://loinc.org']
   },
   {
     id: 'snowstorm-snomedtools',
@@ -60,71 +116,6 @@ export const DEFAULT_TERMINOLOGY_SERVERS: TerminologyServer[] = [
     snomedEditions: ['900000000000207008']
   },
   {
-    id: 'tx-fhir-org-r4',
-    name: 'HL7 TX Server (R4)',
-    url: 'https://tx.fhir.org/r4',
-    enabled: true,
-    fhirVersions: ['R4'],
-    status: 'unknown',
-    failureCount: 0,
-    lastFailureTime: null,
-    circuitOpen: false,
-    responseTimeAvg: 0,
-    testScore: 98,
-    snomedEditions: [...TX_FHIR_ORG_SNOMED_EDITIONS]
-  },
-  {
-    id: 'tx-fhir-org-r5',
-    name: 'HL7 TX Server (R5)',
-    url: 'https://tx.fhir.org/r5',
-    enabled: true,
-    fhirVersions: ['R5', 'R6'],
-    status: 'unknown',
-    failureCount: 0,
-    lastFailureTime: null,
-    circuitOpen: false,
-    responseTimeAvg: 0,
-    testScore: 98,
-    snomedEditions: [...TX_FHIR_ORG_SNOMED_EDITIONS]
-  },
-  // Health Samurai Termbox — public demo endpoint for SNOMED CT, LOINC,
-  // RxNorm, ICD-10, CPT, UCUM. Added as an additional fallback option
-  // for demos; disabled by default until end-to-end tested.
-  {
-    id: 'termbox-healthsamurai',
-    name: 'Health Samurai Termbox',
-    url: 'https://tx.health-samurai.io/fhir/r4',
-    enabled: false,
-    fhirVersions: ['R4'],
-    status: 'unknown',
-    failureCount: 0,
-    lastFailureTime: null,
-    circuitOpen: false,
-    responseTimeAvg: 0,
-    testScore: 0
-  },
-  // LOINC Official FHIR Terminology Service — authoritative for LOINC
-  // code lookups. Best used with scope-based routing where LOINC system
-  // URLs get routed here preferentially.
-  {
-    id: 'loinc-official',
-    name: 'LOINC Official FHIR',
-    url: 'https://fhir.loinc.org',
-    enabled: false,
-    fhirVersions: ['R4'],
-    status: 'unknown',
-    failureCount: 0,
-    lastFailureTime: null,
-    circuitOpen: false,
-    responseTimeAvg: 0,
-    testScore: 0,
-    // LOINC-specialist — routes LOINC lookups here first when enabled.
-    preferredSystems: ['http://loinc.org']
-  },
-  // HAPI FHIR public test server — general-purpose FHIR server with
-  // terminology support. Useful as a low-priority fallback but not
-  // recommended for production demos (public server, no SLA).
-  {
     id: 'hapi-public',
     name: 'HAPI FHIR Public',
     url: 'https://hapi.fhir.org/baseR4',
@@ -137,11 +128,6 @@ export const DEFAULT_TERMINOLOGY_SERVERS: TerminologyServer[] = [
     responseTimeAvg: 0,
     testScore: 0
   },
-  // NHS England Terminology Server - requires OAuth2 authentication
-  // Credentials come from environment variables. The server only loads
-  // if both NHS_TERMINOLOGY_CLIENT_ID and NHS_TERMINOLOGY_CLIENT_SECRET
-  // are set — otherwise it's disabled to prevent demos from failing
-  // with incomplete auth.
   {
     id: 'nhs-ontology-uk',
     name: 'NHS England Terminology Server',

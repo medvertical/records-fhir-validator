@@ -7,11 +7,12 @@ import { DEFAULT_VALIDATION_SETTINGS_R4 } from '@records-fhir/validation-types';
 import { StructureDefinitionLoader } from '../structure-definition-loader';
 import { RecordsValidator } from '../validator-engine';
 import type { StructureDefinition } from '../structure-definition-types';
-import { createValidationDependencySnapshot, captureValidationDependency, withBatchProfileMetadataCache,
+import { createValidationDependencySnapshot, captureValidationDependency, ImmutableProfileMetadataScope, withBatchProfileMetadataCache,
   withProfileReferenceInventorySnapshot } from '../../validation-dependency-snapshot';
 import { clearCanonicalPinCaches } from '../../package/canonical-pin-context';
 import { clearProfileReferenceFallbackCatalog, readFallbackInventory } from '../profile-reference-fallback-catalog';
 import { setProfileSource } from '../../persistence/profile-source';
+import { isPackageCatalogPreparationActive } from '../package-catalog-preparation';
 
 const roots: string[] = [];
 const parentUrl = 'https://inventory.test/StructureDefinition/Parent';
@@ -59,6 +60,55 @@ const unavailable = { name: 'ProfileReferenceUnavailableError', receipt: {
 } };
 
 describe('actual profile inventories within one validation request', () => {
+  it('shares admitted SDK batch metadata and continues host admission and profile checks on every call', async () => {
+    const { root, targetFolder } = await fixture();
+    const parentFolder = join(root, 'example.owner#1.0.0', 'package');
+    await fs.writeFile(join(parentFolder, 'StructureDefinition-0.json'), JSON.stringify({
+      ...definition(parentUrl), baseDefinition: secondUrl, snapshot: undefined,
+      differential: { element: [{ id: 'Patient', path: 'Patient' }] },
+    }));
+    await packageFolder(root, 'hl7.fhir.r4.core', [{ ...definition('http://hl7.org/fhir/StructureDefinition/Patient'),
+      version: '4.0.1' }], true, {}, '4.0.1');
+    const admission = vi.fn(async () => {}), profileCheck = vi.fn(async () => {});
+    setProfileSource({ assertTerminologySnapshot: admission, assertSnapshotProfileClaims: async () => {},
+      assertSnapshotProfile: profileCheck });
+    const frozenSettings = structuredClone(settings);
+    frozenSettings.terminologyResolution!.snapshot = { sha256: 'a'.repeat(64) };
+    const validator = new RecordsValidator({ packageCachePath: root, bundledProfilesPath: root,
+      autoDownload: false, prewarmProfileSource: false, enableCaching: false, terminologyPackageDirectories: [] });
+    await validator.waitForInitialization();
+    const reads = observePackageFileReads();
+    const publish = vi.fn(() => { expect(isPackageCatalogPreparationActive()).toBe(false); });
+    const batch = () => validator.validateBatch([{ resourceType: 'Patient', id: 'synthetic-batch' }], {
+      profileUrl: `${parentUrl}|7.0.0`, settings: frozenSettings, fhirVersion: 'R4',
+      aspects: ['structural', 'profile'], onResourceValidated: publish,
+    });
+    await batch();
+    const firstCheckCount = profileCheck.mock.calls.length;
+    await batch();
+    expect(reads.filter(name => resolve(name) === resolve(join(targetFolder, 'Bundle.json')))).toHaveLength(1);
+    expect(admission).toHaveBeenCalledTimes(2);
+    expect(publish).toHaveBeenCalledTimes(2);
+    expect(profileCheck.mock.calls.length).toBeGreaterThan(firstCheckCount);
+    profileCheck.mockRejectedValueOnce(new Error('snapshot profile changed'));
+    await expect(batch()).rejects.toThrow('snapshot profile changed');
+  });
+  it('reuses admitted generation metadata across callback batches but still verifies selected file bytes', async () => {
+    const { loader, parent, targetFolder } = await fixture();
+    const generation = new ImmutableProfileMetadataScope();
+    const read = () => generation.run(loader.getDependencyCaptureScope(), () => withBatchProfileMetadataCache(() =>
+      withProfileReferenceInventorySnapshot(() => loader.loadReferencedProfile(firstUrl, parent, 'R4'))));
+    const reads = observePackageFileReads();
+    expect(min(await read())).toBe(0);
+    expect(min(await read())).toBe(0);
+    const inventoryReads = () => reads.filter(name => resolve(name) === resolve(join(targetFolder, 'Bundle.json'))).length;
+    expect(inventoryReads()).toBe(1);
+    await fs.writeFile(join(targetFolder, 'StructureDefinition-0.json'), JSON.stringify(definition(firstUrl, 2)));
+    await expect(read()).rejects.toMatchObject({ receipt: { cause: 'source-changed' } });
+    loader.clearCache();
+    expect(min(await read())).toBe(2);
+    expect(inventoryReads()).toBe(2);
+  });
   it('keeps the first package read separate from concurrent and later snapshot readers', async () => {
     const { loader, parent } = await fixture();
     await withProfileReferenceInventorySnapshot(async () => {

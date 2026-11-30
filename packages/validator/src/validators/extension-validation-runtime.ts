@@ -1,5 +1,6 @@
 import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
 import { resourceTypeOf } from '../core/fhir-resource.js';
+import { getOrCreateSharedSnapshotGenerator, type SnapshotGenerator } from '../core/snapshot-generator.js';
 import type { StructureDefinition } from '../core/structure-definition-types.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { validateAgainstExtensionProfile } from './extension-profile-validation.js';
@@ -16,6 +17,7 @@ import { walkResourceExtensions, type ExtensionResourceWalkOptions } from './ext
 import { loadEmbeddedExtensionResourceScope, type EmbeddedExtensionResourceScope } from './extension-embedded-resource-scope.js';
 import type { ExtensionDefinition, ExtensionValidationContext } from './extension-types.js';
 import { ExtensionLogicalPathCache } from './extension-logical-paths.js';
+import { rethrowUnavailableProfile } from './extension-profile-cache.js';
 import { ExtensionUrlResolver } from './extension-url-resolver.js';
 import {
   filterDefinitionContextForFhirVersion,
@@ -32,7 +34,9 @@ export type ExtensionValidationRuntimeDependencies = Pick<
   | 'sdLoader'
   | 'typeValidator'
   | 'valueSetValidator'
->;
+> & {
+  snapshotGenerator?: SnapshotGenerator;
+};
 
 export type ExtensionValidationRunResult =
   | { status: 'completed'; issues: ValidationIssue[] }
@@ -43,12 +47,15 @@ export class ExtensionValidationRuntime {
   private readonly instanceValidationDependencies: ExtensionInstanceValidationDependencies;
   private readonly urlResolver: ExtensionUrlResolver;
   private readonly logicalPaths: ExtensionLogicalPathCache;
+  private readonly snapshotGenerator: SnapshotGenerator;
 
   constructor(dependencies: ExtensionValidationRuntimeDependencies) {
     this.urlResolver = new ExtensionUrlResolver(dependencies.sdLoader);
     this.logicalPaths = new ExtensionLogicalPathCache(dependencies.sdLoader);
+    this.snapshotGenerator = dependencies.snapshotGenerator ?? getOrCreateSharedSnapshotGenerator(dependencies.sdLoader);
     this.instanceValidationDependencies = {
       ...dependencies,
+      snapshotGenerator: this.snapshotGenerator,
       extensionProfileCache: new BoundedLruCache<string, StructureDefinition>(
         EXTENSION_PROFILE_CACHE_SIZE,
       ),
@@ -73,6 +80,7 @@ export class ExtensionValidationRuntime {
       );
       const knownUrls = new Set<string>(definitionContext.byUrl.keys());
       const visited = new Set<string>();
+      const unownedDefinitions = new Map<string, StructureDefinition | null>();
 
       // Pass 1 validates universal rules and tracks paths to prevent duplicates.
       await walkResourceExtensions(
@@ -82,7 +90,11 @@ export class ExtensionValidationRuntime {
         knownUrls,
         visited,
         issues,
-        this.resourceWalkOptions({ context, knownUrls, profiles: [profileSD], incomplete: false }, issues),
+        this.resourceWalkOptions(
+          { context, knownUrls, profiles: [profileSD], incomplete: false },
+          issues,
+          unownedDefinitions,
+        ),
       );
 
       issues.push(...await validateProfileScopedExtensionInstances({
@@ -108,29 +120,47 @@ export class ExtensionValidationRuntime {
   private resourceWalkOptions(
     scope: Pick<EmbeddedExtensionResourceScope, 'context' | 'knownUrls' | 'profiles' | 'incomplete'>,
     issues: ValidationIssue[],
+    unownedDefinitions: Map<string, StructureDefinition | null>,
   ): ExtensionResourceWalkOptions {
     const sources = scope.profiles.length ? scope.profiles : scope.incomplete ? [] : [undefined];
     const owners = new Map<string, StructureDefinition | undefined>();
+    const loadUnownedDefinition = async (url: string, family: 'R4' | 'R5' | 'R6'): Promise<StructureDefinition | null> => {
+      const key = `${family}|${url}`;
+      if (unownedDefinitions.has(key)) return unownedDefinitions.get(key) ?? null;
+      const definition = await this.urlResolver.loadDefinition(url, family);
+      unownedDefinitions.set(key, definition);
+      return definition;
+    };
     return {
       maxNestedExtensionDepth: MAX_NESTED_EXTENSION_DEPTH,
       resolveResourceScope: async (resource, path) => {
         const embedded = await loadEmbeddedExtensionResourceScope(resource, path, scope.context, this.instanceValidationDependencies.sdLoader);
         issues.push(...embedded.issues);
         return { context: embedded.context, knownUrls: embedded.knownUrls,
-          options: this.resourceWalkOptions(embedded, issues) };
+          options: this.resourceWalkOptions(embedded, issues, unownedDefinitions) };
       },
       resolveExtensionUrl: async (url, family) => {
         // An instance URL is independent of the containing profile's declared dependencies.
-        const resolution = await this.urlResolver.resolveKnown(url, family);
+        let resolution: 'resolvable' | 'unresolvable' | 'undetermined';
+        try { resolution = await loadUnownedDefinition(url, family) ? 'resolvable' : 'unresolvable'; }
+        catch (error: unknown) { rethrowUnavailableProfile(error); resolution = 'undetermined'; }
         return resolution === 'unresolvable' && scope.incomplete ? 'undetermined' : resolution;
       },
       getDeclaredContexts: async (url, family) => {
-        if (!scope.knownUrls.has(url)) return this.urlResolver.getDeclaredContexts(url, family);
+        if (!scope.knownUrls.has(url)) {
+          let definition: StructureDefinition | null;
+          try { definition = await loadUnownedDefinition(url, family); }
+          catch (error: unknown) { rethrowUnavailableProfile(error); return null; }
+          return this.urlResolver.getDeclaredContextsForDefinition(definition, family);
+        }
         if (owners.has(url)) return this.urlResolver.getDeclaredContexts(url, family, owners.get(url));
         for (const source of sources) {
-          if (await this.urlResolver.resolveKnown(url, family, source) !== 'resolvable') continue;
+          let definition: StructureDefinition | null;
+          try { definition = await this.urlResolver.loadDefinition(url, family, source); }
+          catch (error: unknown) { rethrowUnavailableProfile(error); continue; }
+          if (!definition) continue;
           owners.set(url, source);
-          return this.urlResolver.getDeclaredContexts(url, family, source);
+          return this.urlResolver.getDeclaredContextsForDefinition(definition, family);
         }
         return null;
       },
@@ -138,17 +168,25 @@ export class ExtensionValidationRuntime {
       validateAgainstDefinition: async (extension, url, path) => {
         if (!sources.length) return [];
         const context = scope.context;
+        const definitionKey = `${context.fhirVersion}|${url}`;
+        const hasPreloaded = unownedDefinitions.has(definitionKey);
+        const preloadedDefinition = hasPreloaded ? unownedDefinitions.get(definitionKey) ?? null : undefined;
+        if (preloadedDefinition === null) return [];
         return [
           ...await validateAgainstExtensionProfile({ extension, profileUrl: url, path, context,
             referencingProfile: null,
+            preloadedDefinition,
             sdLoader: this.instanceValidationDependencies.sdLoader,
             typeValidator: this.instanceValidationDependencies.typeValidator,
             valueSetValidator: this.instanceValidationDependencies.valueSetValidator,
             elementRulesValidator: this.instanceValidationDependencies.elementRulesValidator,
             profileCache: this.instanceValidationDependencies.extensionProfileCache,
             sdFHIRPathExecutor: this.instanceValidationDependencies.sdFHIRPathExecutor,
+            snapshotGenerator: this.snapshotGenerator,
           }),
-          ...await validateOwnSubExtensions(this.instanceValidationDependencies, extension, url, path, context, null),
+          ...await validateOwnSubExtensions(
+            this.instanceValidationDependencies, extension, url, path, context, null, preloadedDefinition,
+          ),
         ];
       },
     };

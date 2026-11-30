@@ -51,6 +51,10 @@ export class ValidatorRuntimeControls {
     return this.components.questionnaireRegistry.register(questionnaire);
   }
 
+  registerSupportingResource(resource: unknown): boolean {
+    return this.components.supportingResources.register(resource);
+  }
+
   async prewarmQuestionnaireAnswerValueSets(questionnaire: unknown, fhirVersion?: FhirVersion): Promise<void> {
     await prewarmQuestionnaireAnswerValueSets(
       questionnaire,
@@ -69,6 +73,7 @@ export class ValidatorRuntimeControls {
   }
 
   clearTerminologyCache(): void {
+    this.components.slicingValidator.clearPreparationCaches();
     this.components.terminologyAdministration.clearCache();
   }
 
@@ -97,6 +102,8 @@ export class ValidatorRuntimeControls {
   }
 
   clearProfileCache(): void {
+    this.components.slicingValidator.clearPreparationCaches();
+    this.components.supportingResources?.clear();
     this.components.profileAdministration.clearProfileCache();
   }
 
@@ -105,10 +112,12 @@ export class ValidatorRuntimeControls {
   }
 
   evictProfile(profileUrl: string, fhirVersion: FhirVersion): void {
+    this.components.slicingValidator.clearPreparationCaches();
     this.components.profileAdministration.evictProfile(profileUrl, fhirVersion);
   }
 
   setPinnedCanonicals(pinned: Map<string, string>): void {
+    this.components.slicingValidator.clearPreparationCaches();
     this.components.profileAdministration.setPinnedCanonicals(pinned);
   }
 

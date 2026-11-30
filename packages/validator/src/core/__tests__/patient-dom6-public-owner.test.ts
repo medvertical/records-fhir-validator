@@ -6,6 +6,7 @@ import { DEFAULT_VALIDATION_SETTINGS_R4, type ValidationIssue, type ValidationSe
 import { ProfileExecutor } from '../executors/profile-executor.js';
 import { RecordsValidator } from '../validator-engine.js';
 import type { StructureDefinition } from '../structure-definition-types.js';
+import { narrativeDetails } from './patient-narrative-fixtures.js';
 
 const profileUrl = 'https://records.test/StructureDefinition/active-patient';
 const modes = [
@@ -140,7 +141,9 @@ describe('real public dom-6 owner beside present Narrative with no div', () => {
           });
           expect.soft(failures(single)[0]?.id, 'single actual issue identity').toBe(rawSingle?.id);
           expect.soft(failures(publishedBatch)[0]?.id, 'batch actual issue identity').toBe(rawBatch?.id);
-          expect.soft(failures(single)[0]?.details, 'single actual details preserved').toEqual(rawSingle?.details);
+          const { causalEvidence, ...publishedDetails } = narrativeDetails(failures(single)[0]);
+          expect.soft(publishedDetails, 'single actual details preserved').toEqual(rawSingle?.details);
+          expect.soft(causalEvidence, 'single published evidence identity').toMatchObject({ code: 'dom-6', ruleId: 'dom-6' });
         } else {
           expect.soft(failures(evidence), 'passing expression creates no canonical evidence').toHaveLength(0);
         }

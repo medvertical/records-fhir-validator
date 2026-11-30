@@ -3,7 +3,7 @@ import type { ValueSetValidator } from "../../validators/valueset-validator.js";
 export type TerminologyBindingValidationPort = Pick<
   ValueSetValidator,
   "validateBinding"
-> & Partial<Pick<ValueSetValidator, "pinBindingToProfile">>;
+> & Partial<Pick<ValueSetValidator, "pinBindingToProfile" | "getResolutionConfig">>;
 
 export type TerminologyCodeSystemValidationPort = Pick<
   ValueSetValidator,

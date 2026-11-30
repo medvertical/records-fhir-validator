@@ -1,6 +1,15 @@
 import { createHash } from 'node:crypto';
-import { recordSnapshotTypeSources, snapshotTypeProfileKey, snapshotTypeSource, snapshotTargetProfileSource, snapshotTypeRecursionKey } from './snapshot-type-profile-authority.js';
-import { ProfileReferenceUnavailableError, profileResolutionOwnerKey, profileDefinitionSourceKey } from './profile-reference-authority.js';
+import {
+  recordSnapshotTypeSources, snapshotTypeProfileKey, snapshotTypeSource,
+  snapshotTargetProfileSource, snapshotTypeRecursionKey,
+} from './snapshot-type-profile-authority.js';
+import {
+  ProfileReferenceUnavailableError, profileResolutionOwnerKey, profileDefinitionSourceKey,
+} from './profile-reference-authority.js';
+import {
+  SnapshotFastPathCache, activeVerifiedBasis, freezeDefiner, isBasisVerifiedProfile,
+  profileKeyOf, type FastVerifyTypeDependency,
+} from './snapshot-fast-path-cache.js';
 import type { StructureDefinition, ElementDefinition } from './structure-definition-types.js';
 import { StructureDefinitionLoader } from './structure-definition-loader.js';
 import { logger } from '../logger.js';
@@ -8,11 +17,14 @@ import { validationFailureMetadata } from '../utils/validation-execution-failure
 import { SnapshotCache } from './snapshot-cache.js';
 import { SnapshotElementMerger } from './snapshot-element-merger.js';
 import { profileCanonicalMetadata } from '../utils/sensitive-logging-metadata.js';
+import { profileMatchesCanonical } from './sd-loader-profile-identity.js';
 
 export interface SnapshotGenerationOptions {
   includeBaseElements?: boolean;
   applyConstraints?: boolean;
   cacheResults?: boolean;
+  /** Rebuild constraints from the differential and require an effective snapshot. */
+  requireComplete?: boolean;
   /**
    * Release whose core definitions the base profile is resolved from. Without
    * it every base resolved as R4, so a profile validated under R5 inherited R4
@@ -21,21 +33,48 @@ export interface SnapshotGenerationOptions {
   fhirVersion?: 'R4' | 'R5' | 'R6';
 }
 
+export interface SnapshotGenerationResult { elements: ElementDefinition[]; resultKey?: string; ownerKey: string }
+interface GenerationOutcome { elements: ElementDefinition[]; resultKey?: string; basisVerified: boolean; ownerKey?: string }
+class SnapshotBasisUnavailableError extends Error {}
+
+const sharedSnapshotGenerators = new WeakMap<StructureDefinitionLoader, SnapshotGenerator>();
+
+export function registerSharedSnapshotGenerator(sdLoader: StructureDefinitionLoader, generator: SnapshotGenerator): void {
+  if (typeof sdLoader === 'object' && sdLoader !== null) sharedSnapshotGenerators.set(sdLoader, generator);
+}
+
+export function getOrCreateSharedSnapshotGenerator(sdLoader: StructureDefinitionLoader): SnapshotGenerator {
+  let generator = sharedSnapshotGenerators.get(sdLoader);
+  if (!generator) {
+    generator = new SnapshotGenerator(sdLoader);
+    if (typeof sdLoader === 'object' && sdLoader !== null) sharedSnapshotGenerators.set(sdLoader, generator);
+  }
+  return generator;
+}
+
 export class SnapshotGenerator {
   private sdLoader: StructureDefinitionLoader;
   private readonly snapshotCache: SnapshotCache;
+  private readonly fastPaths: SnapshotFastPathCache;
   private readonly elementMerger = new SnapshotElementMerger();
 
-  constructor(sdLoader: StructureDefinitionLoader, maxCacheEntries: number = 192) {
+  constructor(sdLoader: StructureDefinitionLoader, maxCacheEntries: number = 1024) {
     this.sdLoader = sdLoader;
     this.snapshotCache = new SnapshotCache(maxCacheEntries);
+    this.fastPaths = new SnapshotFastPathCache(maxCacheEntries);
   }
 
-  async generateSnapshot(
-    profileSD: StructureDefinition,
-    options: SnapshotGenerationOptions = {}
-  ): Promise<ElementDefinition[]> {
-    return this.generate(profileSD, options, new Set());
+  async generateSnapshot(profileSD: StructureDefinition, options: SnapshotGenerationOptions = {}): Promise<ElementDefinition[]> {
+    return (await this.generate(profileSD, options, new Set())).elements;
+  }
+
+  async generateSnapshotWithKey(profileSD: StructureDefinition, options: SnapshotGenerationOptions = {}): Promise<SnapshotGenerationResult> {
+    const outcome = await this.generate(profileSD, options, new Set());
+    return {
+      elements: outcome.elements,
+      resultKey: outcome.resultKey,
+      ownerKey: outcome.ownerKey ?? profileResolutionOwnerKey(this.sdLoader.getDependencyCaptureScope?.()),
+    };
   }
 
   /**
@@ -47,73 +86,161 @@ export class SnapshotGenerator {
     profileSD: StructureDefinition,
     options: SnapshotGenerationOptions,
     expanding: ReadonlySet<string>,
-  ): Promise<ElementDefinition[]> {
+  ): Promise<GenerationOutcome> {
     const owner = this.sdLoader.getDependencyCaptureScope?.();
     const ownerKey = profileResolutionOwnerKey(owner);
-    // The basis is built after resolving the current parent and type definitions,
-    // including their package authority; a package version alone is insufficient.
     const cacheResults = options.cacheResults !== false;
+    const family = options.fhirVersion ?? 'R4';
+    const applyConstraints = options.applyConstraints !== false;
+    const strict = options.requireComplete === true;
+    const rebuild = strict && Boolean(profileSD.differential?.element?.length) && profileSD.derivation !== 'specialization';
     try {
-      if (profileSD.snapshot && profileSD.snapshot.element && profileSD.snapshot.element.length > 0) {
+      if (!rebuild && profileSD.snapshot?.element?.length) {
         recordSnapshotTypeSources(profileSD.snapshot.element, profileSD);
         logger.debug('[SnapshotGenerator] Snapshot already exists', profileCanonicalMetadata(profileSD.url));
-        return profileSD.snapshot.element;
+        return {
+          elements: profileSD.snapshot.element,
+          resultKey: profileKeyOf(profileSD),
+          basisVerified: isBasisVerifiedProfile(profileSD),
+        };
       }
 
-      logger.info('[SnapshotGenerator] Generating snapshot', profileCanonicalMetadata(profileSD.url));
-
-      const baseProfile = await this.loadBaseProfile(profileSD, options.fhirVersion);
-
-      if (!baseProfile) {
-        logger.warn('[SnapshotGenerator] No base profile found; using differential', profileCanonicalMetadata(profileSD.url));
-        return profileSD.differential?.element || [];
+      const verifiedBasis = activeVerifiedBasis();
+      const profileKey = (cacheResults || verifiedBasis) ? profileKeyOf(profileSD) : undefined;
+      const expandingKey = expanding.size > 0 ? [...expanding].sort() : undefined;
+      const basisCacheKey = verifiedBasis && profileKey
+        ? JSON.stringify([profileSD.url, profileKey, ownerKey, family, applyConstraints, strict, expandingKey])
+        : undefined;
+      if (verifiedBasis && basisCacheKey) {
+        const hit = this.fastPaths.getVerifiedBasisHit(verifiedBasis, basisCacheKey);
+        if (hit) return { elements: hit.elements, resultKey: hit.resultKey, basisVerified: true, ownerKey };
+        const coalesced = await this.fastPaths.coalesceVerifiedBasis(verifiedBasis, basisCacheKey, () =>
+          this.generateUncached(
+            profileSD, options, expanding, owner, ownerKey, cacheResults, family, applyConstraints,
+            verifiedBasis, profileKey, expandingKey, basisCacheKey,
+          ));
+        return { ...coalesced, ownerKey };
       }
 
-      let baseSnapshot = baseProfile.snapshot?.element || [];
-
-      if (baseSnapshot.length === 0 && baseProfile.differential) {
-        baseSnapshot = await this.generate(baseProfile, options, expanding);
-      }
-
-      const differential = this.elementMerger.normalizeDifferential(profileSD.differential?.element || []);
-      recordSnapshotTypeSources(baseSnapshot, baseProfile);
-      recordSnapshotTypeSources(differential, profileSD);
-      const effectiveElements = this.elementMerger.merge(baseSnapshot, differential, false);
-      const typeProfiles = await this.loadTypeProfiles(effectiveElements, differential, options, profileSD, expanding);
-      const family = options.fhirVersion ?? 'R4';
-      const sources = (elements: readonly ElementDefinition[], fallback: StructureDefinition) => [...new Set(elements.flatMap(element =>
-        (element.type ?? []).flatMap(type => [
-          snapshotTypeRecursionKey('', snapshotTypeSource(type, fallback), family),
-          snapshotTypeRecursionKey('', snapshotTargetProfileSource(type, fallback), family),
-        ])))];
-      // A stable host installation does not attest unchanged parent/type-profile bytes.
-      const basisKey = cacheResults ? createHash('sha256').update(JSON.stringify([
-        profileSD, profileDefinitionSourceKey(baseProfile), baseSnapshot, differential, [...typeProfiles], options.applyConstraints !== false,
-        sources(baseSnapshot, baseProfile), sources(differential, profileSD),
-        [...typeProfiles.values()].flatMap(elements => sources(elements, profileSD)),
-      ])).digest('hex') : undefined;
-      const cacheKey = cacheResults ? this.snapshotCache.keyFor(profileSD, ownerKey, family, basisKey) : undefined;
-      const cachedSnapshot = cacheKey ? this.snapshotCache.get(cacheKey) : undefined;
-      if (cachedSnapshot) return cachedSnapshot;
-      const snapshot = this.elementMerger.merge(baseSnapshot, differential, options.applyConstraints !== false, typeProfiles);
-
-      if (cacheKey && owner === this.sdLoader.getDependencyCaptureScope?.()) {
-        this.snapshotCache.set(cacheKey, snapshot);
-      }
-
-      logger.info('[SnapshotGenerator] Snapshot generated', {
-        ...profileCanonicalMetadata(profileSD.url),
-        elementCount: snapshot.length,
-      });
-      return snapshot;
-
+      const generated = await this.generateUncached(
+        profileSD, options, expanding, owner, ownerKey, cacheResults, family, applyConstraints,
+        verifiedBasis, profileKey, expandingKey, basisCacheKey,
+      );
+      return { ...generated, ownerKey };
     } catch (error: unknown) {
-      if (error instanceof ProfileReferenceUnavailableError) throw error;
+      if (strict || error instanceof ProfileReferenceUnavailableError) throw error;
       logger.error(
         '[SnapshotGenerator] Snapshot generation failed',
         validationFailureMetadata(error),
       );
-      return profileSD.differential?.element || [];
+      return { elements: profileSD.differential?.element || [], basisVerified: false };
+    }
+  }
+
+  private async generateUncached(
+    profileSD: StructureDefinition, options: SnapshotGenerationOptions, expanding: ReadonlySet<string>,
+    owner: object | undefined, ownerKey: string, cacheResults: boolean, family: 'R4' | 'R5' | 'R6',
+    applyConstraints: boolean, verifiedBasis: object | undefined, profileKey: string | undefined,
+    expandingKey: string[] | undefined, basisCacheKey: string | undefined,
+  ): Promise<GenerationOutcome> {
+    const strict = options.requireComplete === true;
+    const baseProfile = await this.loadBaseProfile(profileSD, options.fhirVersion);
+    if (!baseProfile || (strict && !profileMatchesCanonical(baseProfile, profileSD.baseDefinition ?? '', family))) {
+      if (strict) throw new SnapshotBasisUnavailableError('Base profile unavailable');
+      logger.warn('[SnapshotGenerator] No base profile found; using differential', profileCanonicalMetadata(profileSD.url));
+      return { elements: profileSD.differential?.element || [], basisVerified: false };
+    }
+
+    let baseSnapshot = baseProfile.snapshot?.element || [];
+    let baseResultKey: string | undefined;
+    let baseBasisVerified = isBasisVerifiedProfile(baseProfile);
+    if (strict || (baseSnapshot.length === 0 && baseProfile.differential)) {
+      const baseKey = snapshotTypeRecursionKey(baseProfile.url, baseProfile, family);
+      if (expanding.has(baseKey) || expanding.size >= 64) {
+        throw new SnapshotBasisUnavailableError('Base profile chain did not terminate');
+      }
+      const generatedBase = await this.generate(baseProfile, options, new Set([...expanding, baseKey]));
+      baseSnapshot = generatedBase.elements;
+      baseResultKey = generatedBase.resultKey;
+      baseBasisVerified = baseBasisVerified && generatedBase.basisVerified;
+    } else {
+      baseResultKey = cacheResults ? profileKeyOf(baseProfile) : undefined;
+    }
+
+    const fastVerifyKey = !strict && cacheResults && profileKey && baseResultKey
+      ? JSON.stringify([profileSD.url, profileKey, ownerKey, family, applyConstraints, baseResultKey, expandingKey])
+      : undefined;
+    if (fastVerifyKey) {
+      const fastHit = await this.fastPaths.verifyFastPath(
+        fastVerifyKey,
+        dep => this.sdLoader.loadReferencedProfile(dep.url, dep.definer, family),
+        (profile, recursionKey) => this.generate(profile, options, new Set([...expanding, recursionKey])),
+        key => this.snapshotCache.get(key),
+      );
+      if (fastHit) {
+        const allBasisVerified = baseBasisVerified && fastHit.typeDepsBasisVerified;
+        if (verifiedBasis && basisCacheKey && allBasisVerified && owner === this.sdLoader.getDependencyCaptureScope?.()) {
+          this.fastPaths.storeVerifiedBasisHit(verifiedBasis, basisCacheKey, fastHit.elements, fastHit.basisKey);
+        }
+        return { elements: fastHit.elements, resultKey: fastHit.basisKey, basisVerified: allBasisVerified };
+      }
+    }
+
+    logger.info('[SnapshotGenerator] Generating snapshot', profileCanonicalMetadata(profileSD.url));
+
+    const differential = this.elementMerger.normalizeDifferential(profileSD.differential?.element || []);
+    recordSnapshotTypeSources(baseSnapshot, baseProfile);
+    recordSnapshotTypeSources(differential, profileSD);
+    const effectiveElements = this.elementMerger.merge(baseSnapshot, differential, false);
+    const { profiles: typeProfiles, deps: typeDeps, complete: typeDepsComplete, basisVerified: typeDepsBasisVerified } =
+      await this.loadTypeProfiles(effectiveElements, differential, options, profileSD, expanding);
+    const allBasisVerified = baseBasisVerified && typeDepsBasisVerified;
+    const sources = (elements: readonly ElementDefinition[], fallback: StructureDefinition) => [...new Set(elements.flatMap(element =>
+      (element.type ?? []).flatMap(type => [
+        snapshotTypeRecursionKey('', snapshotTypeSource(type, fallback), family),
+        snapshotTypeRecursionKey('', snapshotTargetProfileSource(type, fallback), family),
+      ])))];
+    // A stable host installation does not attest unchanged parent/type-profile bytes.
+    const needBasisKey = cacheResults || Boolean(verifiedBasis && basisCacheKey && allBasisVerified);
+    const basisKey = needBasisKey ? createHash('sha256').update(JSON.stringify([
+      profileSD, profileDefinitionSourceKey(baseProfile), baseSnapshot, differential, [...typeProfiles], applyConstraints,
+      sources(baseSnapshot, baseProfile), sources(differential, profileSD),
+      [...typeProfiles.values()].flatMap(elements => sources(elements, profileSD)),
+    ])).digest('hex') : undefined;
+    const cacheKey = cacheResults ? this.snapshotCache.keyFor(profileSD, ownerKey, family, basisKey) : undefined;
+    const cachedSnapshot = cacheKey ? this.snapshotCache.get(cacheKey) : undefined;
+    if (cachedSnapshot) {
+      this.rememberFastPaths(owner, cacheKey, basisKey, fastVerifyKey, typeDepsComplete ? typeDeps : undefined,
+        verifiedBasis, basisCacheKey, allBasisVerified, cachedSnapshot);
+      return { elements: cachedSnapshot, resultKey: basisKey, basisVerified: allBasisVerified };
+    }
+    const snapshot = this.elementMerger.merge(baseSnapshot, differential, applyConstraints, typeProfiles);
+
+    if (owner === this.sdLoader.getDependencyCaptureScope?.()) {
+      if (cacheKey) this.snapshotCache.set(cacheKey, snapshot);
+      this.rememberFastPaths(owner, cacheKey, basisKey, fastVerifyKey, typeDepsComplete ? typeDeps : undefined,
+        verifiedBasis, basisCacheKey, allBasisVerified, snapshot);
+    }
+
+    logger.info('[SnapshotGenerator] Snapshot generated', {
+      ...profileCanonicalMetadata(profileSD.url),
+      elementCount: snapshot.length,
+    });
+    return { elements: snapshot, resultKey: basisKey, basisVerified: allBasisVerified };
+  }
+
+  private rememberFastPaths(
+    owner: object | undefined, cacheKey: string | undefined, basisKey: string | undefined,
+    fastVerifyKey: string | undefined, typeDeps: FastVerifyTypeDependency[] | undefined,
+    verifiedBasis: object | undefined, basisCacheKey: string | undefined, allBasisVerified: boolean,
+    snapshot: ElementDefinition[],
+  ): void {
+    if (owner !== this.sdLoader.getDependencyCaptureScope?.()) return;
+    if (cacheKey && basisKey && fastVerifyKey && typeDeps) {
+      this.fastPaths.setFastVerify(fastVerifyKey, cacheKey, basisKey, typeDeps);
+    }
+    if (verifiedBasis && basisCacheKey && basisKey && allBasisVerified) {
+      this.fastPaths.storeVerifiedBasisHit(verifiedBasis, basisCacheKey, snapshot, basisKey);
     }
   }
 
@@ -127,59 +254,82 @@ export class SnapshotGenerator {
     options: SnapshotGenerationOptions,
     source: StructureDefinition,
     expanding: ReadonlySet<string>,
-  ): Promise<Map<string, ElementDefinition[]>> {
-    const walkedInto = (element: ElementDefinition) => {
+  ): Promise<{
+    profiles: Map<string, ElementDefinition[]>;
+    deps: FastVerifyTypeDependency[];
+    complete: boolean;
+    basisVerified: boolean;
+  }> {
+    const touchedInDifferential = (element: ElementDefinition) => {
       const id = element.id ?? element.path;
-      return Boolean(id && differential.some(child => (child.id ?? child.path ?? '').startsWith(`${id}.`)));
+      return Boolean(id && differential.some(entry => {
+        const entryId = entry.id ?? entry.path ?? '';
+        return entryId === id || entryId.startsWith(`${id}.`);
+      }));
     };
     const profiles = new Map<string, ElementDefinition[]>();
+    const deps: FastVerifyTypeDependency[] = [];
+    let complete = true;
+    let basisVerified = true;
+    const family = options.fhirVersion ?? 'R4';
     for (const element of elements) {
       const key = snapshotTypeProfileKey(element);
       const type = element.type?.[0];
       const url = type?.profile?.[0];
-      if (!key || !type || !url || !element.path?.includes('.') || !walkedInto(element)) continue;
+      if (!key || !type || !url || !element.path?.includes('.') || !touchedInDifferential(element)) continue;
       const definer = snapshotTypeSource(type, source);
-      const recursionKey = snapshotTypeRecursionKey(url, definer, options.fhirVersion ?? 'R4');
+      const recursionKey = snapshotTypeRecursionKey(url, definer, family);
       const [canonical, edition] = url.split('|');
-      if ((canonical === definer.url && (!edition || edition === definer.version)) || expanding.has(recursionKey)) continue;
+      if ((canonical === definer.url && (!edition || edition === definer.version)) || expanding.has(recursionKey) || expanding.size >= 64) {
+        if (options.requireComplete) throw new SnapshotBasisUnavailableError('Type profile chain did not terminate');
+        continue;
+      }
       try {
-        const profile = await this.sdLoader.loadReferencedProfile(url, definer, options.fhirVersion ?? 'R4');
-        if (profile) profiles.set(key, await this.generate(profile, options, new Set([...expanding, recursionKey])));
+        const profile = await this.sdLoader.loadReferencedProfile(url, definer, family);
+        if (profile && (!options.requireComplete || profileMatchesCanonical(profile, url, family))) {
+          const generated = await this.generate(profile, options, new Set([...expanding, recursionKey]));
+          profiles.set(key, generated.elements);
+          if (generated.resultKey) {
+            deps.push({ url, definer: freezeDefiner(definer), recursionKey, expectedKey: generated.resultKey });
+          } else {
+            complete = false;
+          }
+          if (!generated.basisVerified) basisVerified = false;
+        } else {
+          if (options.requireComplete) throw new SnapshotBasisUnavailableError('Type profile unavailable');
+          deps.push({ url, definer: freezeDefiner(definer), recursionKey, expectedKey: null });
+          basisVerified = false;
+        }
       } catch (error: unknown) {
-        if (error instanceof ProfileReferenceUnavailableError) throw error;
+        if (options.requireComplete || error instanceof ProfileReferenceUnavailableError) throw error;
+        complete = false;
+        basisVerified = false;
         // An unreadable type profile leaves the element as its base defines it.
       }
     }
-    return profiles;
+    return { profiles, deps, complete, basisVerified };
   }
 
-  private async loadBaseProfile(
-    profileSD: StructureDefinition,
-    fhirVersion: 'R4' | 'R5' | 'R6' = 'R4',
-  ): Promise<StructureDefinition | null> {
-    if (!profileSD.baseDefinition) {
-      return null;
-    }
-
+  private async loadBaseProfile(profileSD: StructureDefinition, fhirVersion: 'R4' | 'R5' | 'R6' = 'R4'): Promise<StructureDefinition | null> {
+    if (!profileSD.baseDefinition) return null;
     try {
       logger.debug('[SnapshotGenerator] Loading base profile', profileCanonicalMetadata(profileSD.baseDefinition));
       return await this.sdLoader.loadReferencedProfile(profileSD.baseDefinition, profileSD, fhirVersion);
     } catch (error: unknown) {
       if (error instanceof ProfileReferenceUnavailableError) throw error;
-      logger.warn(
-        '[SnapshotGenerator] Base profile load failed',
-        validationFailureMetadata(error),
-      );
+      logger.warn('[SnapshotGenerator] Base profile load failed', validationFailureMetadata(error));
       return null;
     }
   }
 
   clearCache(): void {
     this.snapshotCache.clear();
+    this.fastPaths.clear();
     logger.debug('[SnapshotGenerator] Cache cleared');
   }
 
   evict(profileUrl: string): boolean {
+    this.fastPaths.clear();
     return this.snapshotCache.evict(profileUrl);
   }
 

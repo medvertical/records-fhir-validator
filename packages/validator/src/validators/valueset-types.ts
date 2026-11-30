@@ -59,11 +59,16 @@ export interface TerminologyServerOverride {
     authoritativeSnomedEdition?: boolean;
 }
 
-/** Configuration for terminology resolution */
+export type TerminologyUsageContext = {
+    code: { system?: string; code: string };
+    valueCodeableConcept?: { coding?: Array<{ system?: string; code?: string }> };
+};
+
 export interface TerminologyResolutionConfig {
     strategy: TerminologyResolutionStrategy;
-    /** Explicit caller defaults for unversioned CodeSystem requests; Coding.version always wins. */
     defaultCodeSystemVersions?: Record<string, string>;
+    displayLanguage?: string;
+    usageContexts?: TerminologyUsageContext[];
     serverUrl?: string;
     /** Auth config for the active server. Undefined = anonymous call. */
     auth?: TerminologyApiAuthConfig;
@@ -282,6 +287,7 @@ export interface CodeSystem {
     language?: string;
     hierarchyMeaning?: 'grouped-by' | 'is-a' | 'part-of' | 'classified-with';
     caseSensitive?: boolean;
+    versionNeeded?: boolean;
     url: string;
     version?: string;
     count?: number;
@@ -331,6 +337,8 @@ export const EXTERNAL_CODE_SYSTEMS = new Set([
     'http://loinc.org',
     'http://snomed.info/sct',
     'http://www.nlm.nih.gov/research/umls/rxnorm',
+    'http://standardterms.edqm.eu',
+    'http://www.cms.gov/Medicare/Coding/HCPCSReleaseCodeSets',
 ]);
 
 /**

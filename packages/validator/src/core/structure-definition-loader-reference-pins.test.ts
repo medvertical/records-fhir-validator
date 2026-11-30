@@ -46,6 +46,19 @@ describe('StructureDefinitionLoader profile references', () => {
     await expect(loader.referencedProfileUrl(TARGET, sourceProfile, 'R4')).resolves.toBe(`${TARGET}|1.0.0`);
   });
 
+  it('uses a workspace package version for direct lookup and the authored edition for references without an EHDS module', async () => {
+    const { store, sourceProfile } = await loaderOverStore({ declaredTargetShipsFile: true });
+    const loader = new StructureDefinitionLoader(store, null, {
+      packageVersionPins: { 'example.target': '2.0.0' },
+      profileRootPackagePins: ['example.target'],
+      autoDownload: false, prewarmProfileSource: false,
+    });
+    await loader.waitForInitialization();
+    await expect(loader.loadProfile(TARGET, 'R4')).resolves.toMatchObject({ version: '2.0.0' });
+    await expect(loader.loadReferencedProfile(TARGET, sourceProfile, 'R4')).resolves.toMatchObject({ version: '1.0.0' });
+    await expect(loader.pinProfileReference(TARGET, sourceProfile, 'R4')).resolves.toBe(`${TARGET}|1.0.0`);
+  });
+
   it('keeps package authority when a host and SDK address the same store through different root aliases', async () => {
     const { sourceProfile, store } = await loaderOverStore({ declaredTargetShipsFile: true });
     const aliases = await mkdtemp(path.join(tmpdir(), 'records-profile-store-alias-'));

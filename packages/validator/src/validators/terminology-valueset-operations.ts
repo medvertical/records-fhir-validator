@@ -1,9 +1,13 @@
 import { makeValueSetNotResolvableCacheKey } from './terminology-api-cache.js';
+import type { RemoteValueSetExpansionWithProvenance } from './terminology-api-host-dispatch.js';
 import { getTerminologyServerScope } from './terminology-server-scope.js';
-import { expandValueSetViaTerminologyServer } from './terminology-valueset-expand-request.js';
+import {
+  expandValueSetResourceViaTerminologyServer,
+  expandValueSetViaTerminologyServerWithProvenance,
+} from './terminology-valueset-expand-request.js';
 import type { TerminologyValueSetOperationsContext } from './terminology-valueset-operation-context.js';
 import { canDelegateValueSetExpansion } from './valueset-delegation-policy.js';
-import type { TerminologyServerOverride } from './valueset-types.js';
+import type { TerminologyServerOverride, ValueSet } from './valueset-types.js';
 
 export type { TerminologyValueSetOperationsContext } from './terminology-valueset-operation-context.js';
 export { validateCodeAgainstRemoteValueSet } from './terminology-valueset-validation-operation.js';
@@ -13,14 +17,36 @@ export async function executeRemoteValueSetExpansion(
   valueSetUrl: string,
   override?: TerminologyServerOverride,
 ): Promise<Set<string> | null> {
+  return (await executeRemoteValueSetExpansionWithProvenance(context, valueSetUrl, override))?.codes ?? null;
+}
+
+export async function executeRemoteValueSetExpansionWithProvenance(
+  context: TerminologyValueSetOperationsContext,
+  valueSetUrl: string,
+  override?: TerminologyServerOverride,
+): Promise<RemoteValueSetExpansionWithProvenance | null> {
   const config = context.getConfig();
   if (!canDelegateValueSetExpansion(config)) return null;
-  return expandValueSetViaTerminologyServer({
+  return expandValueSetViaTerminologyServerWithProvenance({
     broker: context.requestBroker,
     circuitBreakers: context.circuitBreakers,
     cache: context.cache,
     config,
     override,
+    requestConfigBuilder: context.requestConfigBuilder,
+    valueSetUrl,
+  });
+}
+
+export function executeRemoteValueSetResourceExpansion(
+  context: TerminologyValueSetOperationsContext,
+  valueSetUrl: string,
+): Promise<ValueSet | null> {
+  return expandValueSetResourceViaTerminologyServer({
+    broker: context.requestBroker,
+    circuitBreakers: context.circuitBreakers,
+    cache: context.cache,
+    config: context.getConfig(),
     requestConfigBuilder: context.requestConfigBuilder,
     valueSetUrl,
   });

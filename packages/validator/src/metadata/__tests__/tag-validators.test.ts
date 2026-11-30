@@ -152,6 +152,24 @@ describe('TagValidator', () => {
       expect(duplicateIssue?.severity).toBe('info');
     });
 
+    it('should not flag display-only tags with different display text as duplicates', () => {
+      const tags = [
+        { display: 'Disclaimer notice 1' },
+        { display: 'Disclaimer notice 2' },
+      ];
+      const issues = validator.validate(tags, 'Bundle');
+      expect(issues.find(i => i.code === 'metadata-tag-duplicate')).toBeUndefined();
+    });
+
+    it('should flag display-only tags with identical display text as duplicates', () => {
+      const tags = [
+        { display: 'Same notice' },
+        { display: 'Same notice' },
+      ];
+      const issues = validator.validate(tags, 'Bundle');
+      expect(issues.find(i => i.code === 'metadata-tag-duplicate')).toBeDefined();
+    });
+
     it('should handle empty tags array', () => {
       const tags: any[] = [];
       const issues = validator.validate(tags, 'Patient');

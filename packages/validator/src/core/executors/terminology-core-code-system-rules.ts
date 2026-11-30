@@ -44,6 +44,15 @@ export function undefinedCoreCodeSystemIssues(
   display: string | undefined,
   systemPath: string,
 ): ValidationIssue[] {
+  const suggestedSystem = CURRENT_CODE_SYSTEM_CANONICALS[system];
+  const fixHint = suggestedSystem
+    ? `Review the intended CodeSystem edition and use '${suggestedSystem}' for the current FHIR release, then validate again.`
+    : system === 'http://hl7.org/fhir/identifier-type'
+      ? 'Identify the CodeSystem that defines the supplied identifier-type code. The R4 Identifier Type ValueSet uses '
+        + 'http://terminology.hl7.org/CodeSystem/v2-0203; a ValueSet URL cannot replace Coding.system. Then validate again.'
+      : 'Use the CodeSystem URL that the current FHIR release or HL7 Terminology defines; URLs such as '
+        + 'http://hl7.org/fhir/v3/… belong to retired releases.';
+  const guidance = { fixHint, ...(suggestedSystem ? { suggestedSystem } : {}) };
   return [
     createTerminologyIssue({
       severity: 'error',
@@ -53,8 +62,7 @@ export function undefinedCoreCodeSystemIssues(
       details: {
         ...(code ? { code } : {}),
         system,
-        fixHint: 'Use the CodeSystem URL that the current FHIR release or HL7 Terminology defines; URLs such as '
-          + 'http://hl7.org/fhir/v3/… belong to retired releases.',
+        ...guidance,
       },
     }),
     // The reference validator reports the missing definition on the
@@ -68,10 +76,16 @@ export function undefinedCoreCodeSystemIssues(
         ...(code ? { code } : {}), system, ...(display ? { display } : {}),
         validationComplete: false,
         validationStatus: 'incomplete',
+        ...guidance,
       },
     }),
   ];
 }
+
+const CURRENT_CODE_SYSTEM_CANONICALS: Readonly<Record<string, string>> = {
+  'http://hl7.org/fhir/v2/0203': 'http://terminology.hl7.org/CodeSystem/v2-0203',
+  'http://hl7.org/fhir/v3/MaritalStatus': 'http://terminology.hl7.org/CodeSystem/v3-MaritalStatus',
+};
 
 /** Any CodeSystem resource counts here, including content "not-present" definitions. */
 async function codeSystemDefinitionExists(

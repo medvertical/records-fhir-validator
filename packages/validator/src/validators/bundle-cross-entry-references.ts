@@ -135,8 +135,26 @@ function createClosedBundleReferenceIssues(context: ReferenceContext): Validatio
     const issues: ValidationIssue[] = [];
     const issuePath = getReferenceIssuePath(context);
 
-    if (context.ref.includes('/_history/') && context.resolved.hasTypeIdMatch) {
+    if (context.resolved.hasTypeIdMatch && context.ref.includes('/_history/')) {
         issues.push(...createVersionedTypeIdWarnings(context, issuePath));
+    } else if (
+        context.resolved.hasTypeIdMatch
+        && !context.resolved.multipleMatches
+        && isRelativeReference(context.ref)
+        && context.sourceFullUrl?.startsWith('urn:')
+    ) {
+        const matches = findEntryIndexesByLogicalRef(context.entries, context.unversioned);
+        for (const matchedEntryIndex of matches) {
+            issues.push(createValidationIssue({
+                code: 'bundle-cross-entry-fullurl-mismatch',
+                path: issuePath,
+                resourceType: 'Bundle',
+                customMessage:
+                    `Entry ${matchedEntryIndex + 1} matches the reference ${context.ref} by type and id, ` +
+                    `but the Bundle resolution rules can't resolve the reference because the source fullUrl is a URN`,
+                severityOverride: 'warning',
+            }));
+        }
     }
 
     const detail = buildTypeIdMismatchDetail(context);
@@ -192,7 +210,7 @@ function createVersionedTypeIdWarnings(context: ReferenceContext, issuePath: str
 
 function createOpenBundleReferenceIssues(
     context: ReferenceContext,
-    indexes: BundleReferenceIndexes,
+    _indexes: BundleReferenceIndexes,
 ): ValidationIssue[] {
     if (context.ref.startsWith('urn:uuid:') || context.ref.startsWith('urn:oid:')) {
         return [createValidationIssue({
@@ -207,25 +225,27 @@ function createOpenBundleReferenceIssues(
         })];
     }
 
-    if (!context.resolved.hasTypeIdMatch || !context.sourceFullUrl || context.sourceFullUrl.startsWith('urn:')) {
+    if (!context.resolved.hasTypeIdMatch) {
+        return [];
+    }
+    if (context.sourceFullUrl === undefined || context.sourceFullUrl.startsWith('urn:')) {
         return [];
     }
 
     const issuePath = getReferenceIssuePath(context);
-    const matches = indexes.typeIdToFullUrls.get(context.unversioned) || [];
+    const matches = findEntryIndexesByLogicalRef(context.entries, context.unversioned);
 
-    return matches.map((matchedFullUrl, matchIndex) => {
-        const matchedEntryIndex = context.entries.findIndex(entry =>
-            isRecord(entry) && entry.fullUrl === matches[matchIndex]
-        );
-        const entryLabel = matchedEntryIndex >= 0 ? matchedEntryIndex + 1 : '?';
+    return matches.map((matchedEntryIndex) => {
+        const entry = context.entries[matchedEntryIndex];
+        const matchedFullUrl = isRecord(entry) && typeof entry.fullUrl === 'string' ? entry.fullUrl : '';
         return createValidationIssue({
             code: 'bundle-cross-entry-fullurl-mismatch',
             path: issuePath,
             resourceType: 'Bundle',
             customMessage:
-                `Entry ${entryLabel} matches the reference ${context.ref} by type and id ` +
-                `but its fullUrl ${matchedFullUrl || '(no fullUrl)'} does not match by Bundle resolution rules`,
+                `Entry ${matchedEntryIndex + 1} matches the reference ${context.ref} by type and id, ` +
+                `but the Bundle resolution rules can't resolve the reference ` +
+                `(target fullUrl: ${matchedFullUrl || '(no fullUrl)'})`,
             severityOverride: 'warning',
         });
     });
@@ -245,20 +265,24 @@ function composeFullTarget(ref: string, sourceFullUrl: string | undefined): stri
     return base ? `${base}${ref}` : ref;
 }
 
-function findEntryFullUrlsByLogicalRef(entries: unknown[], logicalRef: string): string[] {
+function findEntryIndexesByLogicalRef(entries: unknown[], logicalRef: string): number[] {
     const [resourceType, id] = logicalRef.split('/');
     if (!resourceType || !id) return [];
+    const indexes: number[] = [];
+    for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        if (isRecord(entry) && isRecord(entry.resource) && entry.resource.resourceType === resourceType && entry.resource.id === id) {
+            indexes.push(i);
+        }
+    }
+    return indexes;
+}
 
-    return entries
-        .filter(entry =>
-            isRecord(entry) &&
-            isRecord(entry.resource) &&
-            entry.resource.resourceType === resourceType &&
-            entry.resource.id === id
-        )
-        .map(entry => isRecord(entry) && typeof entry.fullUrl === 'string'
-            ? entry.fullUrl
-            : '');
+function findEntryFullUrlsByLogicalRef(entries: unknown[], logicalRef: string): string[] {
+    return findEntryIndexesByLogicalRef(entries, logicalRef).map(i => {
+        const entry = entries[i];
+        return isRecord(entry) && typeof entry.fullUrl === 'string' ? entry.fullUrl : '';
+    });
 }
 
 function buildTypeIdMismatchDetail(context: ReferenceContext): string {

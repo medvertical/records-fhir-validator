@@ -8,7 +8,7 @@ const COMPLIES_WITH_EXT = {
 
 function fakeLoader(map: Record<string, StructureDefinition | null>) {
   return {
-    loadProfile: async (url: string) => map[url] ?? null,
+    loadReferencedProfile: async (url: string) => map[url] ?? null,
   } as any;
 }
 
@@ -19,7 +19,7 @@ function makeBase(diff: any, extras: Partial<StructureDefinition> = {}): Structu
     resourceType: 'StructureDefinition',
     url: baseUrl,
     type: 'Patient',
-    differential: { element: diff },
+    snapshot: { element: diff },
     ...extras,
   } as any;
 }
@@ -30,7 +30,7 @@ function makeDerived(diff: any, extras: Record<string, unknown> = {}) {
     url: 'http://example.org/StructureDefinition/derived',
     type: 'Patient',
     extension: [{ ...COMPLIES_WITH_EXT, valueCanonical: baseUrl }],
-    differential: { element: diff },
+    snapshot: { element: diff },
     ...extras,
   };
 }
@@ -159,10 +159,10 @@ describe('CompliesWithValidator', () => {
         binding: { strength: 'required' },
       },
     ]));
-    expect(issues).toHaveLength(0);
+    expect(issues[0]).toMatchObject({ code: 'sd-complies-with-pass', severity: 'information' });
   });
 
-  it('flags differing required-binding valueSet as cw-binding-superset', async () => {
+  it('marks differing required-binding canonicals without local evidence as unknown', async () => {
     v = new CompliesWithValidator(fakeLoader({
       [baseUrl]: makeBase([
         {
@@ -178,9 +178,10 @@ describe('CompliesWithValidator', () => {
       },
     ]));
     expect(issues).toHaveLength(1);
-    expect(issues[0].message).toContain(
-      "The binding.valueSet value of 'http://example.org/vs/broad' on the path Patient.maritalStatus does not comply with the value 'http://example.org/vs/narrow'",
-    );
+    expect(issues[0]).toMatchObject({ code: 'sd-complies-with-unverified', details: {
+      complianceStatus: 'unknown',
+      reasons: [{ code: 'cw-binding-valueset-unverified', path: 'Patient.maritalStatus' }],
+    } });
   });
 
   it('does not flag a contained derived valueSet that is a subset of the claimed profile valueSet', async () => {
@@ -202,7 +203,7 @@ describe('CompliesWithValidator', () => {
     ], {
       contained: [containedValueSet('subset', ['male', 'female'])],
     }));
-    expect(issues).toHaveLength(0);
+    expect(issues[0]).toMatchObject({ code: 'sd-complies-with-pass', severity: 'information' });
   });
 
   it('flags a contained derived valueSet that includes codes outside the claimed profile valueSet', async () => {
@@ -229,7 +230,7 @@ describe('CompliesWithValidator', () => {
     expect(issues[0].message).toContain('other, unknown');
   });
 
-  it('does not flag when the derived valueSet matches the base (same canonical, different version)', async () => {
+  it('requires evidence for two versions of the same ValueSet canonical', async () => {
     v = new CompliesWithValidator(fakeLoader({
       [baseUrl]: makeBase([
         {
@@ -244,7 +245,7 @@ describe('CompliesWithValidator', () => {
         binding: { strength: 'required', valueSet: 'http://example.org/vs/marital|2.0.0' },
       },
     ]));
-    expect(issues).toHaveLength(0);
+    expect(issues[0]).toMatchObject({ code: 'sd-complies-with-unverified' });
   });
 
   it('does not flag valueSet differences for preferred or example bindings', async () => {
@@ -262,15 +263,15 @@ describe('CompliesWithValidator', () => {
         binding: { strength: 'preferred', valueSet: 'http://example.org/vs/broad' },
       },
     ]));
-    expect(issues).toHaveLength(0);
+    expect(issues[0]).toMatchObject({ code: 'sd-complies-with-pass', severity: 'information' });
   });
 
-  it('skips silently when the claimed profile cannot be resolved', async () => {
+  it('reports an unresolvable claimed profile', async () => {
     v = new CompliesWithValidator(fakeLoader({}));
     const issues = await v.validate(makeDerived([
       { id: 'Patient.name', path: 'Patient.name', min: 0 },
     ]));
-    expect(issues).toHaveLength(0);
+    expect(issues[0]).toMatchObject({ code: 'sd-complies-with-unresolved', severity: 'error' });
   });
 
   it('aggregates multiple reasons into a single issue joined by " and "', async () => {
@@ -428,18 +429,18 @@ describe('CompliesWithValidator', () => {
 
   it('resolves the exact versioned canonical named by the compliance claim', async () => {
     v = new CompliesWithValidator({
-      loadProfile: async (url: string) => {
+      loadReferencedProfile: async (url: string) => {
         if (url !== `${baseUrl}|1.0.0`) return makeBase([]);
         return makeBase([
           { id: 'Patient.name', path: 'Patient.name', min: 1 },
-        ]);
+        ], { version: '1.0.0' });
       },
     } as any);
     const derived = {
       resourceType: 'StructureDefinition',
       type: 'Patient',
       extension: [{ ...COMPLIES_WITH_EXT, valueCanonical: `${baseUrl}|1.0.0` }],
-      differential: {
+      snapshot: {
         element: [{ id: 'Patient.name', path: 'Patient.name', min: 0 }],
       },
     };
@@ -472,7 +473,7 @@ describe('CompliesWithValidator', () => {
   it('deduplicates repeated claimed profile canonicals', async () => {
     let loadCount = 0;
     v = new CompliesWithValidator({
-      loadProfile: async () => {
+      loadReferencedProfile: async () => {
         loadCount += 1;
         return makeBase([
           { id: 'Patient.name', path: 'Patient.name', min: 1 },
@@ -533,6 +534,6 @@ describe('CompliesWithValidator', () => {
         id: 'derived',
         expansion: { contains: [derivedContains] },
       }],
-    }))).resolves.toEqual([]);
+    }))).resolves.toMatchObject([{ code: 'sd-complies-with-unverified' }]);
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { matchDiscriminator } from '../slice-discriminator-matcher';
+import { hasDirectDiscriminatorEvidence } from '../slice-discriminator-constraints';
 import {
   codingMatchesBindingCodes,
   getValueAtPath,
@@ -725,5 +726,79 @@ describe('matchDiscriminator', () => {
       matchesPattern,
       codingMatchesBindingCodes,
     )).toBe(false);
+  });
+
+  it('recognizes unsliced $this child constraints as discriminator evidence without masking unresolved root bindings or sub-extensions', () => {
+    const gcsLoinc: SliceDefinition = {
+      sliceName: 'loinc',
+      path: 'Observation.code.coding',
+      min: 1,
+      max: '1',
+      childPatterns: new Map<string, unknown>([
+        ['system', 'http://loinc.org'],
+        ['code', '9269-2'],
+        ['display', 'Glasgow coma score total'],
+      ]),
+      childMin: new Map<string, number>([
+        ['system', 1],
+        ['code', 1],
+      ]),
+    };
+    const byThisPattern = { type: 'pattern' as const, path: '$this' };
+    expect(hasDirectDiscriminatorEvidence(gcsLoinc, '$this')).toBe(true);
+    // Matches when required system+code match even if optional display is omitted
+    expect(matchDiscriminator(
+      { system: 'http://loinc.org', code: '9269-2' },
+      gcsLoinc, byThisPattern, null, matchesPattern, codingMatchesBindingCodes,
+    )).toBe(true);
+    // Rejects when required code mismatches
+    expect(matchDiscriminator(
+      { system: 'http://loinc.org', code: '9999-9' },
+      gcsLoinc, byThisPattern, null, matchesPattern, codingMatchesBindingCodes,
+    )).toBe(false);
+    // Rejects when optional display is present with a mismatched value
+    expect(matchDiscriminator(
+      { system: 'http://loinc.org', code: '9269-2', display: 'Wrong display' },
+      gcsLoinc, byThisPattern, null, matchesPattern, codingMatchesBindingCodes,
+    )).toBe(false);
+
+    // Child binding codes on $this count as evidence and match accurately
+    const childBound: SliceDefinition = {
+      sliceName: 'boundChild',
+      path: 'Observation.code',
+      min: 0,
+      max: '1',
+      childBindingCodes: new Map([['coding', new Set(['http://loinc.org|9269-2'])]]),
+    };
+    expect(hasDirectDiscriminatorEvidence(childBound, '$this')).toBe(true);
+    expect(matchDiscriminator(
+      { coding: [{ system: 'http://loinc.org', code: '9269-2' }] },
+      childBound, byThisPattern, null, matchesPattern, codingMatchesBindingCodes,
+    )).toBe(true);
+    expect(matchDiscriminator(
+      { coding: [{ system: 'http://loinc.org', code: '0000-0' }] },
+      childBound, byThisPattern, null, matchesPattern, codingMatchesBindingCodes,
+    )).toBe(false);
+
+    // Optional sub-extension url alone is NOT whole-element $this discriminator evidence
+    const subExtOnly: SliceDefinition = {
+      sliceName: 'subExt',
+      path: 'HealthcareService.characteristic',
+      min: 0,
+      max: '*',
+      childFixed: new Map([['extension:additionalNote.url', 'https://example.test/ext']]),
+    };
+    expect(hasDirectDiscriminatorEvidence(subExtOnly, '$this')).toBe(false);
+
+    // Unresolved root required binding must not be masked by child constraints
+    const unresolvedRootBinding: SliceDefinition = {
+      sliceName: 'unresolved',
+      path: 'Observation.code.coding',
+      min: 0,
+      max: '1',
+      bindingValueSet: 'https://example.test/ValueSet/missing',
+      childFixed: new Map([['system', 'http://loinc.org']]),
+    };
+    expect(hasDirectDiscriminatorEvidence(unresolvedRootBinding, '$this')).toBe(false);
   });
 });

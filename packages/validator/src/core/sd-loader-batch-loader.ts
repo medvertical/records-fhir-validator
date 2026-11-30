@@ -94,15 +94,20 @@ function collectUncachedUrls(
   return uncachedUrls;
 }
 
-function loadProfileWithTimeout(
+async function loadProfileWithTimeout(
   url: string,
   fhirVersion: 'R4' | 'R5' | 'R6',
   loadProfile: (url: string, fhirVersion: 'R4' | 'R5' | 'R6') => Promise<StructureDefinition | null>
 ): Promise<StructureDefinition | null> {
-  return Promise.race([
-    loadProfile(url, fhirVersion),
-    new Promise<null>((_, reject) =>
-      setTimeout(() => reject(new Error(`Profile load timeout after 30s: ${url}`)), 30000)
-    )
-  ]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      loadProfile(url, fhirVersion),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Profile load timeout after 30s: ${url}`)), 30000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }

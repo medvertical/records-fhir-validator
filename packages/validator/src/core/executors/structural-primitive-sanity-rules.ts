@@ -17,7 +17,12 @@ export function validateNoEmptyArrays(resource: unknown, resourceType: string): 
 export function validateWhitespaceOnlyPrimitives(resource: unknown, resourceType: string): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   walkStringPrimitives(resource, resourceType, (value, path) => {
-    if (isWhitespaceOnlyString(value)) issues.push(whitespaceIssue(path, resourceType));
+    if (!isWhitespaceOnlyString(value)) return;
+    // Standard XML whitespace (` `, `\t`, `\r`, `\n`) is informational per HL7
+    // (R4 ws-json, R5 primitive-good-ws-json); exotic Unicode / control whitespace
+    // (NEL, NBSP, vertical tab, etc.) remains a warning (R5 params-ws).
+    const isSimpleAsciiWhitespace = /^[ \t\r\n]+$/.test(value);
+    issues.push(whitespaceIssue(path, resourceType, isSimpleAsciiWhitespace ? 'information' : 'warning'));
   });
   return issues;
 }
@@ -185,13 +190,19 @@ export function validatePrimitiveSidecarArrayAlignment(resource: unknown, resour
   return issues;
 }
 
-function whitespaceIssue(path: string, resourceType: string): ValidationIssue {
+function whitespaceIssue(
+  path: string,
+  resourceType: string,
+  severity: 'warning' | 'information' = 'warning',
+): ValidationIssue {
   return createValidationIssue({
     code: 'string-whitespace-only',
     path,
     resourceType,
-    customMessage: 'Primitive types should not only be whitespace',
-    severityOverride: 'warning',
+    customMessage: severity === 'information'
+      ? 'This value contains only whitespace. Handling whitespace is tricky if this resource is represented in XML/RDF due to schema rules about whitespace, so this is not an error, but it is not recommended if it can be avoided'
+      : 'Primitive types should not only be whitespace',
+    severityOverride: severity,
   });
 }
 
@@ -208,6 +219,12 @@ function findEmptyArrays(
     const currentPath = `${path}.${key}`;
     if (Array.isArray(value)) {
       if (value.length === 0) {
+        // When both `foo: []` and its sidecar `_foo: []` are empty, report one
+        // empty-array error on `foo` rather than doubling on `_foo`
+        // (fhir-test-cases: json-empty-primitive-array-both).
+        if (key.startsWith('_') && Array.isArray(obj[key.slice(1)]) && (obj[key.slice(1)] as unknown[]).length === 0) {
+          continue;
+        }
         issues.push(createValidationIssue({
           code: 'structural-empty-array',
           path: currentPath,

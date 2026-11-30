@@ -7,9 +7,12 @@ import { SlicingValidator } from '../validators/slicing-validator.js';
 import { TerminologyResourceValidator } from '../validators/terminology-resource-validator.js';
 import { TypeValidator } from '../validators/type-validator.js';
 import { ValueSetCache } from '../validators/valueset-cache.js';
+import { ValueSetPackageLoader } from '../validators/valueset-package-loader.js';
 import { ValueSetValidator } from '../validators/valueset-validator.js';
+import { copyProfilePackageProvenance } from '../package/canonical-pin-provenance.js';
+import { transformedPreparedProfileDefinition } from './prepared-profile-definitions.js';
 import type { FhirVersionFamily } from './sd-loader-version-utils.js';
-import { SnapshotGenerator } from './snapshot-generator.js';
+import { registerSharedSnapshotGenerator, SnapshotGenerator } from './snapshot-generator.js';
 import { StructureDefinitionLoader, type ProfileReferenceSource } from './structure-definition-loader.js';
 import type { RecordsValidatorConfig } from './validator-engine-config.js';
 
@@ -44,7 +47,9 @@ export function createValidatorCoreRuntime(
       autoDownload: config.autoDownload,
       allowedPackages: config.allowedPackages,
       packageVersionPins: config.packageVersionPins,
+      profileRootPackagePins: config.profileRootPackagePins,
       profileVersionAliases: config.profileVersionAliases,
+      allowScopedProfileVersionAliases: config.allowScopedProfileVersionAliases,
       profileDependencyAliases: config.profileDependencyAliases,
       maxCacheEntries: profileCacheMaxEntries,
       prewarmProfileSource: config.prewarmProfileSource,
@@ -57,7 +62,8 @@ export function createValidatorCoreRuntime(
   const sdFHIRPathExecutor = new SDFHIRPathExecutor(terminologyCache);
   const terminologyResourceValidator = new TerminologyResourceValidator(terminologyCache);
   const elementRulesValidator = new ElementRulesValidator();
-  const snapshotGenerator = new SnapshotGenerator(sdLoader, profileCacheMaxEntries);
+  const snapshotGenerator = new SnapshotGenerator(sdLoader, Math.max(profileCacheMaxEntries, 1024));
+  registerSharedSnapshotGenerator(sdLoader, snapshotGenerator);
   const extensionValidator = new ExtensionValidator(
     sdLoader,
     typeValidator,
@@ -65,7 +71,11 @@ export function createValidatorCoreRuntime(
     elementRulesValidator,
     sdFHIRPathExecutor,
   );
-  const slicingValidator = new SlicingValidator();
+  const sharedPackageLoader = valuesetValidator.getDefinitionLookup().packageLoader;
+  const slicingValidator = new SlicingValidator({
+    terminologyPackageDirectories: config.terminologyPackageDirectories,
+    ...(sharedPackageLoader instanceof ValueSetPackageLoader ? { valueSetLoader: sharedPackageLoader } : {}),
+  });
   slicingValidator.setTypeProfileResolver(async (
     url: string,
     fhirVersion: FhirVersionFamily = 'R4',
@@ -76,9 +86,10 @@ export function createValidatorCoreRuntime(
     if (structureDefinition.snapshot?.element?.length) return structureDefinition;
 
     const elements = await snapshotGenerator.generateSnapshot(structureDefinition, { fhirVersion });
-    return elements.length > 0
-      ? { ...structureDefinition, snapshot: { element: elements } }
-      : structureDefinition;
+    if (elements.length === 0) return structureDefinition;
+    const materialized = { ...structureDefinition, snapshot: { element: elements } };
+    copyProfilePackageProvenance(structureDefinition, materialized);
+    return transformedPreparedProfileDefinition(structureDefinition, materialized);
   });
   const constraintValidator = new ConstraintValidator(
     valuesetValidator,

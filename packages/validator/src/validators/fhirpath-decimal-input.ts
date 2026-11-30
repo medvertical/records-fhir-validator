@@ -75,9 +75,16 @@ export class FhirPathDecimalInput {
     copyFhirPrimitiveContext(value, output);
     for (const [property, child] of Object.entries(record)) {
       if (property === '__path__') continue;
-      const resolved = resolveChild(cursor, property);
-      Object.defineProperty(output, property, { enumerable: true, configurable: true, writable: true,
-        value: this.visit(child, resolved?.next, record, property, resolved?.type, depth + 1) });
+      let projected = child;
+      if (typeof child === 'number' || (child !== null && typeof child === 'object')) {
+        const resolved = resolveChild(cursor, property);
+        projected = this.visit(child, resolved?.next, record, property, resolved?.type, depth + 1);
+      }
+      if (property in Object.prototype) {
+        Object.defineProperty(output, property, { value: projected, enumerable: true, configurable: true, writable: true });
+      } else {
+        output[property] = projected;
+      }
     }
     return output;
   }

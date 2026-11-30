@@ -4,6 +4,8 @@ import {
 } from './fhirpath-functions.js';
 import type { CompiledSDFHIRPathExpression } from './sd-fhirpath-expression-cache.js';
 import { withDecimalSourceGuards } from './fhirpath-decimal-guards.js';
+import { createDocumentFhirPathFunctions } from './fhirpath-document-functions.js';
+import { ValueSetCache } from './valueset-cache.js';
 
 type FHIRPathAdditionalOptions = NonNullable<Parameters<CompiledSDFHIRPathExpression>[2]>;
 type LibraryInvocationTable = NonNullable<FHIRPathAdditionalOptions['userInvocationTable']>;
@@ -20,28 +22,51 @@ const INVOCATION_PARAMETER_TYPES = new Set([
     'String',
 ]);
 
-export function createSDFHIRPathInvocationTable(context: FHIRPathContext): unknown {
+export function createSDFHIRPathInvocationTable(source: FHIRPathContext | (() => FHIRPathContext)): unknown {
+    let context: FHIRPathContext | undefined;
+    const getContext = () => context ??= typeof source === 'function' ? source() : source;
+    let docFns: ReturnType<typeof createDocumentFhirPathFunctions> | undefined;
+    const getDocFns = () => docFns ??= createDocumentFhirPathFunctions(
+        getContext().rootResource,
+        undefined,
+        getContext().valueSetCache ?? new ValueSetCache(),
+    );
     return {
         resolve: {
             // A regular function: fhirpath.js binds the evaluation context to
             // `this`, which typed-node wrapping of resolved resources needs.
             fn: function (this: unknown, inputs: unknown[]) {
-                return fhirPathCustomFunctions.resolve.fn(inputs, context, this);
+                return fhirPathCustomFunctions.resolve.fn(inputs, getContext(), this);
             },
             arity: { 0: [] },
         },
         memberOf: {
             fn: (inputs: unknown[], url: string) =>
-                fhirPathCustomFunctions.memberOf.fn(inputs, url, context),
+                fhirPathCustomFunctions.memberOf.fn(inputs, url, getContext()),
             arity: { 1: ['String'] },
         },
         conformsTo: {
             fn: (inputs: unknown[], url: string) =>
-                fhirPathCustomFunctions.conformsTo.fn(inputs, url, context),
+                fhirPathCustomFunctions.conformsTo.fn(inputs, url, getContext()),
             arity: { 1: ['String'] },
         },
         extension: {
             fn: fhirPathCustomFunctions.extension.fn,
+            arity: { 1: ['String'] },
+        },
+        section: {
+            fn: (inputs: unknown[], arg1: unknown, arg2?: unknown) =>
+                getDocFns().section.fn(inputs, arg1, arg2),
+            arity: { 1: ['String'], 2: ['String', 'String'] },
+        },
+        entryIn: {
+            fn: (inputs: unknown[], valueSetArg: unknown) =>
+                getDocFns().entryIn.fn(inputs, valueSetArg),
+            arity: { 1: ['String'] },
+        },
+        resourcesIn: {
+            fn: (inputs: unknown[], valueSetArg: unknown) =>
+                getDocFns().resourcesIn.fn(inputs, valueSetArg),
             arity: { 1: ['String'] },
         },
     };

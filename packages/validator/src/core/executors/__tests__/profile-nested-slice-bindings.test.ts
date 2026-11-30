@@ -47,17 +47,26 @@ const rdwTypeSlicing = cbc.snapshot!.element.find(element => element.id === 'Obs
 
 describe('enclosing slices told apart by a required binding', () => {
   it('scopes nested slicing to the components whose code is in the value set', async () => {
-    await prepareNestedSliceBindings(cbc, async valueSet => (valueSet === RDW_VALUE_SET ? ['http://loinc.org|788-0'] : null));
+    const bindings = await prepareNestedSliceBindings(cbc, async valueSet => (valueSet === RDW_VALUE_SET ? ['http://loinc.org|788-0'] : null));
 
-    expect(scopeParentItemsToNestedSlice([whiteCells, distWidth], rdwTypeSlicing, cbc)).toEqual([distWidth]);
+    expect(scopeParentItemsToNestedSlice([whiteCells, distWidth], rdwTypeSlicing, cbc, bindings)).toEqual([distWidth]);
   });
 
   it('leaves the slice undecided when the value set cannot be expanded', async () => {
-    await prepareNestedSliceBindings(cbc, async () => {
+    const bindings = await prepareNestedSliceBindings(cbc, async () => {
       throw new Error('not in any package');
     });
 
-    expect(scopeParentItemsToNestedSlice([whiteCells, distWidth], rdwTypeSlicing, cbc)).toBeNull();
+    expect(scopeParentItemsToNestedSlice([whiteCells, distWidth], rdwTypeSlicing, cbc, bindings)).toBeNull();
+  });
+
+  it('keeps concurrent terminology contexts separate for the same profile definition', async () => {
+    const [first, second] = await Promise.all([
+      prepareNestedSliceBindings(cbc, async () => ['http://loinc.org|788-0']),
+      prepareNestedSliceBindings(cbc, async () => ['http://loinc.org|6690-2']),
+    ]);
+    expect(scopeParentItemsToNestedSlice([whiteCells, distWidth], rdwTypeSlicing, cbc, first)).toEqual([distWidth]);
+    expect(scopeParentItemsToNestedSlice([whiteCells, distWidth], rdwTypeSlicing, cbc, second)).toEqual([whiteCells]);
   });
 
   // FR Core slices Practitioner.qualification by code.coding and names each
@@ -92,11 +101,11 @@ describe('enclosing slices told apart by a required binding', () => {
   const codingSlicing = practitioner.snapshot!.element.find(element => element.id === 'Practitioner.qualification:degree.code.coding')!;
 
   it('reads the binding from the first reslice and matches a single coding only', async () => {
-    await prepareNestedSliceBindings(practitioner, async valueSet => (valueSet === TYPE_DIPLOME ? [`${diplome.system}|DE`] : null));
+    const bindings = await prepareNestedSliceBindings(practitioner, async valueSet => (valueSet === TYPE_DIPLOME ? [`${diplome.system}|DE`] : null));
     const single = { code: { coding: [diplome] } };
     const twoCodings = { code: { coding: [diplome, { ...diplome, code: 'DE11' }] } };
     const other = { code: { coding: [categorie] } };
 
-    expect(scopeParentItemsToNestedSlice([single, twoCodings, other], codingSlicing, practitioner)).toEqual([single]);
+    expect(scopeParentItemsToNestedSlice([single, twoCodings, other], codingSlicing, practitioner, bindings)).toEqual([single]);
   });
 });

@@ -2,6 +2,7 @@ import type { ValidationIssue } from '@records-fhir/validation-types';
 import { logger } from '../logger.js';
 import { createValidationErrorIssue } from './validation-utils.js';
 import type { QuestionnaireContextRegistry } from './questionnaire-context-registry.js';
+import type { LaunchContextMap } from '../validators/questionnaire-sdc-expressions.js';
 import { withIssuesSchemaVersion } from './issue-schema-version.js';
 import { getDeclaredProfiles } from './declared-profile-utils.js';
 import { createSafeValidationFailureMessage } from '../utils/validation-execution-failure.js';
@@ -14,6 +15,7 @@ import {
 interface ValidateStructureDeps extends StructureProfileValidationDeps {
   questionnaireRegistry: QuestionnaireContextRegistry;
   maxBundleEntryDepth: number;
+  launchContext?: LaunchContextMap;
   validateBundleEntries(
     bundle: FhirResource,
     fhirVersion: 'R4' | 'R5' | 'R6',
@@ -78,7 +80,8 @@ async function validatePostStructureRules(
   const issues = [
     ...deps.structuralExecutor.validateResourceIdAndArrays(resource, contextQ, {
       warnOnUnresolvedQuestionnaireReference: true,
-    }),
+      launchContext: deps.launchContext,
+    }, fhirVersion),
     ...(await deps.structuralExecutor.validateCompliesWith(resource, fhirVersion)),
   ];
 

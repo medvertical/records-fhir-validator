@@ -9,4 +9,5 @@ export interface BundleDocumentContextChildResult {
   structureDef?: StructureDefinition;
   validatedProfile?: string;
   targetProfileIssues?: Record<string, ValidationIssue[]>;
+  targetProfileCauseIssues?: Record<string, ValidationIssue[]>;
 }

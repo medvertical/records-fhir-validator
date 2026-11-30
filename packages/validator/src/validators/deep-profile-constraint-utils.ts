@@ -5,10 +5,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isUsableCoding(value: unknown): boolean {
+function hasCodingCode(value: unknown): boolean {
     return isRecord(value) &&
-        typeof value.system === 'string' &&
-        value.system.length > 0 &&
         typeof value.code === 'string' &&
         value.code.length > 0;
 }
@@ -51,9 +49,10 @@ export const extractMaxValue = (elementDef: ElementDefinition): number | undefin
     extractNumericConstraint(elementDef, 'maxValue');
 
 export function hasRequiredBindingValue(value: unknown): boolean {
+    // Presence cannot establish membership; terminology and Coding hygiene own the system check.
     if (isRecord(value)) {
-        if (Array.isArray(value.coding) && value.coding.some(isUsableCoding)) return true;
-        if (isUsableCoding(value)) return true;
+        if (Array.isArray(value.coding) && value.coding.some(hasCodingCode)) return true;
+        if (hasCodingCode(value)) return true;
     }
     return typeof value === 'string' && value.length > 0;
 }

@@ -1,6 +1,11 @@
 import { splitConcreteChoiceProperty } from '../core/fhir-choice-property.js';
+import type { ChoiceElementLookup } from './sd-fhirpath-choice-utils.js';
 
-export function hasUnresolvableChoiceTypes(ctx: unknown, expression: string): boolean {
+export function hasUnresolvableChoiceTypes(
+  ctx: unknown,
+  expression: string,
+  isChoiceElement: ChoiceElementLookup = () => undefined,
+): boolean {
   if (!isObjectRecord(ctx)) return false;
   const keys = Object.keys(ctx);
   const choiceBases = new Set(
@@ -11,6 +16,10 @@ export function hasUnresolvableChoiceTypes(ctx: unknown, expression: string): bo
   for (const base of choiceBases) {
     if (!new RegExp(`\\b${base}\\b`).test(expression)) continue;
     if (ctx[base] !== undefined) continue;
+    // The model knows ExampleScenario's `instanceReference` as an element of
+    // its own, and no `instance[x]` choice, so it names no choice type.
+    if (isChoiceElement(base) !== true && keys.every(key => choiceBaseNameForContextKey(key) !== base
+      || isChoiceElement(key.startsWith('_') ? key.slice(1) : key) === false)) continue;
     return true;
   }
   return false;

@@ -133,6 +133,37 @@ describe('pinCanonicals', () => {
     expect([...pinned.values()][0].resolvedBy).toBe('override-pin');
   });
 
+  it('override: pin respects skip and exclusion filters', () => {
+    const map = buildMap([
+      candidate({ version: '1.0.0', sourcePackage: 'bad-pkg@1.0.0' }),
+      candidate({ version: '1.0.0', sourcePackage: 'hl7.fhir.r4.examples@4.0.1' }),
+      candidate({ version: '1.0.0', sourcePackage: 'pre-expanded@1.0.0', hasExpansion: true }),
+      candidate({ version: '1.0.0', sourcePackage: 'partial-cs@1.0.0', content: 'fragment' }),
+      candidate({ version: '2.0.0', sourcePackage: 'good-pkg@2.0.0' }),
+    ]);
+    const pinned = pinCanonicals(map, [
+      { action: 'skip', package: 'bad-pkg@1.0.0' },
+      { action: 'pin', canonical: 'http://example.org/SD/Test', version: '1.0.0' },
+    ]);
+    expect([...pinned.values()][0].version).toBe('2.0.0');
+    expect([...pinned.values()][0].sourcePackage).toBe('good-pkg@2.0.0');
+    expect([...pinned.values()][0].resolvedBy).toBe('only-candidate');
+  });
+
+  it('stage 4: selects deterministically across mixed integer and semver versions regardless of input order', () => {
+    const a = candidate({ version: '20240101', sourcePackage: 'int.pkg@1.0.0' });
+    const b = candidate({ version: '1.0.0', sourcePackage: 'sem.pkg@1.0.0' });
+    const c = candidate({ version: '2.0.0', sourcePackage: 'sem.pkg@2.0.0' });
+
+    const firstOrder = [...pinCanonicals(buildMap([a, b, c])).values()][0];
+    const secondOrder = [...pinCanonicals(buildMap([b, c, a])).values()][0];
+    const thirdOrder = [...pinCanonicals(buildMap([c, a, b])).values()][0];
+
+    expect(firstOrder).toEqual(secondOrder);
+    expect(secondOrder).toEqual(thirdOrder);
+    expect(firstOrder.version).toBe('2.0.0');
+  });
+
   it('handles multiple URLs independently', () => {
     const map = buildMap([
       candidate({ url: 'http://a', version: '1.0.0' }),

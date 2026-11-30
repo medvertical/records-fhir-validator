@@ -1,5 +1,6 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import type { StructureDefinition } from './structure-definition-types.js';
+import { isIndexedBundleEntryResourcePath } from './validation-issue-dedupe-bundle-path-utils.js';
 
 const EXPRESSION = 'text.`div`.exists()';
 const MESSAGE = 'A resource should have narrative for robust management';
@@ -90,8 +91,28 @@ function hasLiteralPatientNarrativePath(issue: ValidationIssue): boolean {
 export function patientNarrativeDedupeKey(issue: ValidationIssue, path: string): string {
   return JSON.stringify([
     issue.code, path, advisorySeverity(issue.severity), issue.resourceType, issue.profile,
-    issue.aspect, issue.ruleId, issue.details, issue.message,
+    issue.aspect, issue.ruleId, narrativeIdentityDetails(issue), issue.message,
+    issue.rawSeverity, issue.definitionProfile, issue.schemaVersion,
   ]);
+}
+
+function narrativeIdentityDetails(issue: ValidationIssue): ValidationIssue['details'] {
+  const details = issueDetails(issue);
+  if (!isIndexedBundleEntryResourcePath(issue.path ?? '') || issue.ruleId !== 'dom-6'
+    || details?.constraintKey !== 'dom-6' || typeof details.expression !== 'string'
+    || typeof details.source !== 'string') return issue.details;
+
+  // The parent snapshot walk and recursive entry validation report the same
+  // constraint with different navigation and execution receipts. The indexed
+  // occurrence path scopes identity; retain the rule's semantic details.
+  const navigation = new Set(['fieldPath', 'bundlePath', 'relativePath', 'resourceLabel',
+    'bundleUnit', 'entryIndex', 'embeddedResourceType', 'embeddedResourceId']);
+  return Object.fromEntries(Object.entries(details).filter(([key, value]) => {
+    if (navigation.has(key)) return false;
+    if (key !== 'causalEvidence') return true;
+    return !value || typeof value !== 'object' || Array.isArray(value)
+      || Reflect.get(value, 'version') !== 1 || Reflect.get(value, 'dependency') !== undefined;
+  }).sort(([left], [right]) => left.localeCompare(right)));
 }
 
 function isCanonicalRootNarrative(

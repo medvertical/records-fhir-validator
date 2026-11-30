@@ -1,6 +1,11 @@
 import type { SlicingDiscriminator } from '../core/structure-definition-types.js';
 import type { SliceDefinition } from './slice-types.js';
-import { splitResolveDiscriminatorPath, normalizeChoiceDiscriminatorPath } from './slice-discriminator-path.js';
+import {
+  candidateChildConstraintPaths,
+  normalizeChildConstraintPath,
+  normalizeDiscriminatorPath,
+  splitResolveDiscriminatorPath,
+} from './slice-discriminator-path.js';
 import { resolvedCodeDiscriminatorHasEvidence } from './slice-resolved-code-discriminator.js';
 import { getValueAtPath, valuesMatch } from './slice-utils.js';
 import { getTypeSpecsForDiscriminator, stripCanonicalVersion } from './slice-type-discriminator.js';
@@ -19,9 +24,12 @@ export function sliceHasDiscriminatorEvidence(
     ));
   }
   if (discriminator.type === 'exists') {
-    if (!splitResolveDiscriminatorPath(path)) return getExistsDiscriminatorExpectation(slice, path) !== undefined;
+    const resolveStep = splitResolveDiscriminatorPath(path);
+    if (!resolveStep) return getExistsDiscriminatorExpectation(slice, path) !== undefined;
+    if (getExistsDiscriminatorExpectation(slice, resolveStep.remainder || '$this') !== undefined) return true;
     return candidateChildConstraintPaths(childPath).some(candidate => (
       slice.childMin?.has(candidate)
+      || slice.childMax?.has(candidate)
       || slice.childFixed?.has(candidate)
       || slice.childPatterns?.has(candidate)
     ));
@@ -66,28 +74,6 @@ export function usesDirectExistsDiscrimination(discriminators: SlicingDiscrimina
     && !splitResolveDiscriminatorPath(normalizeDiscriminatorPath(discriminator.path)));
 }
 
-export function normalizeDiscriminatorPath(path: string): string {
-  return path.startsWith('$this.resolve()')
-    ? `resolve()${path.slice('$this.resolve()'.length)}`
-    : path;
-}
-
-export function normalizeChildConstraintPath(path: string): string {
-  return normalizeChoiceDiscriminatorPath(path.startsWith('$this.') ? path.slice('$this.'.length) : path, 'definition');
-}
-
-export function candidateChildConstraintPaths(childPath: string): string[] {
-  const paths: string[] = [];
-  let current = childPath;
-  while (current) {
-    paths.push(current);
-    const dot = current.lastIndexOf('.');
-    if (dot === -1) break;
-    current = current.slice(0, dot);
-  }
-  return paths;
-}
-
 export function getChildConstraint(map: Map<string, unknown>, requestedPath: string): unknown | undefined {
   const matches = getChildConstraints(map, requestedPath);
   if (matches.length === 0) return undefined;
@@ -108,6 +94,63 @@ export function getChildConstraints(map: Map<string, unknown>, requestedPath: st
     .map(([, value]) => value);
 }
 
+function isSlicedDescendantKey(key: string, prefix: string): boolean {
+  return key.startsWith(prefix) && key.slice(prefix.length).includes(':');
+}
+
+function hasSlicedDescendantUnder(slice: SliceDefinition, childPath: string): boolean {
+  const prefix = `${childPath}.`;
+  return [slice.childFixed, slice.childPatterns, slice.childBindingCodes, slice.childBindingValueSets]
+    .some(map => map !== undefined && Array.from(map.keys()).some(key => isSlicedDescendantKey(key, prefix)));
+}
+
+function isEligibleUnslicedDescendantKey(
+  slice: SliceDefinition,
+  key: string,
+  childPath: string,
+): boolean {
+  const prefix = `${childPath}.`;
+  if (!key.startsWith(prefix) || key.slice(prefix.length).includes(':')) return false;
+  const subPath = key.slice(prefix.length);
+  if (subPath === 'coding' || subPath.startsWith('coding.')) return true;
+  return (slice.childMin?.get(key) ?? 0) >= 1;
+}
+
+export function getUnslicedDescendantConstraints<T>(
+  map: ReadonlyMap<string, T> | undefined,
+  childPath: string,
+  slice?: SliceDefinition,
+): Array<[string, T]> {
+  if (!map || !childPath || childPath === '$this') return [];
+  if (slice && hasSlicedDescendantUnder(slice, childPath)) return [];
+  const prefix = `${childPath}.`;
+  const entries: Array<[string, T]> = [];
+  for (const [key, value] of map.entries()) {
+    if (slice
+      ? isEligibleUnslicedDescendantKey(slice, key, childPath)
+      : (key.startsWith(prefix) && !key.slice(prefix.length).includes(':'))) {
+      entries.push([key.slice(prefix.length), value]);
+    }
+  }
+  return entries;
+}
+
+export function hasUnslicedDescendantConstraint(
+  slice: SliceDefinition,
+  childPath: string,
+  options: { includeUnexpandedBindings?: boolean } = {},
+): boolean {
+  if (!childPath || childPath === '$this') return false;
+  if (hasSlicedDescendantUnder(slice, childPath)) return false;
+  if (getUnslicedDescendantConstraints(slice.childFixed, childPath, slice).length > 0) return true;
+  if (getUnslicedDescendantConstraints(slice.childPatterns, childPath, slice).length > 0) return true;
+  if (getUnslicedDescendantConstraints(slice.childBindingCodes, childPath, slice).length > 0) return true;
+  return Boolean(
+    options.includeUnexpandedBindings
+    && getUnslicedDescendantConstraints(slice.childBindingValueSets, childPath, slice).length > 0,
+  );
+}
+
 /**
  * A binding discriminates only through the codes its value set expands to. A
  * value set with no local expansion (MDC clock types) leaves the slice
@@ -115,10 +158,15 @@ export function getChildConstraints(map: Map<string, unknown>, requestedPath: st
  * element offline too.
  */
 export function hasDirectDiscriminatorEvidence(slice: SliceDefinition, path: string): boolean {
-  for (const candidate of candidateChildConstraintPaths(normalizeChildConstraintPath(path))) {
+  const normalizedChildPath = normalizeChildConstraintPath(path);
+  for (const candidate of candidateChildConstraintPaths(normalizedChildPath)) {
     if (slice.childFixed && getChildConstraints(slice.childFixed, candidate).length > 0) return true;
     if (slice.childPatterns && getChildConstraints(slice.childPatterns, candidate).length > 0) return true;
     if (slice.childBindingCodes?.has(candidate)) return true;
+  }
+  if (hasUnslicedDescendantConstraint(slice, normalizedChildPath)) return true;
+  if ((!normalizedChildPath || normalizedChildPath === '$this') && hasWholeElementChildConstraintEvidence(slice)) {
+    return true;
   }
   const fixed = slice.fixed === undefined ? null : getValueAtPath(slice.fixed, path);
   if (fixed !== null && fixed !== undefined) return true;
@@ -132,12 +180,18 @@ export function hasUnresolvedChildBindingDiscriminator(
   discriminator: SlicingDiscriminator,
 ): boolean {
   if (discriminator.type !== 'value' && discriminator.type !== 'pattern') return false;
-  const paths = candidateChildConstraintPaths(normalizeChildConstraintPath(discriminator.path));
-  return paths.some(path => slice.childBindingValueSets?.has(path)
+  const normalizedChildPath = normalizeChildConstraintPath(discriminator.path);
+  const paths = candidateChildConstraintPaths(normalizedChildPath);
+  const directUnresolved = paths.some(path => slice.childBindingValueSets?.has(path)
     && !slice.childBindingCodes?.get(path)?.size
     && !paths.some(candidate =>
       (slice.childFixed && getChildConstraints(slice.childFixed, candidate).length > 0)
       || (slice.childPatterns && getChildConstraints(slice.childPatterns, candidate).length > 0)));
+  if (directUnresolved) return true;
+  if (normalizedChildPath === '$this') return false;
+  if (hasDirectDiscriminatorEvidence(slice, discriminator.path)) return false;
+  return getUnslicedDescendantConstraints(slice.childBindingValueSets, normalizedChildPath)
+    .some(([subPath]) => !slice.childBindingCodes?.get(`${normalizedChildPath}.${subPath}`)?.size);
 }
 
 export function isProhibitedEmptyWholeElementSlice(
@@ -179,17 +233,76 @@ export function matchWholeElementChildConstraints(
   elementValue: unknown,
   slice: SliceDefinition,
   matchesPatternFn: (value: unknown, pattern: unknown) => boolean,
+  matchesBindingFn?: (value: unknown, codes: Set<string>) => boolean,
 ): boolean | null {
+  const hasRequired = hasRequiredWholeElementChildConstraint(slice);
   let hasConstraint = false;
   for (const [childPath, childPattern] of slice.childPatterns ?? []) {
+    if (!isWholeElementChildConstraintKey(childPath)) continue;
     hasConstraint = true;
-    if (!matchesPatternFn(getChildConstraintValue(elementValue, childPath), childPattern)) return false;
+    const actual = getChildConstraintValue(elementValue, childPath);
+    if (hasRequired && isOptionalChildConstraint(slice, childPath) && (actual === undefined || actual === null)) continue;
+    if (!matchesPatternFn(actual, childPattern)) return false;
   }
   for (const [childPath, childFixed] of slice.childFixed ?? []) {
+    if (!isWholeElementChildConstraintKey(childPath)) continue;
     hasConstraint = true;
-    if (!matchesPatternFn(getChildConstraintValue(elementValue, childPath), childFixed)) return false;
+    const actual = getChildConstraintValue(elementValue, childPath);
+    if (hasRequired && isOptionalChildConstraint(slice, childPath) && (actual === undefined || actual === null)) continue;
+    if (!matchesPatternFn(actual, childFixed)) return false;
+  }
+  if (matchesBindingFn) {
+    for (const [childPath, codes] of slice.childBindingCodes ?? []) {
+      if (codes.size === 0 || !isWholeElementChildConstraintKey(childPath)) continue;
+      hasConstraint = true;
+      const actual = getChildConstraintValue(elementValue, childPath);
+      if (hasRequired && isOptionalChildConstraint(slice, childPath) && (actual === undefined || actual === null)) continue;
+      if (!matchesBindingFn(actual, codes)) return false;
+    }
   }
   return hasConstraint ? true : null;
+}
+
+function isWholeElementChildConstraintKey(key: string): boolean {
+  return key.split('.').every(segment => {
+    const colon = segment.indexOf(':');
+    if (colon === -1) return true;
+    const base = segment.slice(0, colon);
+    const label = segment.slice(colon + 1);
+    return base.endsWith('[x]') && label.startsWith(base.slice(0, -3));
+  });
+}
+
+function hasWholeElementChildConstraintEvidence(slice: SliceDefinition): boolean {
+  if (slice.bindingValueSet && !slice.bindingCodes?.size) return false;
+  for (const key of slice.childFixed?.keys() ?? []) {
+    if (isWholeElementChildConstraintKey(key)) return true;
+  }
+  for (const key of slice.childPatterns?.keys() ?? []) {
+    if (isWholeElementChildConstraintKey(key)) return true;
+  }
+  for (const [key, codes] of slice.childBindingCodes?.entries() ?? []) {
+    if (codes.size > 0 && isWholeElementChildConstraintKey(key)) return true;
+  }
+  return false;
+}
+
+function hasRequiredWholeElementChildConstraint(slice: SliceDefinition): boolean {
+  if (!slice.childMin?.size) return false;
+  for (const key of slice.childPatterns?.keys() ?? []) {
+    if (isWholeElementChildConstraintKey(key) && (slice.childMin.get(key) ?? 0) >= 1) return true;
+  }
+  for (const key of slice.childFixed?.keys() ?? []) {
+    if (isWholeElementChildConstraintKey(key) && (slice.childMin.get(key) ?? 0) >= 1) return true;
+  }
+  for (const [key, codes] of slice.childBindingCodes?.entries() ?? []) {
+    if (codes.size > 0 && isWholeElementChildConstraintKey(key) && (slice.childMin.get(key) ?? 0) >= 1) return true;
+  }
+  return false;
+}
+
+function isOptionalChildConstraint(slice: SliceDefinition, childPath: string): boolean {
+  return (slice.childMin?.get(childPath) ?? 0) < 1;
 }
 
 /**

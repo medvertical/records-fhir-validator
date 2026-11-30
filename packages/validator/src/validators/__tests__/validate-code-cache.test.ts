@@ -388,7 +388,7 @@ describe('validate-code cache', () => {
     vi.doUnmock('axios');
   });
 
-  it('opens the ValueSet validate-code circuit after slow successful responses', async () => {
+  it('keeps the ValueSet validate-code circuit closed after slow HTTP 200 responses', async () => {
     vi.resetModules();
     vi.useFakeTimers();
     const get = vi.fn().mockImplementation(async () => {
@@ -432,8 +432,8 @@ describe('validate-code cache', () => {
       expect(await client.validateCode('C', 'http://x.sys', 'http://vs/1')).toBe(true);
       expect(get).toHaveBeenCalledTimes(3);
 
-      expect(await client.validateCode('D', 'http://x.sys', 'http://vs/1')).toBe(false);
-      expect(get).toHaveBeenCalledTimes(3);
+      expect(await client.validateCode('D', 'http://x.sys', 'http://vs/1')).toBe(true);
+      expect(get).toHaveBeenCalledTimes(4);
     } finally {
       vi.useRealTimers();
       vi.doUnmock('axios');

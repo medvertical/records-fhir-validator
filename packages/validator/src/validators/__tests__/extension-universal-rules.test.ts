@@ -58,12 +58,13 @@ describe('validateUniversalExtensionRules — unresolved URL severity', () => {
     expect(issues).toEqual([]);
   });
 
-  it('rejects an unknown private-domain plain extension URL like the reference validator', async () => {
+  it('retains the error while marking an unavailable private extension definition as unverified', async () => {
     const issues = await runRules('extension', false);
     const notFound = issues.filter((i) => i.code === 'profile-extension-not-found');
     expect(notFound).toHaveLength(1);
     expect(notFound[0].severity).toBe('error');
-    expect(notFound[0].message).toContain('could not be found so is not allowed here');
+    expect(notFound[0].message).toContain('conformance could not be determined');
+    expect(notFound[0].details).toMatchObject({ checkOutcome: 'unverified', validationComplete: false });
   });
 
   it('rejects an unresolvable registry-domain plain extension URL', async () => {
@@ -100,6 +101,52 @@ describe('validateUniversalExtensionRules — unresolved URL severity', () => {
     expect(
       issues.filter((i) => i.code === 'profile-extension-not-found'),
     ).toHaveLength(0);
+  });
+
+  it('accepts a bound Aidbox created-at Meta extension while rejecting unknown Bundle.meta extensions', async () => {
+    const aidboxUrl = 'https://fhir.aidbox.app/fhir/StructureDefinition/created-at';
+    const unknownUrl = 'https://synderai.example.org/fhir/StructureDefinition/unknown-generator-meta';
+    const bundleContext: ExtensionValidationContext = {
+      ...context,
+      resource: { resourceType: 'Bundle', id: 'b1', type: 'document' },
+      profileUrl: 'http://hl7.eu/fhir/eps/StructureDefinition/bundle-eu-eps',
+    };
+    const metaSite = { resourceType: 'Bundle', elementPath: 'Bundle.meta', attachment: 'element' as const };
+
+    const boundIssues = await validateUniversalExtensionRules({
+      extension: { url: aidboxUrl, valueInstant: '2026-01-01T00:00:00Z' },
+      extensionType: 'extension',
+      path: 'Bundle.meta.extension[0]',
+      knownUrls: new Set<string>(),
+      context: bundleContext,
+      visited: new Set<string>(),
+      depth: 0,
+      maxNestedExtensionDepth: 5,
+      resolveExtensionUrl: async (url) => (url === aidboxUrl ? 'resolvable' : 'unresolvable'),
+      getDeclaredContexts: async (url) => (url === aidboxUrl ? [{ type: 'element', expression: 'Meta' }] : null),
+      site: metaSite,
+    });
+    expect(boundIssues).toEqual([]);
+
+    const unknownIssues = await validateUniversalExtensionRules({
+      extension: { url: unknownUrl, valueString: 'synderai' },
+      extensionType: 'extension',
+      path: 'Bundle.meta.extension[0]',
+      knownUrls: new Set<string>(),
+      context: bundleContext,
+      visited: new Set<string>(),
+      depth: 0,
+      maxNestedExtensionDepth: 5,
+      resolveExtensionUrl: async (url) => (url === aidboxUrl ? 'resolvable' : 'unresolvable'),
+      getDeclaredContexts: async (url) => (url === aidboxUrl ? [{ type: 'element', expression: 'Meta' }] : null),
+      site: metaSite,
+    });
+    expect(unknownIssues.filter((i) => i.code === 'profile-extension-not-found')).toHaveLength(1);
+    expect(unknownIssues[0]).toMatchObject({
+      code: 'profile-extension-not-found',
+      severity: 'error',
+      path: 'Bundle.meta.extension[0]',
+    });
   });
 });
 

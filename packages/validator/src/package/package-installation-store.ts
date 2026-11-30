@@ -87,7 +87,7 @@ export class PackageInstallationStore {
     try {
       const entries = await fs.readdir(this.cachePath, { withFileTypes: true });
       const candidates = entries
-        .filter(entry => entry.isDirectory())
+        .filter(entry => entry.isDirectory() || entry.isSymbolicLink())
         .map(entry => entry.name)
         .filter(name => isSafeInstalledPackageDirectoryName(name))
         .filter(name => this.matchesInstalledPackageName(name, packageId, version))

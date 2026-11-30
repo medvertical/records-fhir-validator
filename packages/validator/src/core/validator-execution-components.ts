@@ -10,6 +10,7 @@ import {
   TerminologyExecutor,
 } from './executors/index.js';
 import { QuestionnaireContextRegistry } from './questionnaire-context-registry.js';
+import { SupportingResourceRegistry } from './supporting-resource-registry.js';
 import type { ValidatorCoreRuntime } from './validator-core-components.js';
 import type { RecordsValidatorConfig } from './validator-engine-config.js';
 import { ProfileDatePolicyValidator } from '../validators/profile-date-policy.js';
@@ -25,6 +26,7 @@ export interface ValidatorExecutionComponents {
   bestPracticeValidator: BestPracticeValidator;
   anomalyDetector: AnomalyDetector;
   questionnaireRegistry: QuestionnaireContextRegistry;
+  supportingResources: SupportingResourceRegistry;
 }
 
 export function createValidatorExecutionComponents(
@@ -32,6 +34,7 @@ export function createValidatorExecutionComponents(
   config: RecordsValidatorConfig = {},
 ): ValidatorExecutionComponents {
   const core = coreRuntime.components;
+  const supportingResources = new SupportingResourceRegistry();
   const structuralExecutor = new StructuralExecutor(core.sdLoader, {
     elementRulesValidator: core.elementRulesValidator,
     typeValidator: core.typeValidator,
@@ -42,6 +45,7 @@ export function createValidatorExecutionComponents(
     core.valuesetValidator,
     coreRuntime.terminologyCache,
     (url, fhirVersion) => core.sdLoader.loadProfile(url, fhirVersion),
+    supportingResources,
   );
 
   return {
@@ -56,11 +60,12 @@ export function createValidatorExecutionComponents(
     ),
     terminologyExecutor,
     referenceExecutor: new ReferenceExecutor(),
-    invariantExecutor: new InvariantExecutor(),
+    invariantExecutor: new InvariantExecutor(supportingResources),
     customRuleExecutor: new CustomRuleExecutor(),
     metadataExecutor: new MetadataExecutor(),
     bestPracticeValidator: new BestPracticeValidator(),
     anomalyDetector: new AnomalyDetector(),
     questionnaireRegistry: new QuestionnaireContextRegistry(),
+    supportingResources,
   };
 }

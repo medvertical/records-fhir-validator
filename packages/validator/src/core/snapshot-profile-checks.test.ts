@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -8,11 +8,48 @@ import { StructureDefinitionLoader } from './structure-definition-loader.js';
 import { checkSnapshotProfile, withSnapshotProfileChecks } from './snapshot-profile-checks.js';
 import { normalizeKnownStructureDefinitionCanonicalUrl, normalizeVersionedCoreStructureDefinitionUrl, urlMatchesRequestedFhirVersion } from './sd-loader-version-utils.js';
 import { profileMatchesCanonical } from './sd-loader-profile-identity.js';
-import { recordProfilePackageProvenance } from '../package/canonical-pin-provenance.js';
+import { lookupProfilePackageProvenance, recordProfilePackageProvenance } from '../package/canonical-pin-provenance.js';
 import { withSelectedProfileDefinition } from './profile-reference-authority.js';
 
 afterEach(() => setProfileSource({}));
 describe('snapshot profile enforcement', () => {
+  it('selects the captured global extension edition before consulting the pinned core package', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'records-sdk-snapshot-extension-'));
+    try {
+      const url = 'http://hl7.org/fhir/StructureDefinition/data-absent-reason';
+      const profile = { resourceType: 'StructureDefinition' as const, url, version: '5.4.0',
+        name: 'DataAbsentReason', type: 'Extension', kind: 'complex-type', abstract: false, status: 'active', fhirVersion: '4.0.1' };
+      for (const [name, version, definition] of [
+        ['hl7.fhir.r4.core', '4.0.1', { ...profile, version: '4.0.1' }],
+        ['hl7.fhir.uv.extensions.r4', '5.4.0', profile],
+      ] as const) {
+        const path = join(directory, `${name}#${version}`, 'package');
+        await mkdir(path, { recursive: true });
+        await writeFile(join(path, 'package.json'), JSON.stringify({ name, version, fhirVersions: ['4.0.1'] }));
+        await writeFile(join(path, 'StructureDefinition-data-absent-reason.json'), JSON.stringify(definition));
+      }
+      const check = vi.fn(async (request: string, candidate: { version?: string; status?: unknown } | null) => {
+        if (request !== url || candidate?.version !== '5.4.0' || candidate.status !== 'active'
+          || lookupProfilePackageProvenance(candidate)?.name !== 'hl7.fhir.uv.extensions.r4') throw new Error('Snapshot profile basis changed');
+      });
+      const pin = vi.fn(async (request: string) => request === url ? `${url}|5.4.0` : request);
+      setProfileSource({
+        pinSnapshotProfileRequest: pin,
+        assertSnapshotProfile: check,
+      });
+      const loader = new StructureDefinitionLoader(directory, null, {
+        autoDownload: false, prewarmProfileSource: false,
+        packageVersionPins: { 'hl7.fhir.r4.core': '4.0.1', 'hl7.fhir.uv.extensions.r4': '5.4.0' },
+      });
+      await loader.waitForInitialization();
+      expect((await loader.loadProfile(`${url}|4.0.1`))?.version).toBe('4.0.1');
+      loader.setProfileResolutionContext({ organizationId: 1, serverId: 495, fhirVersion: 'R4', terminologySnapshotSha256: 'a'.repeat(64) });
+      expect(await loader.loadProfile(url)).toMatchObject(profile);
+      expect(pin).toHaveBeenCalledWith(url, expect.objectContaining({ serverId: 495 }));
+      expect(check).toHaveBeenCalledWith(url, expect.objectContaining({ version: '5.4.0' }), expect.anything(), undefined);
+      await expect(loader.loadProfile(`${url}|4.0.1`)).rejects.toThrow('Snapshot profile basis changed');
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
   it('checks an already selected package definition at its exact edition while retaining global selection guards', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'records-sdk-selected-profile-'));
     try {
@@ -23,7 +60,9 @@ describe('snapshot profile enforcement', () => {
       const check = vi.fn(async (request: string, profile: { version?: string; status?: unknown } | null) => {
         if (request !== `${selected.url}|1` || profile?.version !== '1' || profile.status !== 'active') throw new Error('Profile selection changed');
       });
-      setProfileSource({ resolveProfile: resolve, assertSnapshotProfile: check });
+      setProfileSource({ resolveProfile: resolve, assertSnapshotProfile: check,
+        findSnapshotProfile: async () => ({ profile: { ...selected }, packageEdition: { name: 'example.owner', version: '1.0.0' } }),
+      });
       const loader = new StructureDefinitionLoader(directory, null, { autoDownload: false, prewarmProfileSource: false });
       await loader.waitForInitialization();
       loader.setProfileResolutionContext({ organizationId: 1, serverId: 491, fhirVersion: 'R4', terminologySnapshotSha256: 'a'.repeat(64) });
@@ -32,6 +71,27 @@ describe('snapshot profile enforcement', () => {
       await expect(withSelectedProfileDefinition({ ...selected, status: 'draft' }, 'R4', () => loader.loadProfile(selected.url)))
         .rejects.toThrow('Profile selection changed');
       await expect(loader.loadProfile(selected.url)).rejects.toThrow('Profile selection changed');
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+  it('replays a global snapshot profile with its package identity instead of an unowned database copy', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'records-sdk-global-profile-'));
+    try {
+      const profile = { resourceType: 'StructureDefinition' as const,
+        url: 'http://hl7.org/fhir/StructureDefinition/data-absent-reason', version: '5.4.0', type: 'Extension' };
+      const packageEdition = { name: 'hl7.fhir.uv.extensions.r4', version: '5.4.0' };
+      const findByUrl = vi.fn(async () => ({ ...profile }));
+      const check = vi.fn(async (_request: string, candidate: { url?: string; version?: string } | null) => {
+        if (lookupProfilePackageProvenance(candidate ?? {})?.name !== packageEdition.name) throw new Error('Package authority missing');
+      });
+      const read = vi.fn(async () => ({ profile: { ...profile }, packageEdition }));
+      setProfileSource({ findByUrl, findSnapshotProfile: read, assertSnapshotProfile: check });
+      const loader = new StructureDefinitionLoader(directory, null, { autoDownload: false, prewarmProfileSource: false });
+      await loader.waitForInitialization();
+      loader.setProfileResolutionContext({ organizationId: 1, serverId: 495, fhirVersion: 'R4', terminologySnapshotSha256: 'a'.repeat(64) });
+      expect(await loader.loadProfile(profile.url)).toMatchObject(profile);
+      expect(read).toHaveBeenCalledWith(profile.url, expect.objectContaining({ serverId: 495 }));
+      expect(findByUrl).not.toHaveBeenCalled();
+      expect(check).toHaveBeenCalledOnce();
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
   it('replays an explicit unavailable decision without consulting profile sources and keeps conformance unverified', async () => {
@@ -48,6 +108,31 @@ describe('snapshot profile enforcement', () => {
       expect(await loader.loadReferencedProfile('https://example.test/missing', { url: 'https://example.test/parent' })).toBeNull();
       expect(resolve).not.toHaveBeenCalled();
       expect(check).toHaveBeenCalledTimes(2);
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+  it('checks a captured reference with its package authority before considering the live profile', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'records-sdk-captured-profile-'));
+    try {
+      const profile = { resourceType: 'StructureDefinition' as const, url: 'https://example.test/extension', version: '5.4.0' };
+      const parent = { url: 'https://example.test/parent', version: '1' };
+      const packageEdition = { name: 'example.extensions.r4', version: '5.4.0' };
+      const resolve = vi.fn(async () => ({ ...profile, version: '4.0.1' }));
+      setProfileSource({
+        resolveProfile: resolve,
+        findSnapshotReferencedProfile: async (request, _context, source) =>
+          request === profile.url && source.url === parent.url && source.version === parent.version
+            ? { profile: { ...profile }, packageEdition } : undefined,
+        assertSnapshotProfile: async (_request, candidate) => {
+          if (!candidate || candidate.version !== profile.version
+            || lookupProfilePackageProvenance(candidate)?.name !== packageEdition.name) throw new Error('Snapshot profile basis changed');
+        },
+      });
+      const loader = new StructureDefinitionLoader(directory, null, { autoDownload: false, prewarmProfileSource: false });
+      await loader.waitForInitialization();
+      loader.setProfileResolutionContext({ organizationId: 1, serverId: 491, fhirVersion: 'R4', terminologySnapshotSha256: 'a'.repeat(64) });
+      expect(await loader.loadReferencedProfile(profile.url, parent)).toMatchObject(profile);
+      expect(resolve).not.toHaveBeenCalled();
+      await expect(loader.loadReferencedProfile(profile.url, { ...parent, version: '2' })).rejects.toThrow('Snapshot profile basis changed');
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
   it('checks nested input declarations and extension identities before validation without forwarding clinical fields', async () => {

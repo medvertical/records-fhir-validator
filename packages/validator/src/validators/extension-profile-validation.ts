@@ -8,7 +8,7 @@ import type {
   ProfileReferenceSource,
   StructureDefinitionLoader,
 } from '../core/structure-definition-loader.js';
-import { SnapshotGenerator } from '../core/snapshot-generator.js';
+import { getOrCreateSharedSnapshotGenerator, type SnapshotGenerator } from '../core/snapshot-generator.js';
 import { logger } from '../logger.js';
 import type { TypeValidator } from './type-validator.js';
 import type { ValueSetValidator } from './valueset-validator.js';
@@ -33,6 +33,9 @@ interface ValidateExtensionProfileParams {
   elementRulesValidator: ElementRulesValidator;
   profileCache: ExtensionProfileCache<StructureDefinition>;
   sdFHIRPathExecutor: SDFHIRPathExecutor;
+  snapshotGenerator?: SnapshotGenerator;
+  /** Already-loaded definition from the same validation walk to avoid duplicate sdLoader reads. */
+  preloadedDefinition?: StructureDefinition | null;
   /** The profile naming `profileUrl`; the validated profile unless nested. */
   referencingProfile?: ProfileReferenceSource | null;
 }
@@ -48,34 +51,43 @@ export async function validateAgainstExtensionProfile({
   elementRulesValidator,
   profileCache,
   sdFHIRPathExecutor,
+  snapshotGenerator,
+  preloadedDefinition,
   referencingProfile = context.profileSD,
 }: ValidateExtensionProfileParams): Promise<ValidationIssue[]> {
   const issues: ValidationIssue[] = [];
 
   let selected: StructureDefinition | null;
-  try { selected = await loadExtensionProfile(sdLoader, profileUrl, referencingProfile, context.fhirVersion); }
-  catch (error: unknown) {
-    rethrowUnavailableProfile(error);
-    logger.warn('[ExtensionValidator] Failed to load extension profile', {
-      ...profileCanonicalMetadata(profileUrl), ...validationFailureMetadata(error),
-    });
-    return issues;
+  if (preloadedDefinition !== undefined) {
+    selected = preloadedDefinition;
+  } else {
+    try { selected = await loadExtensionProfile(sdLoader, profileUrl, referencingProfile, context.fhirVersion); }
+    catch (error: unknown) {
+      rethrowUnavailableProfile(error);
+      logger.warn('[ExtensionValidator] Failed to load extension profile', {
+        ...profileCanonicalMetadata(profileUrl), ...validationFailureMetadata(error),
+      });
+      return issues;
+    }
   }
   if (!selected) return issues;
-  const profileCacheKey = extensionDefinitionCacheKey(selected, context.fhirVersion);
-  const suppliedSnapshot = Boolean(selected.snapshot?.element?.length);
-  let structureDef: StructureDefinition | null | undefined = suppliedSnapshot ? profileCache.get(profileCacheKey) : undefined;
-  if (structureDef === undefined) {
-    structureDef = selected;
-    if (structureDef && !structureDef.snapshot?.element?.length && structureDef.differential?.element?.length) {
-      const element = await new SnapshotGenerator(sdLoader).generateSnapshot(structureDef, {
-        fhirVersion: context.fhirVersion, cacheResults: false,
-      });
-      const snapshotProfile = { ...structureDef, snapshot: { element } };
+  let structureDef: StructureDefinition = selected;
+  if (!structureDef.snapshot?.element?.length && structureDef.differential?.element?.length) {
+    const profileCacheKey = extensionDefinitionCacheKey(selected, context.fhirVersion);
+    const generator = snapshotGenerator ?? getOrCreateSharedSnapshotGenerator(sdLoader);
+    const { elements, resultKey, ownerKey } = await generator.generateSnapshotWithKey(structureDef, {
+      fhirVersion: context.fhirVersion,
+    });
+    const derivedKey = resultKey ? `${profileCacheKey}|${ownerKey}|${resultKey}` : undefined;
+    const cachedDerived = derivedKey ? profileCache.get(derivedKey) : undefined;
+    if (cachedDerived) {
+      structureDef = cachedDerived;
+    } else {
+      const snapshotProfile = { ...structureDef, snapshot: { element: elements } };
       copyProfilePackageProvenance(structureDef, snapshotProfile);
       structureDef = snapshotProfile;
+      if (derivedKey) profileCache.set(derivedKey, structureDef);
     }
-    if (structureDef && suppliedSnapshot) profileCache.set(profileCacheKey, structureDef);
   }
 
   if (!structureDef?.snapshot?.element) {
@@ -123,6 +135,7 @@ export async function validateAgainstExtensionProfile({
     typeValidator,
     valueSetValidator,
     elementRulesValidator,
+    sdLoader,
     definition: structureDef,
   }));
   return issues;

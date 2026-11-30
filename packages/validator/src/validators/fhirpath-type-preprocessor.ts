@@ -1,6 +1,6 @@
 import { isFhirResource, type FhirResource } from '../core/fhir-resource.js';
 import { getFhirPathModel } from '../core/fhirpath-context.js';
-import { getEvaluationContext } from './constraint-path-utils.js';
+import { getEvaluationContext, resourceAncestorPath } from './constraint-path-utils.js';
 
 /**
  * FHIRPath Type-Literal Preprocessor
@@ -71,13 +71,11 @@ export function resolveTypeLiteralContext(
   const pathSegments = elementPath.split('.');
   let containingResourceType = rootResource.resourceType;
   let containingResourcePathEnd = 1;
-  for (let end = Math.max(1, pathSegments.length - 1); end >= 1; end--) {
-    const ancestor = readContext(pathSegments.slice(0, end).join('.'));
-    if (isFhirResource(ancestor)) {
-      containingResourceType = ancestor.resourceType;
-      containingResourcePathEnd = end;
-      break;
-    }
+  const ancestorPath = pathSegments.length > 1 ? resourceAncestorPath(readContext, elementPath) : elementPath;
+  const ancestor = ancestorPath === undefined ? undefined : readContext(ancestorPath);
+  if (isFhirResource(ancestor)) {
+    containingResourceType = ancestor.resourceType;
+    containingResourcePathEnd = ancestorPath!.split('.').length;
   }
 
   if (!concreteContextType) {

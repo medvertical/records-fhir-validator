@@ -12,6 +12,10 @@ import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createProfileConformanceCheck } from '../multi-aspect-profile-conformance';
 import type { MultiAspectDeps } from '../multi-aspect-dependencies';
 import type { ValidateOneFn } from '../multi-aspect-types';
+import { ProfileConformanceReuse } from '../profile-conformance-reuse';
+import { recordProfilePackageProvenance } from '../../package/canonical-pin-provenance';
+import { createValidationDependencySnapshot } from '../../validation-dependency-snapshot';
+import { applyValidationPackIssuePolicies } from '../../validation-pack/validation-pack-policy';
 
 // CH EPR asks every Organization to conform to IHE mCSD's Organization.
 const MCSD_ORGANIZATION = 'https://profiles.ihe.net/ITI/mCSD/StructureDefinition/IHE.mCSD.Organization';
@@ -450,5 +454,282 @@ describe('unavailable profile definition evidence', () => {
     await expect(check({ resourceType: 'Organization' }, operationalProfileUrl)).resolves.toBe('not-applicable');
     expect(validateOne).not.toHaveBeenCalled();
     expect(onIncomplete).not.toHaveBeenCalled();
+  });
+});
+
+describe('conformsTo() pack module-policy exclusions and honesty boundaries', () => {
+  const erpMedicationProfileUrl = 'http://fhir.de/StructureDefinition/medication-abda-eRezept';
+  const erpMedicationProfile = { url: erpMedicationProfileUrl, type: 'Medication' };
+  recordProfilePackageProvenance(erpMedicationProfile, 'de.abda.erezeptabgabedaten#1.5.0');
+
+  const excludedPznIssue: ValidationIssue = {
+    aspect: 'terminology',
+    severity: 'warning',
+    rawSeverity: 'warning',
+    disposition: 'suppressed',
+    code: 'terminology-codesystem-unresolvable',
+    message: 'Unresolvable system http://fhir.de/CodeSystem/ifa/pzn',
+    details: { system: 'http://fhir.de/CodeSystem/ifa/pzn', validationComplete: false },
+    advisoryApplications: [{
+      ruleId: 'pack:abda-erp-2.22:ignored-code-system',
+      action: 'suppress',
+      priority: 1000,
+      reason: 'excluded-by-module-policy (http://fhir.de/CodeSystem/ifa/pzn)',
+      before: 'warning',
+      after: 'suppressed',
+    }],
+  };
+
+  const excludedOptionalBinding: ValidationIssue = {
+    aspect: 'terminology',
+    severity: 'information',
+    disposition: 'suppressed',
+    code: 'terminology-binding-unverified',
+    message: 'Unverified preferred binding',
+    details: { system: 'http://snomed.info/sct', strength: 'preferred', validationStatus: 'incomplete' },
+    advisoryApplications: [{
+      ruleId: 'pack:abda-erp-2.22:ignored-code-system',
+      action: 'suppress',
+      priority: 1000,
+      reason: 'excluded-by-module-policy (http://snomed.info/sct)',
+      before: 'information',
+      after: 'suppressed',
+    }],
+  };
+
+  const setupReuseScope = (validateOne: ValidateOneFn, onIncomplete = vi.fn()) => {
+    const owner = {};
+    const loader = {
+      loadProfile: vi.fn(async (url: string) => (url === erpMedicationProfileUrl ? erpMedicationProfile : null)),
+      getDependencyCaptureScope: () => owner,
+    } as unknown as MultiAspectDeps['sdLoader'];
+    return {
+      onIncomplete,
+      context: {
+        sdLoader: loader,
+        validateOne,
+        fhirVersion: 'R4' as const,
+        recursionDepth: 0,
+        reuse: new ProfileConformanceReuse(),
+        onIncomplete,
+      },
+    };
+  };
+
+  it.each([true, false])(
+    'completes with %s and reuses cached verdicts when only pack excluded-by-module-policy findings exist',
+    async expectedVerdict => {
+      const activeError: ValidationIssue = {
+        aspect: 'structural',
+        severity: 'error',
+        code: 'structural-cardinality-min',
+        message: 'Missing required element',
+      };
+      const governed = applyValidationPackIssuePolicies(
+        [{
+          aspect: 'terminology',
+          severity: 'warning',
+          code: 'terminology-codesystem-unresolvable',
+          message: 'Unknown http://fhir.de/CodeSystem/ifa/pzn',
+          details: { system: 'http://fhir.de/CodeSystem/ifa/pzn', validationComplete: false },
+        }],
+        {
+          packId: 'abda-erp-2.22',
+          packVersion: '2.22.0',
+          policy: {
+            ignoredCodeSystems: ['http://fhir.de/CodeSystem/ifa/pzn'],
+            ignoredValueSets: [],
+            allowExampleUrls: false,
+            unknownProfilePolicy: 'error',
+            unknownExtensionPolicy: 'error',
+            messageTransforms: [],
+          },
+        },
+      );
+      expect(governed.resultIssues).toEqual([]);
+      expect(governed.evidenceIssues).toHaveLength(1);
+
+      const validateOne = vi.fn<ValidateOneFn>(async () => ({
+        isValid: expectedVerdict,
+        aspects: [
+          {
+            aspect: 'terminology',
+            issues: governed.resultIssues,
+            evidenceIssues: [...governed.evidenceIssues, excludedOptionalBinding],
+            validationTime: 0,
+            isValid: true,
+          },
+          {
+            aspect: 'structural',
+            issues: expectedVerdict ? [] : [activeError],
+            evidenceIssues: expectedVerdict ? [] : [activeError],
+            validationTime: 0,
+            isValid: expectedVerdict,
+          },
+        ],
+      }));
+
+      const { context, onIncomplete } = setupReuseScope(validateOne);
+      const medication = { resourceType: 'Medication', id: 'med-1' };
+      await createValidationDependencySnapshot().run(async () => {
+        const check = createProfileConformanceCheck(context)!;
+        await expect(check(medication, erpMedicationProfileUrl)).resolves.toBe(expectedVerdict);
+        await expect(check(medication, erpMedicationProfileUrl)).resolves.toBe(expectedVerdict);
+      });
+      expect(validateOne).toHaveBeenCalledTimes(1);
+      expect(onIncomplete).not.toHaveBeenCalled();
+    },
+  );
+
+  it('still emits profile-conformance-incomplete and skips verdict caching for un-excluded TA1.abda.de', async () => {
+    const unexcludedTa1: ValidationIssue = {
+      aspect: 'terminology',
+      severity: 'warning',
+      disposition: 'active',
+      code: 'terminology-codesystem-unresolvable',
+      message: 'Unresolvable system http://TA1.abda.de',
+      details: { system: 'http://TA1.abda.de', validationComplete: false },
+    };
+    const validateOne = vi.fn<ValidateOneFn>(async () => ({
+      isValid: true,
+      aspects: [{
+        aspect: 'terminology',
+        issues: [unexcludedTa1],
+        evidenceIssues: [excludedPznIssue, unexcludedTa1],
+        validationTime: 0,
+        isValid: true,
+      }],
+    }));
+    const { context, onIncomplete } = setupReuseScope(validateOne);
+    const medication = { resourceType: 'Medication', id: 'med-ta1' };
+    await createValidationDependencySnapshot().run(async () => {
+      const check = createProfileConformanceCheck(context)!;
+      await expect(check(medication, erpMedicationProfileUrl)).resolves.toBeUndefined();
+      await expect(check(medication, erpMedicationProfileUrl)).resolves.toBeUndefined();
+    });
+    expect(validateOne).toHaveBeenCalledTimes(2);
+    expect(onIncomplete).toHaveBeenCalledWith(expect.objectContaining({
+      code: 'profile-conformance-incomplete',
+      severity: 'info',
+      details: {
+        validationComplete: false,
+        profile: erpMedicationProfileUrl,
+        rootCauses: ['terminology-codesystem-unresolvable'],
+        causes: ['terminology-codesystem-unresolvable'],
+      },
+    }));
+  });
+
+  it.each([
+    {
+      label: 'manual advisor suppression',
+      aspect: {
+        aspect: 'terminology',
+        issues: [],
+        evidenceIssues: [{
+          aspect: 'terminology',
+          severity: 'warning',
+          disposition: 'suppressed',
+          code: 'terminology-codesystem-unresolvable',
+          message: 'Suppressed by manual rule',
+          details: { system: 'http://TA1.abda.de', validationComplete: false },
+          advisoryApplications: [{
+            ruleId: 'advisor:local-waiver',
+            action: 'suppress',
+            priority: 100,
+            reason: 'excluded-by-module-policy',
+          }],
+        }] as ValidationIssue[],
+        validationTime: 0,
+        isValid: true,
+      },
+      expectedCause: 'terminology-codesystem-unresolvable',
+    },
+    {
+      label: 'non-exclusion pack message transform suppression',
+      aspect: {
+        aspect: 'terminology',
+        issues: [],
+        evidenceIssues: [{
+          aspect: 'terminology',
+          severity: 'warning',
+          disposition: 'suppressed',
+          code: 'terminology-codesystem-unresolvable',
+          message: 'Suppressed by transform',
+          details: { validationComplete: false },
+          advisoryApplications: [{
+            ruleId: 'pack:abda-erp-2.22:transform-1',
+            action: 'suppress',
+            priority: 800,
+            reason: 'module-message-transformation',
+          }],
+        }] as ValidationIssue[],
+        validationTime: 0,
+        isValid: true,
+      },
+      expectedCause: 'terminology-codesystem-unresolvable',
+    },
+    {
+      label: 'active aspect.issues carrying pack tags',
+      aspect: {
+        aspect: 'terminology',
+        issues: [excludedPznIssue],
+        evidenceIssues: [excludedPznIssue],
+        validationTime: 0,
+        isValid: true,
+      },
+      expectedCause: 'terminology-codesystem-unresolvable',
+    },
+    {
+      label: 'profile-not-resolved',
+      aspect: {
+        aspect: 'profile',
+        issues: [],
+        evidenceIssues: [{
+          aspect: 'profile',
+          severity: 'warning',
+          code: 'profile-not-resolved',
+          message: 'Profile not resolved',
+        }] as ValidationIssue[],
+        validationTime: 0,
+        isValid: true,
+      },
+      expectedCause: 'profile-not-resolved',
+    },
+    {
+      label: 'DecimalSourceUnavailableError evaluation failure',
+      aspect: {
+        aspect: 'profile',
+        issues: [{
+          aspect: 'profile',
+          severity: 'information',
+          code: 'profile-constraint-evaluation-error',
+          message: 'Decimal source unavailable',
+          details: { reason: 'decimal-source-unavailable', validationComplete: false, validationStatus: 'incomplete' },
+        }] as ValidationIssue[],
+        validationTime: 0,
+        isValid: true,
+      },
+      expectedCause: 'profile-constraint-evaluation-error',
+    },
+  ])('keeps $label incomplete and emits profile-conformance-incomplete', async ({ aspect, expectedCause }) => {
+    const validateOne = vi.fn<ValidateOneFn>(async () => ({
+      isValid: true,
+      aspects: [aspect],
+    }));
+    const { context, onIncomplete } = setupReuseScope(validateOne);
+    await createValidationDependencySnapshot().run(async () => {
+      const check = createProfileConformanceCheck(context)!;
+      await expect(check({ resourceType: 'Medication' }, erpMedicationProfileUrl)).resolves.toBeUndefined();
+    });
+    expect(onIncomplete).toHaveBeenCalledWith(expect.objectContaining({
+      code: 'profile-conformance-incomplete',
+      severity: 'info',
+      details: expect.objectContaining({
+        validationComplete: false,
+        profile: erpMedicationProfileUrl,
+        causes: expect.arrayContaining([expectedCause]),
+      }),
+    }));
   });
 });

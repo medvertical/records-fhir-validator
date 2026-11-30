@@ -2,6 +2,7 @@ import { findImportedInventoryConcept } from './imported-terminology-inventory.j
 import { normalizeKnownCodeSystemCanonical } from './code-system-canonical-aliases.js';
 import type { CodeSystem, ValueSetComposeInclude } from './valueset-types.js';
 import { canMatchDeclaredPropertyFilter, propertyFilterMembership } from './valueset-property-filter-membership.js';
+import { ImmutableCodeSystemCache } from './immutable-code-system-metadata.js';
 
 export type ConceptMembership = boolean | null;
 type Filter = NonNullable<ValueSetComposeInclude['filter']>[number];
@@ -13,6 +14,7 @@ interface Hierarchy {
   children: Map<string, Set<string>>;
   closed: boolean;
 }
+const immutableHierarchies = new ImmutableCodeSystemCache<Hierarchy>();
 const propertyPrefix = 'http://hl7.org/fhir/concept-properties#';
 const isoCodePatterns = new Map([['[A-Z]{2}', /^[A-Z]{2}$/], ['[A-Z]{3}', /^[A-Z]{3}$/], ['[0-9]{3}', /^[0-9]{3}$/]]);
 const isoCodePattern = (codeSystem: CodeSystem | null, filter: Filter) => codeSystem?.url === 'urn:iso:std:iso:3166'
@@ -69,7 +71,10 @@ export function createConceptFilterEvaluator(): typeof conceptFilterMembership {
       if (own !== undefined) return own && findImportedInventoryConcept(codeSystem, filter.value) ? code === filter.value : null;
     }
     let hierarchy = hierarchies.get(codeSystem);
-    if (!hierarchy) { hierarchy = buildHierarchy(codeSystem); hierarchies.set(codeSystem, hierarchy); }
+    if (!hierarchy) {
+      hierarchy = immutableHierarchies.getOrCreate(codeSystem, () => buildHierarchy(codeSystem)) ?? buildHierarchy(codeSystem);
+      hierarchies.set(codeSystem, hierarchy);
+    }
     code = hierarchy.folded?.get(code.toLowerCase()) ?? code;
     const codePattern = isoCodePattern(codeSystem, filter);
     if (codePattern) return hierarchy.concepts.has(code) && !hierarchy.ambiguous.has(code) ? codePattern.test(code) : null;

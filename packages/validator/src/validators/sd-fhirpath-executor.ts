@@ -1,3 +1,4 @@
+import { isProxy } from 'node:util/types';
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { isFhirResource } from '../core/fhir-resource.js';
 import type { Constraint, StructureDefinition } from '../core/structure-definition-types.js';
@@ -82,18 +83,23 @@ export class SDFHIRPathExecutor {
         } = context;
         if (!structureDef || !resource) return [];
 
+        const plan = isPlainValidationInput(resource) ? this.constraintRunner.executionPlan(structureDef) : undefined;
+        const sameRoot = Boolean(plan && structureDef.snapshot?.element?.[0]?.path === resourceType);
+        if (sameRoot && plan && !plan.hasRoot && !plan.parents.size) return [];
+
         const rootResource = context.rootResource ?? resource;
         const profileUrl = structureDef.url;
         const decimalInput = new FhirPathDecimalInput(fhirVersion, structureDef.type ?? resourceType);
-        // Create FHIRPath context and build userInvocationTable once per execute() call
-        const fhirPathContext = createFHIRPathContext(
+        // Build FHIRPath context lazily so expressions without resolve()/memberOf()/conformsTo()
+        // never pay to index Bundle entries.
+        const buildContext = () => createFHIRPathContext(
             rootResource,
             bundleResources ?? bundle,
             this.valueSetCache,
             decimalInput.conformance(context.profileConformance),
             context.referenceResolver,
         );
-        const userInvocationTable = createSDFHIRPathInvocationTable(fhirPathContext);
+        const userInvocationTable = createSDFHIRPathInvocationTable(buildContext);
         const evaluationScope: SDFHIRPathEvaluationScope = {
             bundle: bundleResources ?? bundle,
             fhirVersion,
@@ -110,14 +116,15 @@ export class SDFHIRPathExecutor {
             decimalInput,
         };
 
-        const matchResult = this.elementMatcher.match(resource, structureDef);
+        const matchResult = sameRoot && plan && !plan.parents.size
+            ? { matches: [], constraintElements: [], unmatchedPaths: [] }
+            : this.elementMatcher.match(resource, structureDef, sameRoot && plan ? plan.parents : undefined);
 
         logger.debug(`[SDFHIRPathExecutor] Matched ${matchResult.matches.length} elements, ${matchResult.constraintElements.length} with constraints`);
 
         const issues = await this.constraintRunner.evaluate(
             matchResult,
             structureDef,
-            resource,
             resourceType,
             evaluationScope,
         );
@@ -134,4 +141,29 @@ export class SDFHIRPathExecutor {
     clearExpressionCache(): void {
         this.constraintRunner.clearExpressionCache();
     }
+}
+
+/** Selective walks assume inert JSON; accessors, proxies, and class instances keep full traversal. */
+function isPlainValidationInput(root: unknown): boolean {
+    const queue = [root];
+    const seen = new WeakSet<object>();
+    while (queue.length > 0) {
+        const value = queue.pop();
+        if (value === null || typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number') continue;
+        if (typeof value !== 'object' || isProxy(value) || seen.has(value)) return false;
+        seen.add(value);
+        const array = Array.isArray(value);
+        const prototype = Object.getPrototypeOf(value);
+        if (array ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null) return false;
+        const keys = Reflect.ownKeys(value);
+        if (array && keys.length !== value.length + 1) return false;
+        for (const key of keys) {
+            if (array && key === 'length') continue;
+            if (typeof key !== 'string' || (array && !/^(0|[1-9]\d*)$/.test(key))) return false;
+            const property = Object.getOwnPropertyDescriptor(value, key);
+            if (!property || !property.enumerable || !('value' in property)) return false;
+            queue.push(property.value);
+        }
+    }
+    return true;
 }

@@ -40,13 +40,15 @@ export function createBundleReferenceResolver(
   const bundleIndex = group ? indexCache.get(group) : null;
 
   if (contained.length === 0 && !bundleIndex?.hasEntries) return null;
-  const containedById = contained.length > 0
-    ? new Map<string, FhirResource>(contained
-      .filter((resource): resource is FhirResource =>
-        isObjectRecord(resource) && typeof resource.id === 'string'
-      )
-      .map(resource => [resource.id as string, resource]))
-    : null;
+  let containedById: Map<string, FhirResource> | null = null;
+  if (contained.length > 0) {
+    containedById = new Map<string, FhirResource>();
+    for (const resource of contained) {
+      if (isObjectRecord(resource) && typeof resource.id === 'string' && !containedById.has(resource.id)) {
+        containedById.set(resource.id, resource);
+      }
+    }
+  }
 
   return (reference: string) => {
     if (!reference) return null;

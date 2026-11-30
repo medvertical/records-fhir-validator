@@ -18,6 +18,7 @@ import { logger } from '../../logger.js';
 import { createExecutorFailureIssue } from './executor-failure-issue.js';
 import { profileCanonicalMetadata } from '../../utils/sensitive-logging-metadata.js';
 import { resourceTypeOf } from '../fhir-resource.js';
+import type { SupportingResourceRegistry } from '../supporting-resource-registry.js';
 
 // ============================================================================
 // Types
@@ -28,6 +29,7 @@ export interface InvariantValidationContext {
   structureDef: StructureDefinition;
   profileUrl: string;
   existingIssues?: ValidationIssue[];
+  forPublication?: boolean;
 }
 
 // ============================================================================
@@ -35,7 +37,7 @@ export interface InvariantValidationContext {
 // ============================================================================
 
 export class InvariantExecutor {
-  constructor() {
+  constructor(private readonly supportingResources?: SupportingResourceRegistry) {
     // ConstraintValidator has been fundamentally relocated to ProfileExecutor
     // to strictly categorize FHIRPath base rules to the 'profile' bucket (HAPI parity)
   }
@@ -50,7 +52,7 @@ export class InvariantExecutor {
     const issues: ValidationIssue[] = [];
 
     try {
-      const { resource, profileUrl, existingIssues = [] } = context;
+      const { resource, profileUrl, existingIssues = [], forPublication } = context;
       
       logger.debug('[InvariantExecutor] Validating invariant aspect', {
         resourceType: resourceTypeOf(resource),
@@ -59,7 +61,15 @@ export class InvariantExecutor {
 
       // Resource-specific hand-coded constraint validators (obs-3/6/7, ait-1/2, cmp-1/2, etc.)
       // These replace FHIRPath evaluation for well-known constraints with more specific error codes.
-      const resourceIssues = resourceSpecificConstraintsValidator.validate(resource, existingIssues, profileUrl);
+      const lookupSupporting = this.supportingResources
+        ? (rt: string, url: string) => this.supportingResources!.get(rt, url)
+        : undefined;
+      const resourceIssues = resourceSpecificConstraintsValidator.validate(
+        resource,
+        existingIssues,
+        profileUrl,
+        { forPublication, lookupSupporting },
+      );
       issues.push(...resourceIssues);
 
       // DomainResource contained rules (dom-2/dom-3, local reference resolution)

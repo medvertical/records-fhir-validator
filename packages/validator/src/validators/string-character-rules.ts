@@ -24,6 +24,9 @@ function isIllegalXmlCodePoint(codePoint: number): boolean {
 
 /** Distinct offending characters as lowercase hex, in order of appearance. */
 export function findIllegalXmlCharacters(value: string): string[] {
+  // Most FHIR strings contain no C0 characters. This native scan admits a
+  // superset (including tabs and line breaks); the original rule classifies hits.
+  if (!/[^\u0020-\uFFFF]/.test(value)) return [];
   const seen = new Set<string>();
   const hexes: string[] = [];
   for (const char of value) {

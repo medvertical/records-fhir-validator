@@ -6,7 +6,7 @@ import { terminologyTargetMetadata } from '../utils/sensitive-logging-metadata.j
 export const DEFAULT_VALUESET_EXPAND_TIMEOUT_MS = 10000;
 export const DEFAULT_REMOTE_TERMINOLOGY_TIMEOUT_MS = 5000;
 
-const DEFAULT_SLOW_RESPONSE_THRESHOLD_MS = 2500;
+export const DEFAULT_SLOW_RESPONSE_THRESHOLD_MS = 5000;
 // Concurrency, request timeouts and the circuit breaker bound remote load.
 // A lifetime quota silently stops checking every later resource in a warm runtime.
 const DEFAULT_MAX_REMOTE_CODE_SYSTEM_VALIDATIONS = Number.POSITIVE_INFINITY;
@@ -72,14 +72,12 @@ export function recordTerminologyResponse(
   const durationMs = Date.now() - startedAt;
   const slowThresholdMs = getSlowResponseThresholdMs(config);
   if (slowThresholdMs > 0 && durationMs >= slowThresholdMs) {
-    logger.warn('[TerminologyApiClient] Slow terminology response; recording circuit failure', {
+    logger.warn('[TerminologyApiClient] Slow terminology response', {
       ...terminologyTargetMetadata(serverUrl),
       operation,
       durationMs,
       slowThresholdMs,
     });
-    circuitBreaker.recordFailure();
-    return;
   }
 
   circuitBreaker.recordSuccess();

@@ -12,6 +12,7 @@ import type { AnomalyDetectorConfig, AnomalyFinding } from './validators/anomaly
 import type { TerminologyResolutionConfig } from './validators/valueset-validator.js';
 import type { CustomRuleSelectedRelease } from './custom-rules/applicability.js';
 import type { RecordsValidatorConfig } from './core/validator-engine-config.js';
+import type { LaunchContextMap } from './validators/questionnaire-sdc-expressions.js';
 
 /** Trusted in-process host configuration for a scoped validator. */
 export interface RecordsValidatorRuntimeConfiguration {
@@ -39,6 +40,7 @@ export interface RecordsValidatorRuntimeLease {
 
 export interface RecordsValidationRequest extends PublicValidationRequest {
   referenceResolver?: Parameters<RecordsValidator['validate']>[5];
+  launchContext?: LaunchContextMap;
   organizationId?: number;
   runtimeScopeKey?: string;
   serverId?: number;
@@ -63,6 +65,7 @@ export interface RecordsValidatorValidation {
     resource: unknown,
     fhirVersion?: PublicFhirVersion,
     recursionDepth?: number,
+    launchContext?: LaunchContextMap,
   ): ReturnType<RecordsValidator['validateStructure']>;
   validateBatch(
     resources: Parameters<RecordsValidator['validateBatch']>[0],
@@ -99,6 +102,11 @@ export interface RecordsValidatorInspection {
   ): ReturnType<RecordsValidator['loadProfileWithSnapshot']>;
   registerQuestionnaire(
     questionnaire: { item?: unknown },
+    fhirVersion?: PublicFhirVersion,
+    runtimeScopeKey?: string,
+  ): Promise<boolean>;
+  registerSupportingResource?(
+    resource: unknown,
     fhirVersion?: PublicFhirVersion,
     runtimeScopeKey?: string,
   ): Promise<boolean>;

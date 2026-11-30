@@ -10,6 +10,7 @@ import { isFhirResource } from '../core/fhir-resource.js';
 import { getFhirPathModel } from '../core/fhirpath-context.js';
 import { getEvaluationContext } from './constraint-path-utils.js';
 import { hasUnresolvableChoiceTypes } from './constraint-choice-context.js';
+import { choiceElementsAt, type ChoiceElementLookup } from './sd-fhirpath-choice-utils.js';
 import type { FhirResource } from './constraint-validation-input.js';
 
 /**
@@ -56,6 +57,8 @@ export function resolveConstraintContext(
   }
 
   const ctx = readContext(elementPath);
+  let choices: ChoiceElementLookup | undefined;
+  const isChoiceElement: ChoiceElementLookup = base => (choices ??= choiceElementsAt(elementPath, fhirVersion))(base);
 
   // Backbone elements (no `resourceType`) lose FHIR model context,
   // so fhirpath.js can't resolve choice-type children like `value`
@@ -66,7 +69,7 @@ export function resolveConstraintContext(
   if (Array.isArray(ctx) && ctx.some(item =>
     isRecord(item) &&
     typeof item.resourceType !== 'string' &&
-    hasUnresolvableChoiceTypes(item, rawExpression)
+    hasUnresolvableChoiceTypes(item, rawExpression, isChoiceElement)
   )) {
     const segments = elementPath.split('.');
     if (segments.length > 1 && segments[0] === resource.resourceType) {
@@ -80,7 +83,7 @@ export function resolveConstraintContext(
     typeof ctx.resourceType !== 'string' &&
     ctx !== resource
   ) {
-    if (hasUnresolvableChoiceTypes(ctx, rawExpression)) {
+    if (hasUnresolvableChoiceTypes(ctx, rawExpression, isChoiceElement)) {
       const segments = elementPath.split('.');
       if (segments.length > 1 && segments[0] === resource.resourceType) {
         const fhirPathNav = segments.slice(1).join('.');

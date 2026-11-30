@@ -6,6 +6,7 @@ import { expandFiniteValueSet } from './finite-valueset-expansion.js';
 import type { ValueSetPackageLoader } from './valueset-package-loader.js';
 import { terminologyTargetMetadata } from '../utils/sensitive-logging-metadata.js';
 import { codeSystemCanonicalCandidates } from './code-system-canonical-aliases.js';
+import { v2YesNoAlternateSystem } from './v2-special-concepts.js';
 import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
 
 export type TwoPhaseExpansionCoverage = 'complete' | 'partial' | 'none';
@@ -73,7 +74,11 @@ export class TwoPhaseTerminologyExpansion {
       };
     }
 
-    const keys = system ? codeSystemCanonicalCandidates(system).map(candidate => JSON.stringify([candidate, code]))
+    const alternate = v2YesNoAlternateSystem(system, code, fhirVersion);
+    const systems = system
+      ? [...codeSystemCanonicalCandidates(system), ...(alternate ? [alternate] : [])]
+      : [];
+    const keys = system ? systems.map(candidate => JSON.stringify([candidate, code]))
       : [JSON.stringify([null, code])];
     const hit = keys.some(key => expansion.codes.has(key));
     return {

@@ -1,12 +1,18 @@
-import { recordPatientNarrativeOrigins } from './patient-narrative-issue-reconciliation.js';
+import { carryPatientNarrativeOrigins, recordPatientNarrativeOrigins } from './patient-narrative-issue-reconciliation.js';
 import type { ProfileSourceContext } from '../persistence/index.js';
-import type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
+import {
+  dedupeTerminologyBindingEvidence,
+  type TerminologyBindingEvidence,
+  type ValidationIssue,
+  type ValidationSettings,
+} from '@records-fhir/validation-types';
 import { validateBestPractices } from '../validators/best-practice-validator.js';
 import { loadConceptMapCodeSystems } from '../validators/conceptmap-resource-validator.js';
 import type { ReferenceTargetValidator } from '../validators/reference-target-validator.js';
 import type { SDFHIRPathExecutor } from '../validators/sd-fhirpath-executor.js';
 import { loadExtensionTargetDefinition, targetProfileResolver, validateReferenceTargetProfileConformance } from './multi-aspect-target-profile-conformance.js';
 import { createProfileConformanceCheck } from './multi-aspect-profile-conformance.js';
+import { observeLiveConformanceInput, type ProfileConformanceReuse } from './profile-conformance-reuse.js';
 import type { MultiAspectDeps } from './multi-aspect-dependencies.js';
 import type { MultiAspectResourceContext } from './multi-aspect-resource-preparation.js';
 import type { AspectResult, ValidateOneFn } from './multi-aspect-types.js';
@@ -15,6 +21,7 @@ import { getValueAtPath } from './validation-utils.js';
 import type { ReferenceResourceFetcher } from '../reference/reference-fetch-deadline.js';
 import { validateValueSetIncludeSystemOids } from '../validators/valueset-include-oid-rule.js';
 import type { CustomRuleSelectedRelease } from '../custom-rules/applicability.js';
+import type { TerminologyDisplayReconciler } from './executors/terminology-validation-evidence-port.js';
 
 interface ExecuteSelectedAspectsOptions {
   deps: MultiAspectDeps;
@@ -29,6 +36,7 @@ interface ExecuteSelectedAspectsOptions {
   collectedAspects: AspectResult[];
   runAspect: ReturnType<typeof createMultiAspectRunner>;
   validateOne: ValidateOneFn;
+  conformanceReuse?: ProfileConformanceReuse;
   targetProfileValidator: ReferenceTargetValidator;
   recursionDepth: number;
   skipTargetProfileConformance?: boolean;
@@ -46,6 +54,7 @@ export async function executeSelectedAspects(options: ExecuteSelectedAspectsOpti
 
 async function executeSelectedAspectsScoped(options: ExecuteSelectedAspectsOptions): Promise<void> {
   const { context: ctx, deps, selectedAspects, runAspect } = options;
+  let reconcileDisplayIssues: TerminologyDisplayReconciler = issues => issues;
   deps.terminologyExecutor?.setSourceContext?.(options.profileSourceContext);
   if (selectedAspects.has('structural')) {
     await runAspect('structural', async () => {
@@ -83,6 +92,8 @@ async function executeSelectedAspectsScoped(options: ExecuteSelectedAspectsOptio
           recursionDepth: options.recursionDepth,
           enclosingBundle: ctx.enclosingBundle ?? (ctx.resourceType === 'Bundle' ? ctx.resource : undefined),
           containingResource: options.containingResource ?? ctx.resource,
+          reuse: options.conformanceReuse, settings: options.settings, throwIfStopped: options.throwIfStopped,
+          supportingResources: deps.supportingResources, valuesetValidator: deps.valuesetValidator,
         }),
       });
       return recordPatientNarrativeOrigins([
@@ -96,6 +107,8 @@ async function executeSelectedAspectsScoped(options: ExecuteSelectedAspectsOptio
   }
 
   if (selectedAspects.has('terminology')) {
+    let bindingEvidence: TerminologyBindingEvidence[] = [];
+    let bindingEvidenceRecorded = false;
     schedule(runAspect('terminology', async () => [
       ...await deps.terminologyExecutor.validate({
         resource: ctx.resource,
@@ -104,14 +117,32 @@ async function executeSelectedAspectsScoped(options: ExecuteSelectedAspectsOptio
         getValueAtPath,
         fhirVersion: ctx.fhirVersion,
         sourceContext: options.profileSourceContext,
+        onDisplayEvidence: reconcile => { reconcileDisplayIssues = reconcile; },
+        onBindingEvidence: evidence => {
+          bindingEvidenceRecorded = true;
+          bindingEvidence = dedupeTerminologyBindingEvidence([...bindingEvidence, ...evidence]);
+        },
       }),
       ...deps.terminologyResourceValidator.validate(
         ctx.resource,
         ctx.fhirVersion,
         await loadConceptMapCodeSystems(ctx.resource, ctx.fhirVersion),
+        {
+          noTerminologyServer: deps.terminologyExecutor.getResolutionConfig?.().strategy === 'local-only',
+          otherConceptMaps: deps.supportingResources?.getAll('ConceptMap'),
+        },
       ),
       ...await validateValueSetIncludeSystemOids(ctx.resource),
-    ]), true);
+    ]).then(() => {
+      if (!bindingEvidenceRecorded) return;
+      const terminologyAspect = [...options.collectedAspects].reverse().find(aspect => aspect.aspect === 'terminology');
+      if (terminologyAspect) {
+        terminologyAspect.bindingEvidence = dedupeTerminologyBindingEvidence([
+          ...(terminologyAspect.bindingEvidence ?? []),
+          ...bindingEvidence,
+        ]);
+      }
+    }), true);
   }
 
   // Reference reads can overlap the profile prerequisites without publishing
@@ -124,16 +155,29 @@ async function executeSelectedAspectsScoped(options: ExecuteSelectedAspectsOptio
     if (preInvariantAspects.length > 0) {
       await Promise.all(preInvariantAspects);
       options.throwIfStopped();
+      reconcileDisplayAspects(options.collectedAspects, reconcileDisplayIssues);
     }
     scheduleParallelAspects(options, parallelAspects, earlyReferenceIssues);
     if (parallelAspects.length > 0) {
       await Promise.all(parallelAspects);
       options.throwIfStopped();
     }
+    reconcileDisplayAspects(options.collectedAspects, reconcileDisplayIssues);
   } finally {
     // A cancellation rejects one runner while its admitted siblings may still own I/O.
     await Promise.allSettled([...preInvariantAspects, ...parallelAspects,
       ...(earlyReferenceIssues ? [earlyReferenceIssues] : [])]);
+  }
+}
+
+function reconcileDisplayAspects(aspects: AspectResult[], reconcile: TerminologyDisplayReconciler): void {
+  for (const aspect of aspects) {
+    const original = aspect.issues;
+    aspect.issues = carryPatientNarrativeOrigins([original], reconcile(original));
+    if (aspect.evidenceIssues) aspect.evidenceIssues = reconcile(aspect.evidenceIssues);
+    if (aspect.issues.length !== original.length) {
+      aspect.isValid = aspect.issues.every(issue => issue.severity !== 'error' && issue.severity !== 'fatal');
+    }
   }
 }
 
@@ -154,9 +198,11 @@ function validateReferenceIssues(options: ExecuteSelectedAspectsOptions): Promis
     settings: options.settings,
     resourceFetcher: async (reference, fetchOptions) => {
       fetchOptions?.signal?.throwIfAborted();
-      return ctx.referenceResolver?.(reference)
-        ?? await options.referenceResourceFetcher?.(reference, fetchOptions)
-        ?? null;
+      const local = ctx.referenceResolver?.(reference);
+      if (local !== null && local !== undefined) return local;
+      if (!options.referenceResourceFetcher) return null;
+      observeLiveConformanceInput();
+      return await options.referenceResourceFetcher(reference, fetchOptions) ?? null;
     },
   });
 }
@@ -190,6 +236,7 @@ function scheduleParallelAspects(
           recursionDepth: options.recursionDepth,
           enclosingBundle: ctx.enclosingBundle ?? (ctx.resourceType === 'Bundle' ? ctx.resource : undefined),
           containingResource: options.containingResource ?? ctx.resource,
+          reuse: options.conformanceReuse, settings: options.settings, throwIfStopped: options.throwIfStopped,
         }),
         onIncomplete: issue => incompleteIssues.push(issue),
         loadReferenceTargetDefinition: (url, source) => deps.sdLoader.loadReferencedProfile(url, source, ctx.fhirVersion),

@@ -9,6 +9,9 @@ import type { recordsValidator } from './index.js';
 import { parseFhirNdjson, parseFhirXml } from './input/index.js';
 import { parseJsonWithNumberSources } from './input/fhir-json-input.js';
 import type { FhirInputDiagnostic } from './input/fhir-input-types.js';
+import { extractCompliesWithClaims, type ComplianceStatus } from './validators/complies-with-result.js';
+import { profileCanonicalMetadata } from './utils/sensitive-logging-metadata.js';
+import { withBatchProfileMetadataCache } from './validation-dependency-snapshot.js';
 
 interface FhirResourceLike {
   resourceType: string;
@@ -48,11 +51,38 @@ export function findInputFiles(options: Pick<CliOptions, 'paths' | 'include' | '
 export async function runValidation(
   files: string[],
   options: CliOptions,
-  validateRequest: ValidateRequest = async request => {
+  validateRequest?: ValidateRequest,
+): Promise<CliRunResult> {
+  const resolveValidator = validateRequest ?? createDefaultCliValidateRequest(options);
+  return withBatchProfileMetadataCache(() => runValidationFiles(files, options, resolveValidator));
+}
+
+function createDefaultCliValidateRequest(options: CliOptions): ValidateRequest {
+  let validatorPromise: Promise<typeof recordsValidator> | undefined;
+  const loadValidator = () => (validatorPromise ??= import('./index.js').then(module => module.recordsValidator));
+  const runtime = options.igs || options.offline || options.packageCache
+    ? {
+      key: JSON.stringify([options.packageCache, options.igs, options.offline]),
+      config: {
+        packageCachePath: options.packageCache,
+        ...(options.packageCache ? { bundledProfilesPath: null, terminologyPackageDirectories: [options.packageCache] } : {}),
+        ...(options.offline ? { autoDownload: false } : {}),
+        packageVersionPins: options.igs,
+        preloadPackageInventory: false,
+      },
+    }
+    : undefined;
+  return async request => {
     // Help, invalid options and malformed input do not need the engine's dependency graph.
-    const { recordsValidator } = await import('./index.js');
-    return recordsValidator.validateRequest(request);
-  },
+    const validator = await loadValidator();
+    return runtime ? validator.validateRequest(request, runtime) : validator.validateRequest(request);
+  };
+}
+
+async function runValidationFiles(
+  files: string[],
+  options: CliOptions,
+  validateRequest: ValidateRequest,
 ): Promise<CliRunResult> {
   const results: FileResult[] = [];
   let totalErrors = 0;
@@ -91,6 +121,13 @@ export async function runValidation(
         ?? getPrimaryDeclaredProfile(resource)
         ?? inferCodeBasedProfiles(resource)[0]
         ?? `http://hl7.org/fhir/StructureDefinition/${resource.resourceType}`;
+      const claims = new Map(extractCompliesWithClaims(resource).map(canonical => [profileCanonicalMetadata(canonical).profileRef, canonical]));
+      const assessments = new Map<string, ComplianceStatus>();
+      const complianceResult = () => claims.size ? {
+        profileCompliance: [...claims.values()].map(claimedCanonical => ({
+          claimedCanonical, status: assessments.get(claimedCanonical) ?? 'unknown' as const,
+        })),
+      } : {};
 
       try {
         const issues = await validateRequest({
@@ -109,7 +146,18 @@ export async function runValidation(
             message: diagnostic.message,
             path: diagnostic.path,
           } as unknown as CliValidationIssue)),
-          ...(Array.isArray(issues) ? issues : []),
+          ...(Array.isArray(issues) ? issues.map(issue => {
+            const details = issue.details;
+            if (typeof details !== 'object' || details === null || !('complianceStatus' in details)
+              || !('profileRef' in details) || typeof details.profileRef !== 'string') return issue;
+            const claimedCanonical = claims.get(details.profileRef);
+            if (!claimedCanonical) return issue;
+            const status = details.complianceStatus;
+            if (status === 'fail' || status === 'unresolved' || status === 'unknown' || status === 'pass') {
+              assessments.set(claimedCanonical, status);
+            }
+            return { ...issue, claimedCanonical };
+          }) : []),
         ];
         for (const issue of issueList) {
           totalIssues++;
@@ -122,6 +170,7 @@ export async function runValidation(
           resourceType: resource.resourceType,
           profileUrl,
           issues: issueList,
+          ...complianceResult(),
         });
       } catch (err) {
         totalErrors++;
@@ -131,6 +180,7 @@ export async function runValidation(
           profileUrl,
           error: `Validator failed: ${err instanceof Error ? err.message : String(err)}`,
           issues: [],
+          ...complianceResult(),
         });
       }
     }

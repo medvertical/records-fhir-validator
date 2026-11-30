@@ -1,13 +1,16 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createTerminologyIssue } from '../terminology/terminology-issue.js';
 import { codeSystemCanonicalsEquivalent } from './code-system-canonical-aliases.js';
+import { fhirVersionToPackageMajor } from './valueset-code-system-rules.js';
 import type { FhirVersion } from './valueset-expansion-cache-key.js';
 import { resourceTypeFromElementPath, type BindingStrength, type CodeInfo } from './valueset-display-utils.js';
 import type { ValueSetPackageLoader } from './valueset-package-loader.js';
+import { isExternalCodeSystem } from './valueset-types.js';
 
 interface BindingVersionValidationOptions {
   fhirVersion?: FhirVersion;
   profileUrl?: string;
+  evidencedVersions?: ReadonlyMap<CodeInfo, string>;
 }
 
 export async function validateCodeSystemVersions(
@@ -33,16 +36,54 @@ export async function validateCodeSystemVersions(
     const constrainedVersions = [...new Set(
       includeVersions.filter((version): version is string => Boolean(version) && version !== '*'),
     )];
+    const coding = asRecord(rawCode)?.coding;
+    const versionPath = Array.isArray(coding)
+      ? `${elementPath}.coding[${codeInfo.codingIndex ?? 0}].version`
+      : `${elementPath}.version`;
+
+    if (
+      systemIncludes.length > 0
+      && constrainedVersions.length === 0
+      && includeVersions.every((version) => !version)
+      && codeInfo.system
+      && !isExternalCodeSystem(codeInfo.system)
+    ) {
+      const activeVersion = await resolveVersionlessIncludeActiveVersion(
+        packageLoader, codeInfo, options?.fhirVersion, options?.evidencedVersions?.get(codeInfo),
+      );
+      if (
+        activeVersion
+        && codeInfo.version !== activeVersion
+        && !codeInfo.version!.startsWith(`${activeVersion}.`)
+      ) {
+        issues.push(createTerminologyIssue({
+          severity: 'warning',
+          code: 'terminology-versionless-include-mismatch',
+          message:
+            `The code system '${codeInfo.system}' version '${activeVersion}' for the ` +
+            `versionless include in the ValueSet include is different to the one in the value ('${codeInfo.version}')`,
+          path: versionPath,
+          resourceType: resourceTypeFromElementPath(versionPath),
+          profile: options?.profileUrl,
+          details: {
+            code: codeInfo.code,
+            system: codeInfo.system,
+            actualVersion: codeInfo.version,
+            expectedVersions: [activeVersion],
+            valueSet: valueSetUrl,
+            fieldPath: versionPath,
+          },
+        }));
+      }
+      continue;
+    }
+
     if (
       constrainedVersions.length === 0
       || constrainedVersions.some((version) => codeInfo.version === version || codeInfo.version!.startsWith(`${version}.`))
       || includeVersions.some((version) => !version)
     ) continue;
 
-    const coding = asRecord(rawCode)?.coding;
-    const versionPath = Array.isArray(coding)
-      ? `${elementPath}.coding[${codeInfo.codingIndex ?? 0}].version`
-      : `${elementPath}.version`;
     issues.push(createBindingVersionMismatch(
       codeInfo,
       constrainedVersions,
@@ -53,6 +94,20 @@ export async function validateCodeSystemVersions(
     ));
   }
   return issues;
+}
+
+async function resolveVersionlessIncludeActiveVersion(
+  packageLoader: ValueSetPackageLoader,
+  codeInfo: CodeInfo,
+  fhirVersion?: FhirVersion,
+  evidencedVersion?: string,
+): Promise<string | undefined> {
+  if (evidencedVersion && evidencedVersion !== codeInfo.version) return evidencedVersion;
+  if (!codeInfo.system || typeof packageLoader.loadCodeSystem !== 'function') return undefined;
+  const loaded = await packageLoader.loadCodeSystem(
+    codeInfo.system, fhirVersionToPackageMajor(fhirVersion),
+  ).catch(() => null);
+  return typeof loaded?.version === 'string' && loaded.version ? loaded.version : undefined;
 }
 
 /**

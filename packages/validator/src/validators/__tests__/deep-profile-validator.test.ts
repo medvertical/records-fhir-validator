@@ -3,6 +3,16 @@ import { deepProfileValidator } from '../deep-profile-validator';
 import type { StructureDefinition } from '../../core/structure-definition-types';
 
 describe('DeepProfileValidator', () => {
+  it('does not treat an omitted optional Coding.system as an absent required code', () => {
+    const structureDef: StructureDefinition = { resourceType: 'StructureDefinition', url: 'https://example.test/encounter',
+      name: 'Encounter', status: 'active', kind: 'resource', abstract: false, type: 'Encounter',
+      snapshot: { element: [{ path: 'Encounter.class', binding: { strength: 'required', valueSet: 'https://example.test/classes' } }] } };
+    const run = (value: unknown) => deepProfileValidator.validate({ resource: { resourceType: 'Encounter', class: value },
+      resourceType: 'Encounter', structureDef });
+    expect(run({ code: 'IMP' })).toEqual([]);
+    expect(run({ system: 'https://example.test/classes', code: 'IMP' })).toEqual([]);
+    expect(run({ display: 'Uncoded' })).toContainEqual(expect.objectContaining({ code: 'profile-required-binding-violation' }));
+  });
   it('matches CodeableConcept patterns against any repeated element item', () => {
     const profile: StructureDefinition = {
       resourceType: 'StructureDefinition',

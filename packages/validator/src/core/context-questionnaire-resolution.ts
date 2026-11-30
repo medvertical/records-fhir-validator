@@ -3,11 +3,13 @@ import {
   type ProfileSourceContext,
 } from '../persistence/index.js';
 import { resolveValueSetPackageDirectories } from '../validators/valueset-package-resource-access.js';
-import { findResourceByCanonicalScan, findResourceInPackages } from '../validators/valueset-package-search.js';
+import { findResourceByCanonicalScan, findResourceInPackages, ValueSetPackageIndexCache } from '../validators/valueset-package-search.js';
 import type { BundleCanonicalResolver } from './multi-aspect-bundle-reference-resolver.js';
 import type { QuestionnaireContextRegistry } from './questionnaire-context-registry.js';
 
 type FhirResource = Record<string, unknown>;
+
+const questionnaireIndex = new ValueSetPackageIndexCache({ byResourceType: true });
 
 export async function resolveContextQuestionnaire(
   response: unknown,
@@ -56,7 +58,7 @@ async function findQuestionnaire(
   const major = context.fhirVersion?.slice(1);
   const id = canonicalUrl.slice(canonicalUrl.lastIndexOf('/') + 1);
   const packaged = await findResourceByCanonicalScan<PackagedQuestionnaire>(
-    directories, canonicalUrl, 'Questionnaire', major, version,
+    directories, canonicalUrl, 'Questionnaire', major, version, questionnaireIndex,
   ).catch(() => null) ?? (FHIR_ID.test(id)
     ? await findResourceInPackages<PackagedQuestionnaire>(
       directories, canonicalUrl, [`example/Questionnaire-${id}.json`], major, version,

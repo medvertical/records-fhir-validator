@@ -195,20 +195,20 @@
   },
   "currentRelease": {
     "candidate": {
-      "validator": "0.10.2",
-      "validationTypes": "0.2.1"
+      "validator": "0.11.1",
+      "validationTypes": "0.2.6"
     },
-    "measuredAt": "2026-11-14T10:51:56.176Z",
+    "measuredAt": "2026-11-30T13:17:46.662Z",
     "r4Json": {
-      "expectedCount": 390,
-      "rawCount": 390,
-      "rawPassCount": 387,
-      "rawFailCount": 3,
-      "rawSkipCount": 0,
+      "expectedCount": 571,
+      "rawCount": 571,
+      "rawPassCount": 568,
+      "rawFailCount": 0,
+      "rawSkipCount": 3,
       "rawErrorCount": 0,
-      "acceptedRawCount": 387,
+      "acceptedRawCount": 568,
       "acceptedByContractCount": 3,
-      "acceptedCount": 390,
+      "acceptedCount": 571,
       "rejectedCount": 0,
       "unknownContractCount": 3
     },
@@ -217,10 +217,10 @@
       "clean": 442,
       "excluded": 110
     },
-    "inventorySha256": "907501a668a650ed625f6e2ed9a28b07c8af101e626b0969fa5897157e819ee7",
-    "runtimeSha256": "a1567d41c3a68aa9a4e3ea9d55d5431fe576b196c000fe6842c42f291a716bdb",
-    "r4ReportSha256": "86b0dd8f506f86b0255b7e9611cc3f036648397bf66b2d2f848b0386d889ef17",
-    "miiReportSha256": "7b7fdf7fe526f1ba5baad5494fe43127c1efceb891ec5dd41ca9d7d68043e1c6",
+    "inventorySha256": "dc7988a1b56671e440fb6619925b73a8761ae50afef81af406c1750db81a0fe4",
+    "runtimeSha256": "aaf6087cbb60945a2365dbe7cbb57d324de31e81e7494a7b0f18060c926dc58c",
+    "r4ReportSha256": "4816486dc9d3841babef3a80df17f3877546ff22410450d47cb0d706d3d682dd",
+    "miiReportSha256": "f4c6ec3d0d20463e5918842ba5a5e89c6277193c9f6a1d1a427ce185874a6f17",
     "limits": {
       "r4LiveAuthorityReobserved": false,
       "originalMeasurementReused": true

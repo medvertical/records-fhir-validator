@@ -1,4 +1,27 @@
+import type { ValidationIssue } from '@records-fhir/validation-types';
 import type { MultiAspectValidateResult } from './multi-aspect-types.js';
+
+/** True when an issue was suppressed by an intentional pack-level CodeSystem/ValueSet exclusion. */
+export function isExcludedByModulePolicy(issue: ValidationIssue): boolean {
+  return Boolean(issue.advisoryApplications?.some(app =>
+    typeof app.ruleId === 'string'
+    && app.ruleId.startsWith('pack:')
+    && app.action === 'suppress'
+    && typeof app.reason === 'string'
+    && app.reason.startsWith('excluded-by-module-policy')));
+}
+
+/**
+ * True when a pack policy suppressed or non-error-downgraded an issue in
+ * evidenceIssues so it remains auditable without flipping aspect projection validity.
+ */
+export function isPackPolicyWaivedIssue(issue: ValidationIssue): boolean {
+  return isExcludedByModulePolicy(issue) || Boolean(issue.advisoryApplications?.some(app =>
+    typeof app.ruleId === 'string'
+    && app.ruleId.startsWith('pack:')
+    && (app.action === 'suppress'
+      || (app.action === 'override-severity' && app.after !== 'error' && app.after !== 'fatal'))));
+}
 
 export interface SemanticAspectPlan {
   requested: ReadonlySet<string>;
@@ -44,6 +67,19 @@ export function projectSemanticAspectResult(
     }
     return { ...result, isValid: false, aspects };
   }
+  const packGateEvidence = !result.structureDef ? result.aspects.flatMap(aspect =>
+    (aspect.evidenceIssues ?? aspect.issues).filter(issue =>
+      issue.code === 'validation-pack-unsupported-profile' || issue.code === 'validation-pack-profile-required')) : [];
+  if (packGateEvidence.length > 0) {
+    const available = new Set(result.aspects.map(aspect => aspect.aspect));
+    const aspects: MultiAspectValidateResult['aspects'] = [
+      ...result.aspects.filter(aspect => plan.requested.has(aspect.aspect))
+        .map(aspect => ({ ...aspect, isValid: false })),
+      ...[...plan.requested].filter(aspect => !available.has(aspect))
+        .map(aspect => ({ aspect, issues: [], evidenceIssues: [], validationTime: 0, isValid: false })),
+    ];
+    return { ...result, isValid: false, aspects };
+  }
   const incomplete = new Set<string>();
   const markDependentAspects = (dependency: string) => {
     for (const requested of plan.requested) {
@@ -56,6 +92,7 @@ export function projectSemanticAspectResult(
       markDependentAspects(aspect.aspect);
     }
     for (const issue of aspect.evidenceIssues ?? aspect.issues) {
+      if (isPackPolicyWaivedIssue(issue)) continue;
       if (['internal-error', 'validation-error', 'profile-not-found'].includes(issue.code ?? '')) {
         if (!plan.requested.has(aspect.aspect)) throw new Error('Required validation dependency could not be completed');
         markDependentAspects(aspect.aspect);

@@ -1,6 +1,6 @@
 {
   "name": "@records-fhir/validator",
-  "version": "0.10.2",
+  "version": "0.11.1",
   "description": "Pure-TypeScript FHIR R4/R4B/R5/R6 validation engine. Validates resources against StructureDefinitions, terminology, references, and custom rules with no database required.",
   "type": "module",
   "license": "Apache-2.0",
@@ -52,6 +52,10 @@
     "./host": {
       "types": "./dist/host/index.d.ts",
       "import": "./dist/host/index.js"
+    },
+    "./host/preparation": {
+      "types": "./dist/host/preparation.d.ts",
+      "import": "./dist/host/preparation.js"
     },
     "./conformance": {
       "types": "./dist/conformance/index.d.ts",
@@ -139,14 +143,14 @@
     }
   },
   "scripts": {
-    "build": "node ../../scripts/run-typescript-native.mjs -p tsconfig.build.json && tsx ../../scripts/fix-esm-specifiers.ts dist",
+    "build": "node scripts/check-ucum22.mjs && node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && node ../../scripts/run-typescript-native.mjs -p tsconfig.build.json && tsx ../../scripts/fix-esm-specifiers.ts dist",
     "typecheck": "node ../../scripts/run-typescript-native.mjs -p tsconfig.json --noEmit",
     "prepack": "npm run build",
     "pack:dry": "npm pack --dry-run"
   },
   "dependencies": {
     "@lhncbc/ucum-lhc": "^7.1.10",
-    "@records-fhir/validation-types": "0.2.1",
+    "@records-fhir/validation-types": "0.2.6",
     "axios": "^1.20.0",
     "date-fns": "^4.4.0",
     "fhirpath": "^4.11.0",
@@ -170,9 +174,16 @@
     "CONTRIBUTING.md",
     "SECURITY.md",
     "LICENSE",
+    "vendor/ucum22.cjs",
+    "vendor/ucum22.d.cts",
+    "vendor/ucum22.manifest.json",
+    "vendor/UCUM22.NOTICE.md",
     "LICENSE.FHIRsmith"
   ],
   "engines": {
     "node": ">=20.0.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.1"
   }
 }

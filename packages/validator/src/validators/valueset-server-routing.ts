@@ -19,7 +19,8 @@ export function resolveTerminologyServerForSystem(
   const servers = config.servers;
   if (!servers || servers.length === 0) return undefined;
 
-  const requestedSnomedEdition = system === 'http://snomed.info/sct'
+  const canonicalSystem = system.split('|')[0];
+  const requestedSnomedEdition = canonicalSystem === 'http://snomed.info/sct'
     ? extractSnomedEditionIdentifier(codeSystemVersion)
     : undefined;
   const editionMatch = requestedSnomedEdition
@@ -33,14 +34,14 @@ export function resolveTerminologyServerForSystem(
     : servers.find(s =>
         isTerminologyServerEligible(s, fhirVersion)
         && s.preferredSystems
-        && s.preferredSystems.includes(system));
+        && s.preferredSystems.includes(canonicalSystem));
   const match = scopedMatch ?? (requestedSnomedEdition
     ? undefined
     : findGenericReleaseFallback(config, fhirVersion));
   if (!match) return undefined;
 
   logger.debug('[ValueSetValidator] Scope-routed terminology request', {
-    ...terminologyTargetMetadata(system, match.url),
+    ...terminologyTargetMetadata(canonicalSystem, match.url),
     serverId: match.id,
     ...(requestedSnomedEdition ? { snomedEdition: requestedSnomedEdition } : {}),
   });
@@ -56,7 +57,7 @@ export function isSnomedEditionRouteMissing(
   codeSystemVersion?: string,
   override?: TerminologyServerOverride,
 ): boolean {
-  return system === 'http://snomed.info/sct'
+  return system?.split('|')[0] === 'http://snomed.info/sct'
     && extractSnomedEditionIdentifier(codeSystemVersion) !== undefined
     && override?.authoritativeSnomedEdition !== true;
 }
@@ -99,7 +100,7 @@ export function listFallbackTerminologyServers(
     skippedUrls.add(config.serverUrl);
   }
 
-  const requestedEdition = system === 'http://snomed.info/sct'
+  const requestedEdition = system?.split('|')[0] === 'http://snomed.info/sct'
     ? extractSnomedEditionIdentifier(codeSystemVersion)
     : undefined;
   return (config.servers ?? [])

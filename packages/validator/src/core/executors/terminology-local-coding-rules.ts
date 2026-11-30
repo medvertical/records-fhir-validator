@@ -4,25 +4,7 @@ import type { ProfileSourceContext } from '../../persistence/index.js';
 import { isKnownCodeSystemConcept } from './terminology-display-rules.js';
 import { metaCodingSystemIssues, relativeCodingSystemIssue } from './terminology-core-code-system-rules.js';
 import type { TerminologyLocalCodeSystemValidationPort } from './terminology-validation-port.js';
-
-/**
- * Coding-typed children of complex datatypes whose element names do not say
- * "coding": UsageContext.code, Signature.type, DataRequirement.codeFilter.code
- * and ElementDefinition.code. Meta.tag and Meta.security are Codings too but
- * stay out: tags are application namespaces, not terminology lookups.
- */
-const DATATYPE_CODING_PATHS = [
-  /(?:^|\.)useContext\[\d+\]\.code$/,
-  /(?:^|\.)signature(?:\[\d+\])?\.type\[\d+\]$/,
-  /\.codeFilter\[\d+\]\.code\[\d+\]$/,
-  /\.element\[\d+\]\.code\[\d+\]$/,
-];
-
-function isCodingPath(path: string): boolean {
-  return /\.coding\[\d+\]$/.test(path)
-    || /\.(?:value|answer|pattern|fixed)Coding$/.test(path)
-    || DATATYPE_CODING_PATHS.some(pattern => pattern.test(path));
-}
+import { isDeepCodingPath, isMetadataCodingPath } from './terminology-coding-paths.js';
 
 /**
  * The reference validator checks a Quantity's system and code as it checks a
@@ -49,6 +31,7 @@ export async function validateDeepLocalCodings(
   valuesetValidator: TerminologyLocalCodeSystemValidationPort,
   fhirVersion: 'R4' | 'R5' | 'R6',
   sourceContext?: ProfileSourceContext,
+  ucumVersion?: string,
 ): Promise<ValidationIssue[]> {
   const issues: ValidationIssue[] = [];
   const seen = new Set(existingIssues.map((issue) => `${issue.code}|${issue.path}`));
@@ -75,18 +58,19 @@ export async function validateDeepLocalCodings(
 
     // Codings below nested items and datatypes escape the definition-driven
     // pass; their system syntax is checked here.
-    const systemIssues = /(?:^|\.)meta\.(?:tag|security)\[\d+\]$/.test(path)
+    const systemIssues = isMetadataCodingPath(path)
       ? await metaCodingSystemIssues(value, path, fhirVersion, valuesetValidator.getDefinitionLookup?.())
-      : isCodingPath(path) ? [relativeCodingSystemIssue(value, path)].filter(issue => issue !== null) : [];
+      : isDeepCodingPath(path) ? [relativeCodingSystemIssue(value, path)].filter(issue => issue !== null) : [];
     for (const issue of systemIssues) {
       const key = `${issue.code}|${issue.path}`;
       if (seen.has(key)) continue;
       seen.add(key);
       issues.push({ ...issue, resourceType: root });
     }
-    const coding = isCodingPath(path) ? value : quantityCoding(value);
+    const coding = isDeepCodingPath(path) ? value : quantityCoding(value);
     if (coding) {
-      let localIssues = await validateLocalCodeSystemCoding(coding, path, valuesetValidator, fhirVersion, sourceContext, { displayLanguage, rootOwned: ownsEvidence });
+      let localIssues = await validateLocalCodeSystemCoding(coding, path, valuesetValidator, fhirVersion, sourceContext,
+        { displayLanguage, rootOwned: ownsEvidence, ucumVersion, delegateMissing: true });
       if (isKnownCodeSystemConcept(value.system, value.code)) {
         localIssues = localIssues.filter((issue) => issue.code !== 'terminology-codesystem-unresolvable');
       }

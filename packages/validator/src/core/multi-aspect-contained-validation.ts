@@ -102,7 +102,13 @@ function mergeContainedAspect(
     ));
   const rewrittenIssues = rewrite(childAspect.issues);
   const rewrittenEvidence = rewrite(childAspect.evidenceIssues ?? childAspect.issues);
-  if (rewrittenIssues.length === 0 && rewrittenEvidence.length === 0) return;
+  const rewrittenBindings = (childAspect.bindingEvidence ?? []).map(entry => ({
+    ...entry,
+    path: entry.path.startsWith(`${target.resourceType}.`)
+      ? `${target.prefix}.${entry.path.slice(target.resourceType.length + 1)}`
+      : `${target.prefix}.${entry.path}`,
+  }));
+  if (rewrittenIssues.length === 0 && rewrittenEvidence.length === 0 && rewrittenBindings.length === 0) return;
 
   let parentAspect = parentAspects.find(aspect => aspect.aspect === childAspect.aspect);
   if (!parentAspect) {
@@ -112,6 +118,9 @@ function mergeContainedAspect(
   parentAspect.evidenceIssues ??= [...parentAspect.issues];
   parentAspect.issues.push(...rewrittenIssues);
   parentAspect.evidenceIssues.push(...rewrittenEvidence);
+  if (rewrittenBindings.length > 0) {
+    parentAspect.bindingEvidence = [...(parentAspect.bindingEvidence ?? []), ...rewrittenBindings];
+  }
   parentAspect.validationTime += childAspect.validationTime;
   parentAspect.isValid = parentAspect.issues.every(issue =>
     issue.severity !== 'error' && issue.severity !== 'fatal'

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createSliceElementIndex } from '../slice-element-index.js';
 import { extractSlicingInfo } from '../slice-info-extractor.js';
 import type { ElementDefinition, StructureDefinition } from '../../core/structure-definition-types.js';
+import { copyProfilePackageProvenance, recordProfilePackageProvenance } from '../../package/canonical-pin-provenance.js';
 
 const path = 'Patient.identifier';
 const profile = (elements: ElementDefinition[]): StructureDefinition => ({
@@ -25,11 +26,13 @@ describe('slice element lookup preserves definition identity and order', () => {
     elements.push(...Array.from({ length: extraSlices }, (_, index) => ({
       id: `${path}:extra-${index}`, path, sliceName: `extra-${index}`,
     })));
-    if (extraSlices) elements.push(...Array.from({ length: 200 }, (_, index) => ({
+    if (extraSlices) elements.push(...Array.from({ length: 300 }, (_, index) => ({
       id: `Patient.unrelated${index}`, path: `Patient.unrelated${index}`,
     })));
     const definition = profile(elements);
+    if (extraSlices) recordProfilePackageProvenance(definition, 'example.fhir.package#1.0.0');
     const before = structuredClone(definition);
+    copyProfilePackageProvenance(definition, before);
     const extract = () => extractSlicingInfo(path, definition, null, null, path);
     const result = await extract();
     expect(result?.slices.slice(0, 3).map(slice => [slice.sliceName, slice.childFixed?.get('system')]))
@@ -39,6 +42,9 @@ describe('slice element lookup preserves definition identity and order', () => {
     expect(definition).toEqual(before);
     elements[7].fixedUri = 'UPDATED';
     expect((await extract())?.slices[0].childFixed?.get('system')).toBe('UPDATED');
+    elements[7].id = `${path}:ab.system`;
+    expect((await extract())?.slices.slice(0, 2).map(slice => slice.childFixed?.get('system')))
+      .toEqual(['FIRST', 'UPDATED']);
   });
 
   it('retains deepest-first ancestor resolution and duplicate ancestor order', async () => {

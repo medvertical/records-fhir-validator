@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createProfileBindingSelector, withProfileBindingPreparation } from '../profile-binding-selection.js';
+import { withPackageCatalogPreparation } from '../../core/package-catalog-preparation.js';
+import { prepareFileProfileDefinition } from '../../core/prepared-profile-definitions.js';
+import * as sliceInfoExtractor from '../slice-info-extractor.js';
 import type { StructureDefinition } from '../../core/structure-definition-types.js';
 import type { StructureDefinitionLoader } from '../../core/structure-definition-loader.js';
 
@@ -128,6 +131,138 @@ describe('profile binding preparation belongs to a structural invocation', () =>
     });
     await withProfileBindingPreparation(() => select(undefined, 'Patient.identifier[0].type'));
     expect(reads).toBeGreaterThan(1);
+  });
+
+  it('caches multiple distinct type profiles within a selector without 1-slot thrashing', async () => {
+    const profile: StructureDefinition = {
+      resourceType: 'StructureDefinition',
+      url: 'http://example.test/PatientMultiSlice',
+      type: 'Patient',
+      name: 'PatientMultiSlice',
+      status: 'active',
+      kind: 'resource',
+      abstract: false,
+      fhirVersion: '4.0.1',
+      snapshot: {
+        element: [
+          { id: 'Patient', path: 'Patient' },
+          { id: 'Patient.identifier', path: 'Patient.identifier', slicing: { rules: 'open', discriminator: [{ type: 'value', path: 'system' }] } },
+          ...['a1', 'b1', 'a2', 'b2'].flatMap((slice, index) => {
+            const canonical = index % 2 === 0
+              ? 'http://example.test/StructureDefinition/IdentifierA'
+              : 'http://example.test/StructureDefinition/IdentifierB';
+            return [
+              { id: `Patient.identifier:${slice}`, path: 'Patient.identifier', sliceName: slice, type: [{ code: 'Identifier', profile: [canonical] }] },
+              { id: `Patient.identifier:${slice}.system`, path: 'Patient.identifier.system', fixedUri: `http://example.test/${slice}` },
+              {
+                id: `Patient.identifier:${slice}.type`,
+                path: 'Patient.identifier.type',
+                binding: { strength: 'required' as const, valueSet: `http://example.test/ValueSet/${slice}` },
+              },
+            ];
+          }),
+        ],
+      },
+    };
+    const makeTypeProfile = (url: string): StructureDefinition => ({
+      resourceType: 'StructureDefinition',
+      url,
+      type: 'Identifier',
+      name: 'Identifier',
+      status: 'active',
+      kind: 'complex-type',
+      abstract: false,
+      fhirVersion: '4.0.1',
+      snapshot: { element: [{ id: 'Identifier', path: 'Identifier' }] },
+    });
+    const reads = new Map<string, number>();
+    const resource = { resourceType: 'Patient', identifier: [{ system: 'http://example.test/a2' }] };
+    const select = createProfileBindingSelector({
+      profile,
+      rootResource: resource,
+      basePath: 'Patient',
+      value: resource,
+      fhirVersion: 'R4',
+      loader: {
+        loadReferencedProfile: async (url: string) => {
+          reads.set(url, (reads.get(url) ?? 0) + 1);
+          return makeTypeProfile(url);
+        },
+      } as unknown as StructureDefinitionLoader,
+    });
+
+    const result = await withProfileBindingPreparation(() => select(undefined, 'Patient.identifier[0].type'));
+    expect(result.binding?.valueSet).toBe('http://example.test/ValueSet/a2');
+    expect(reads.get('http://example.test/StructureDefinition/IdentifierA')).toBe(1);
+    expect(reads.get('http://example.test/StructureDefinition/IdentifierB')).toBe(1);
+  });
+
+  it('reuses PreparedSlicingPlanCache across selectors and invocations while invalidating on scope change', async () => {
+    const extractSpy = vi.spyOn(sliceInfoExtractor, 'extractSlicingInfo');
+    const typeCanonical = 'http://example.test/StructureDefinition/IdentifierPlan';
+    const rawProfile: StructureDefinition = {
+      resourceType: 'StructureDefinition',
+      url: 'http://example.test/PatientPlanCache',
+      type: 'Patient',
+      name: 'PatientPlanCache',
+      status: 'active',
+      kind: 'resource',
+      abstract: false,
+      fhirVersion: '4.0.1',
+      snapshot: {
+        element: [
+          { id: 'Patient', path: 'Patient' },
+          { id: 'Patient.identifier', path: 'Patient.identifier', slicing: { rules: 'open', discriminator: [{ type: 'value', path: 'system' }] } },
+          { id: 'Patient.identifier:a', path: 'Patient.identifier', sliceName: 'a', type: [{ code: 'Identifier', profile: [typeCanonical] }] },
+          { id: 'Patient.identifier:a.system', path: 'Patient.identifier.system', fixedUri: 'http://example.test/a' },
+          { id: 'Patient.identifier:a.type', path: 'Patient.identifier.type', binding: { strength: 'required', valueSet: 'http://example.test/ValueSet/a' } },
+          { id: 'Patient.identifier:b', path: 'Patient.identifier', sliceName: 'b' },
+          { id: 'Patient.identifier:b.system', path: 'Patient.identifier.system', fixedUri: 'http://example.test/b' },
+          { id: 'Patient.identifier:b.type', path: 'Patient.identifier.type', binding: { strength: 'required', valueSet: 'http://example.test/ValueSet/b' } },
+        ],
+      },
+    };
+    const profile = prepareFileProfileDefinition(structuredClone(rawProfile));
+    const typeProfile = prepareFileProfileDefinition({
+      resourceType: 'StructureDefinition',
+      url: typeCanonical,
+      type: 'Identifier',
+      name: 'IdentifierPlan',
+      status: 'active',
+      kind: 'complex-type',
+      abstract: false,
+      fhirVersion: '4.0.1',
+      snapshot: { element: [{ id: 'Identifier', path: 'Identifier' }] },
+    });
+    let scope = {};
+    const loader = {
+      getDependencyCaptureScope: () => scope,
+      loadReferencedProfile: vi.fn(async () => typeProfile),
+    } as unknown as StructureDefinitionLoader;
+    const resource = { resourceType: 'Patient', identifier: [{ system: 'http://example.test/a' }, { system: 'http://example.test/b' }] };
+
+    try {
+      await withPackageCatalogPreparation(() => withProfileBindingPreparation(async () => {
+        expect((await createProfileBindingSelector({ profile, rootResource: resource, basePath: 'Patient', value: resource, fhirVersion: 'R4', loader })(undefined, 'Patient.identifier[0].type')).binding?.valueSet)
+          .toBe('http://example.test/ValueSet/a');
+        expect((await createProfileBindingSelector({ profile, rootResource: resource, basePath: 'Patient', value: resource, fhirVersion: 'R4', loader })(undefined, 'Patient.identifier[1].type')).binding?.valueSet)
+          .toBe('http://example.test/ValueSet/b');
+      }));
+      await withPackageCatalogPreparation(() => withProfileBindingPreparation(async () => {
+        expect((await createProfileBindingSelector({ profile, rootResource: resource, basePath: 'Patient', value: resource, fhirVersion: 'R4', loader })(undefined, 'Patient.identifier[0].type')).binding?.valueSet)
+          .toBe('http://example.test/ValueSet/a');
+      }));
+      expect(extractSpy).toHaveBeenCalledTimes(1);
+
+      scope = {};
+      await withPackageCatalogPreparation(() => withProfileBindingPreparation(async () => {
+        expect((await createProfileBindingSelector({ profile, rootResource: resource, basePath: 'Patient', value: resource, fhirVersion: 'R4', loader })(undefined, 'Patient.identifier[0].type')).binding?.valueSet)
+          .toBe('http://example.test/ValueSet/a');
+      }));
+      expect(extractSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      extractSpy.mockRestore();
+    }
   });
 
 });

@@ -1,6 +1,7 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/index.js';
 import {
+    findActiveNarrativeLinks,
     findDisallowedNarrativeElements,
     findDuplicateNarrativeIds,
     findInvalidNarrativeUrls,
@@ -45,6 +46,15 @@ export function validateXhtmlFragment(
             resourceType,
             customMessage: `XHTML contains forbidden content: ${pattern}`,
             details: { pattern },
+        }));
+    }
+    for (const activeLink of findActiveNarrativeLinks(fragment)) {
+        issues.push(createValidationIssue({
+            code: 'narrative-forbidden-content',
+            path,
+            resourceType,
+            customMessage: `Hyperlink scheme '${activeLink.scheme}' in '${activeLink.url}' has active content, which is a security risk and not allowed`,
+            details: { scheme: activeLink.scheme, url: activeLink.url, occurrenceIndex: activeLink.index },
         }));
     }
     for (const element of findDisallowedNarrativeElements(fragment)) {
@@ -135,17 +145,7 @@ export function validateNarrativeDiv(div: unknown, basePath: string, resourceTyp
 
     issues.push(...illegalEntityIssues(div, `${basePath}.div`, resourceType));
     issues.push(...nestingIssues(div, `${basePath}.div`, resourceType));
-
-    const forbiddenPatterns = findForbiddenNarrativePatterns(div);
-    for (const pattern of forbiddenPatterns) {
-        issues.push(createValidationIssue({
-            code: 'narrative-forbidden-content',
-            path: `${basePath}.div`,
-            resourceType,
-            customMessage: `Narrative contains forbidden content: ${pattern}`,
-            details: { pattern },
-        }));
-    }
+    issues.push(...forbiddenContentIssues(div, `${basePath}.div`, resourceType, 'Narrative'));
 
     const disallowedElements = findDisallowedNarrativeElements(div);
     for (const element of disallowedElements) {
@@ -202,6 +202,34 @@ export function validateNarrativeDiv(div: unknown, basePath: string, resourceTyp
     return issues;
 }
 
+function forbiddenContentIssues(
+    xhtml: string,
+    path: string,
+    resourceType: string,
+    label: 'Narrative' | 'XHTML',
+): ValidationIssue[] {
+    const issues: ValidationIssue[] = [];
+    for (const pattern of findForbiddenNarrativePatterns(xhtml)) {
+        issues.push(createValidationIssue({
+            code: 'narrative-forbidden-content',
+            path,
+            resourceType,
+            customMessage: `${label} contains forbidden content: ${pattern}`,
+            details: { pattern },
+        }));
+    }
+    for (const activeLink of findActiveNarrativeLinks(xhtml)) {
+        issues.push(createValidationIssue({
+            code: 'narrative-forbidden-content',
+            path,
+            resourceType,
+            customMessage: `Hyperlink scheme '${activeLink.scheme}' in '${activeLink.url}' has active content, which is a security risk and not allowed`,
+            details: { scheme: activeLink.scheme, url: activeLink.url, occurrenceIndex: activeLink.index },
+        }));
+    }
+    return issues;
+}
+
 function nestingIssues(div: string, path: string, resourceType: string): ValidationIssue[] {
     return findXhtmlNestingViolations(div).map(message => createValidationIssue({
         code: 'narrative-invalid-nesting',
@@ -213,7 +241,7 @@ function nestingIssues(div: string, path: string, resourceType: string): Validat
 }
 
 function invalidNarrativeUrlIssues(div: string, path: string, resourceType: string): ValidationIssue[] {
-    return findInvalidNarrativeUrls(div).map(({ url, invalid }) => {
+    return findInvalidNarrativeUrls(div).map(({ url, invalid }, occurrenceIndex) => {
         const characters = [...new Set(invalid)].sort();
         const reason = invalid.length === 0
             ? 'URL is empty'
@@ -225,7 +253,7 @@ function invalidNarrativeUrlIssues(div: string, path: string, resourceType: stri
             resourceType,
             severityOverride: 'error',
             customMessage: `The URL is not valid because '(${reason})': ${url}`,
-            details: { url, invalidCharacters: characters },
+            details: { url, invalidCharacters: characters, occurrenceIndex },
         });
     });
 }

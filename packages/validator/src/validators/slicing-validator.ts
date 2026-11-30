@@ -1,10 +1,15 @@
+import { isPreparedProfileDefinition, PreparedProfileDefinitions } from '../core/prepared-profile-definitions.js';
+import { currentPreparedPackageBasis } from '../core/package-catalog-preparation.js';
+import { isFullValidationDependencySnapshotActive } from '../validation-dependency-snapshot.js';
+import { PreparedSlicingPlanCache } from './prepared-slicing-plan.js';
+import { clearSlicingPreparationScopes, currentSlicingMustSupportSeverity, resolvePreparedTypeProfile } from './slice-preparation-scope.js';
 import { withSliceInstanceEvidence } from './slice-instance-evidence.js';
 import { ProfileReferenceUnavailableError, profileReferenceUnavailableIssue } from '../core/profile-reference-authority.js';
 /** Validates FHIR slice identity, cardinality, discriminators, and content. */
 
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { extractSlicingInfo as externalExtractSlicingInfo } from './slice-info-extractor.js';
-import type { ReferenceResolver } from './slice-types.js';
+import type { ReferenceResolver, TypeProfileResolver } from './slice-types.js';
 import type { StructureDefinition } from '../core/structure-definition-types.js';
 import type { ProfileReferenceSource } from '../core/profile-reference-pins.js';
 import { createIsolatedSlicingValueSetLoader } from './slicing-valueset-loader.js';
@@ -24,35 +29,7 @@ import type { ProfileConformanceCheck } from './sd-fhirpath-profile-conformance.
 // Re-export slicing types from core types
 export type { SlicingDiscriminator, SlicingDefinition } from '../core/structure-definition-types.js';
 
-export type { ReferenceResolver, SliceDefinition } from './slice-types.js';
-
-/**
- * Callback used by the slicing validator to resolve a FHIR reference to the
- * referenced resource. Implementations typically look up the reference in
- * the current Bundle or `contained[]`.
- *
- * The resolver is **synchronous** — it must be able to answer from data the
- * caller already has in memory. Async resolution (e.g. remote reference
- * existence checks) should happen in a pre-pass via
- * `BatchedReferenceChecker` and the resolved bodies passed into the slicing
- * validator via this resolver.
- *
- * Returning `null` means "not resolvable" — the validator will then fall
- * back to matching against `value.meta.profile` as before.
- */
-/**
- * Callback that resolves a profile URL to its StructureDefinition. Used by
- * the slicing validator to follow `type[].profile` on slice elements and
- * extract discriminator patterns (e.g. ISiKLoincCoding → patternUri on
- * Coding.system). `referencingProfile` is the profile whose slice names the
- * type profile; its package dependencies decide the release.
- */
-export type TypeProfileResolver = (
-  profileUrl: string,
-  fhirVersion?: FhirVersionFamily,
-  referencingProfile?: ProfileReferenceSource,
-) => Promise<StructureDefinition | null>;
-
+export type { ReferenceResolver, SliceDefinition, TypeProfileResolver } from './slice-types.js';
 /**
  * A resolver bound to one validation: canonicals the slices name resolve in
  * the context of the sliced profile; a caller resolving a canonical from
@@ -69,6 +46,7 @@ type SlicingInfoExtractor = typeof externalExtractSlicingInfo;
 export interface SlicingValidatorDependencies {
   valueSetLoader?: ValueSetLoaderLike;
   extractSlicingInfo?: SlicingInfoExtractor;
+  terminologyPackageDirectories?: readonly string[];
 }
 
 // ============================================================================
@@ -76,6 +54,8 @@ export interface SlicingValidatorDependencies {
 // ============================================================================
 
 export class SlicingValidator {
+  private readonly preparedDefinitions = new PreparedProfileDefinitions();
+  private readonly preparedPlans = new PreparedSlicingPlanCache();
   private typeProfileConstraintValidator = new ConstraintValidator();
   private mustSupportSeverity: 'warning' | 'information' = 'warning';
 
@@ -96,15 +76,17 @@ export class SlicingValidator {
   /** Lazy-initialised loader for resolving ValueSet compose into code sets. */
   private valueSetLoader: ValueSetLoaderLike | null;
   private readonly slicingInfoExtractor: SlicingInfoExtractor;
+  private readonly terminologyPackageDirectories?: readonly string[];
 
   constructor(dependencies: SlicingValidatorDependencies = {}) {
     this.valueSetLoader = dependencies.valueSetLoader ?? null;
     this.slicingInfoExtractor = dependencies.extractSlicingInfo ?? externalExtractSlicingInfo;
+    this.terminologyPackageDirectories = dependencies.terminologyPackageDirectories;
   }
 
   private getValueSetLoader(): ValueSetLoaderLike {
     if (!this.valueSetLoader) {
-      this.valueSetLoader = createIsolatedSlicingValueSetLoader();
+      this.valueSetLoader = createIsolatedSlicingValueSetLoader(this.terminologyPackageDirectories);
     }
     return this.valueSetLoader;
   }
@@ -121,7 +103,20 @@ export class SlicingValidator {
    * Provide a resolver for type profiles on slice elements.
    */
   public setTypeProfileResolver(resolver: TypeProfileResolver | null): void {
+    if (this.typeProfileResolver !== resolver) this.clearPreparationCaches();
     this.typeProfileResolver = resolver;
+  }
+
+  public clearPreparationCaches(): void {
+    clearSlicingPreparationScopes(this.typeProfileResolver);
+    this.preparedPlans.clear();
+    this.preparedDefinitions.clear();
+  }
+
+  public prepareProfileForSlicing(profileSD: StructureDefinition): StructureDefinition {
+    if (isPreparedProfileDefinition(profileSD)) return profileSD;
+    if (!(isFullValidationDependencySnapshotActive() || currentPreparedPackageBasis())) return profileSD;
+    return this.preparedDefinitions.prepare(profileSD);
   }
 
   public setMustSupportSeverity(severity: 'warning' | 'information'): void {
@@ -148,6 +143,7 @@ export class SlicingValidator {
     // `elementPath` names it in the profile, where its slices are defined.
     instancePath: string = elementPath,
     profileConformance?: ProfileConformanceCheck,
+    mustSupportSeverity?: 'warning' | 'information',
   ): Promise<ValidationIssue[]> {
     return withSliceInstanceEvidence(async () => {
       const issues: ValidationIssue[] = [];
@@ -157,7 +153,7 @@ export class SlicingValidator {
         // same canonical carries different cardinalities across R4/R5/R6.
         const typeProfileResolver = this.typeProfileResolverFor(fhirVersion, profileSD, issues, instancePath);
         const slicingInfo = await this.extractSlicingInfo(
-          elementPath, profileSD, slicingElementId, typeProfileResolver,
+          elementPath, profileSD, slicingElementId, typeProfileResolver, fhirVersion,
         );
 
         if (!slicingInfo || slicingInfo.slices.length === 0) {
@@ -184,7 +180,7 @@ export class SlicingValidator {
             slices: compatibleSlices,
             slicing: slicingInfo.slicing,
             referenceResolver: effectiveReferenceResolver,
-            mustSupportSeverity: this.mustSupportSeverity,
+            mustSupportSeverity: mustSupportSeverity ?? currentSlicingMustSupportSeverity() ?? this.mustSupportSeverity,
             fhirVersion,
             typeProfileResolver,
             typeProfileConstraintValidator: this.typeProfileConstraintValidator,
@@ -219,15 +215,22 @@ export class SlicingValidator {
     profileSD: StructureDefinition,
     slicingElementId: string | undefined,
     typeProfileResolver: BoundTypeProfileResolver | null,
+    fhirVersion: FhirVersionFamily,
   ) {
-    return this.slicingInfoExtractor(
+    const effectiveProfile = this.slicingInfoExtractor === externalExtractSlicingInfo
+      ? this.prepareProfileForSlicing(profileSD)
+      : profileSD;
+    const args: Parameters<SlicingInfoExtractor> = [
       elementPath,
-      profileSD,
+      effectiveProfile,
       typeProfileResolver,
       this.getValueSetLoader(),
       slicingElementId,
       typeProfileResolver ? (url, source) => typeProfileResolver(url, source) : undefined,
-    );
+    ];
+    return this.slicingInfoExtractor === externalExtractSlicingInfo
+      ? this.preparedPlans.extract(this.slicingInfoExtractor, args, fhirVersion)
+      : this.slicingInfoExtractor(...args);
   }
 
   private typeProfileResolverFor(
@@ -239,7 +242,7 @@ export class SlicingValidator {
     const resolver = this.typeProfileResolver;
     return resolver
       ? async (profileUrl, source = referencingProfile) => {
-        try { return await resolver(profileUrl, fhirVersion, source ?? undefined); }
+        try { return await resolvePreparedTypeProfile(resolver, this.preparedDefinitions, profileUrl, fhirVersion, source ?? undefined); }
         catch (error: unknown) {
           if (!(error instanceof ProfileReferenceUnavailableError)) throw error;
           addUnavailableIssue(issues, error, path);

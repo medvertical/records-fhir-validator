@@ -44,7 +44,7 @@ export async function loadInlineValueSet(
           identities.set(reference, identity);
           const definition = await materialize(nested, new Set([...ancestors, reference]), depth + 1);
           if (nested.compose?.include?.length && definition.compose?.include?.length === 0) excludedSystems.add(reference);
-          contained.push({ ...definition, id: identity });
+          else contained.push({ ...definition, id: identity });
         }
         if (excludedSystems.has(reference)) omitted.add(entry);
         entry.valueSet[index] = `#${identity}`;

@@ -1,7 +1,7 @@
 import fhirpath from 'fhirpath';
 import { getInvariantFhirPathModel } from '../core/fhirpath-context.js';
-import { rewriteCollectionTypeOperators } from './fhirpath-as-operator-rewrite.js';
-import { comparisonValues, rewritePrimitiveComparisons } from './fhirpath-primitive-comparison.js';
+import { invariantCompileInput } from './fhirpath-invariant-compile-input.js';
+import { comparisonValues } from './fhirpath-primitive-comparison.js';
 import {
   VersionedExpressionCache,
   type FHIRPathExpressionCacheStats,
@@ -9,10 +9,13 @@ import {
 
 function compileFHIRPathExpression(expression: string, fhirVersion: 'R4' | 'R5' | 'R6') {
   return fhirpath.compile(
-    rewritePrimitiveComparisons(rewriteCollectionTypeOperators(expression)),
+    invariantCompileInput(expression, fhirVersion),
     getInvariantFhirPathModel(fhirVersion),
     { async: false, preciseMath: true, userInvocationTable: {
       recordsComparisonValue: { fn: comparisonValues, arity: { 0: [] }, internalStructures: true },
+      section: { fn: () => [], arity: { 1: ['String'], 2: ['String', 'String'] } },
+      entryIn: { fn: () => [], arity: { 1: ['String'] } },
+      resourcesIn: { fn: () => [], arity: { 1: ['String'] } },
     } },
   );
 }

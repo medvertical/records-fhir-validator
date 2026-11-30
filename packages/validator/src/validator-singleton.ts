@@ -23,6 +23,7 @@ import { mergeFHIRPathCacheStats } from './validator-fhirpath-cache-stats.js';
 import { snapshotTerminologyConfig } from './validators/terminology-config-snapshot.js';
 import { prepareConfiguredRecordsRuntime, resolveConfiguredRecordsBatchRuntime, resolveConfiguredRecordsRuntime } from './validator-configured-runtime.js';
 import type { RecordsValidatorConfig } from './core/validator-engine-config.js';
+import { parseAllowedPackages } from './core/sd-loader-package-config.js';
 export type {
   RecordsValidationRequest,
   RecordsValidatorAdministration,
@@ -39,7 +40,7 @@ async function createRecordsValidator(scoped = false, config?: RecordsValidatorC
     enableCaching: true,
     strictMode: false,
     timeout: 30000,
-    allowedPackages: [...singletonDefaults.defaultAllowedPackages],
+    allowedPackages: process.env.FHIR_ALLOWED_PACKAGES ? parseAllowedPackages() : [...singletonDefaults.defaultAllowedPackages],
     profileCacheMaxEntries: scoped ? singletonDefaults.resolveScopedProfileCacheMaxEntries() : undefined,
     prewarmProfileSource: !scoped,
     ...config,
@@ -129,18 +130,14 @@ async function validateRecordsRequest(
     request.runtimeScopeKey,
     runtime,
   );
-  return instance.validate(
-    request.resource,
-    request.profileUrl,
-    context.engineVersion,
-    settingsWithPublicRelease(request.settings, context),
-    request.fhirClient,
-    request.referenceResolver,
-    request.organizationId,
-    request.serverId,
-    0,
-    selectedRelease === undefined ? context.publicVersion : selectedRelease,
-  );
+  const releaseArg = selectedRelease === undefined ? context.publicVersion : selectedRelease;
+  const effectiveSettings = settingsWithPublicRelease(request.settings, context);
+  const args: Parameters<RecordsValidator['validate']> = [
+    request.resource, request.profileUrl, context.engineVersion, effectiveSettings,
+    request.fhirClient, request.referenceResolver, request.organizationId, request.serverId, 0, releaseArg,
+  ];
+  if (request.launchContext !== undefined) args.push(request.launchContext);
+  return instance.validate(...args);
 }
 
 export const recordsValidator: RecordsValidatorSingleton = {
@@ -172,9 +169,9 @@ export const recordsValidator: RecordsValidatorSingleton = {
     const instance = await getRecordsValidator();
     return instance.validateMetadata(...args);
   },
-  async validateStructure(resource, fhirVersion = 'R4', recursionDepth = 0) {
+  async validateStructure(resource, fhirVersion = 'R4', recursionDepth = 0, launchContext) {
     const { context, instance } = await getConfiguredRecordsValidator(fhirVersion);
-    return instance.validateStructure(resource, context.engineVersion, recursionDepth);
+    return instance.validateStructure(resource, context.engineVersion, recursionDepth, launchContext);
   },
   async validateBatch(resources, options = {}, runtime) {
     const configured = await resolveConfiguredRecordsBatchRuntime(getRecordsValidator, options, runtime);
@@ -236,6 +233,11 @@ export const recordsValidator: RecordsValidatorSingleton = {
     const ok = instance.registerQuestionnaire(questionnaire);
     if (ok) await instance.prewarmQuestionnaireAnswerValueSets(questionnaire, context.engineVersion);
     return ok;
+  },
+  async registerSupportingResource(resource, fhirVersion = 'R4', runtimeScopeKey) {
+    const { instance } = await getConfiguredRecordsValidator(fhirVersion, runtimeScopeKey);
+    await instance.waitForInitialization();
+    return instance.registerSupportingResource(resource);
   },
   async getQuestionnaire(
     canonicalOrRef: string | undefined | null,

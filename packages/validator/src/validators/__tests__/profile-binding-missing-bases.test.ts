@@ -72,6 +72,15 @@ function frozen<T>(value: T): T {
 }
 
 describe('own snapshot slicing bases with optional element IDs', () => {
+  it('keeps a binding under a contradictory slice unknown while preserving valid siblings', async () => {
+    const selected = profile();
+    Object.assign(selected.snapshot!.element.find(element => element.id === 'Procedure.extension:alpha')!, { min: 3, max: '1' });
+    const { select } = selector(selected);
+    expectUnknown(await select(undefined, 'Procedure.extension[0].valueCodeableConcept'));
+    expect(await select(undefined, 'Procedure.extension[1].valueCodeableConcept'))
+      .toEqual({ binding: binding('beta'), issues: [] });
+  });
+
   it.each([false, true])('selects different occurrences in either order without caching membership (%s)', async reverse => {
     const items = [extension('alpha'), extension('beta')]; if (reverse) items.reverse();
     const { select } = selector(profile(), items);

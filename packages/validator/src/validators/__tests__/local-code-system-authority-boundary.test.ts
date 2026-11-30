@@ -3,16 +3,19 @@ import { ValueSetCache } from '../valueset-cache';
 import type { ValueSetPackageLoader } from '../valueset-package-loader';
 import type { CodeSystem } from '../valueset-types';
 import { validateCodeInLocalCodeSystem } from '../valueset-local-code-system-validation';
+import { prepareDecodedCodeSystem } from '../immutable-code-system-metadata';
 
 const system = 'http://example.org/local-authority';
 const complete = { resourceType: 'CodeSystem', url: system, content: 'complete', count: 1,
   caseSensitive: true, concept: [{ code: 'known', display: 'Known' }] };
-function validate(resource: unknown, code = 'absent') {
+function validateResource(resource: unknown, code = 'absent') {
   return validateCodeInLocalCodeSystem({ cache: new ValueSetCache(), packageLoader: {
     loadLocalTerminologyAuthority: async () => ({ kind: 'code-system', codeSystem: resource as CodeSystem }),
   } as unknown as ValueSetPackageLoader }, code, system, undefined, 'R4');
 }
-describe('local CodeSystem assertion authority', () => {
+describe.each([false, true])('local CodeSystem assertion authority with immutable metadata: %s', immutable => {
+  const validate = (resource: unknown, code = 'absent') =>
+    validateResource(immutable ? prepareDecodedCodeSystem(structuredClone(resource)) : resource, code);
   it.each([false, undefined])('accepts case variants when CodeSystem.caseSensitive is %s', async caseSensitive => {
     expect(await validate({ ...complete, caseSensitive }, 'KNOWN')).toMatchObject({ valid: true });
   });

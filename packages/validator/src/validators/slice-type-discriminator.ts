@@ -147,9 +147,8 @@ export function typeCodeMatchesValue(expectedType: string | undefined, inferredT
   // Identifier is only inferable when both system and value are present, but
   // real instances (e.g. BALP ihe-otherId) legally carry type+value alone —
   // without shape matching those fail closed valueIdentifier slicings.
-  if (expectedType === 'Identifier' && isIdentifierLike(value)) {
-    return true;
-  }
+  if (expectedType === 'Identifier' && isIdentifierLike(value)) return true;
+  if (expectedType === 'Reference' && isReferenceLike(value)) return true;
 
   if (isExtensionOnlyObject(value) && !PRIMITIVE_TYPE_CODES.has(expectedType)) {
     return true;
@@ -252,13 +251,13 @@ function profileToResourceType(profileUrl: string): string | null {
   return tail.includes('-') ? null : tail;
 }
 
-function toProfileArray(profile: unknown): string[] {
+export function toProfileArray(profile: unknown): string[] {
   if (Array.isArray(profile)) return profile.filter((p): p is string => typeof p === 'string');
   if (typeof profile === 'string') return [profile];
   return [];
 }
 
-function profileListContains(profiles: string[], requestedProfile: string): boolean {
+export function profileListContains(profiles: string[], requestedProfile: string): boolean {
   return profiles.some(profile => profilesMatch(profile, requestedProfile));
 }
 
@@ -333,14 +332,17 @@ function isShapedLike(
   return identifyingKeys.some(key => value[key] !== undefined);
 }
 
+function isReferenceLike(value: unknown): boolean {
+  if (!isRecord(value) || !Object.keys(value).every(key => REFERENCE_KEYS.has(key))) return false;
+  return typeof value.reference === 'string' || typeof value.type === 'string'
+    || isRecord(value.identifier) || typeof value.display === 'string';
+}
+
+const REFERENCE_KEYS = new Set(['id', 'extension', 'reference', '_reference', 'type', '_type', 'identifier', 'display', '_display']);
 const CODEABLE_CONCEPT_KEYS = new Set(['id', 'extension', 'coding', 'text']);
 const CODING_KEYS = new Set(['id', 'extension', 'system', 'version', 'code', 'display', 'userSelected']);
 const QUANTITY_KEYS = new Set(['id', 'extension', 'value', 'comparator', 'unit', 'system', 'code']);
-const IDENTIFIER_KEYS = new Set([
-  'id', 'extension', 'use', '_use', 'type', 'system', '_system', 'value', '_value', 'period', 'assigner',
-]);
+const IDENTIFIER_KEYS = new Set(['id', 'extension', 'use', '_use', 'type', 'system', '_system', 'value', '_value', 'period', 'assigner']);
 const RATIO_KEYS = new Set(['id', 'extension', 'numerator', 'denominator']);
 const RANGE_KEYS = new Set(['id', 'extension', 'low', 'high']);
-const SAMPLED_DATA_KEYS = new Set([
-  'id', 'extension', 'origin', 'period', 'factor', 'lowerLimit', 'upperLimit', 'dimensions', 'data', '_data',
-]);
+const SAMPLED_DATA_KEYS = new Set(['id', 'extension', 'origin', 'period', 'factor', 'lowerLimit', 'upperLimit', 'dimensions', 'data', '_data']);

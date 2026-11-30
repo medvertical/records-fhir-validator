@@ -7,6 +7,7 @@ import { DEFAULT_VALIDATION_SETTINGS_R4 } from '@records-fhir/validation-types';
 import { readProfileFileResult } from '../sd-loader-package-profile-reader';
 import { scanPackageDirectory } from '../sd-loader-package-source-walker';
 import { readPackageReference } from '../profile-reference-package-inventory';
+import { PreparedProfileBasisChangedError, withPackageCatalogPreparation } from '../package-catalog-preparation';
 import { RecordsValidator } from '../validator-engine';
 import type { StructureDefinition } from '../structure-definition-types';
 import { clearCanonicalPinCaches } from '../../package/canonical-pin-context';
@@ -149,6 +150,14 @@ describe('physical package profile and index authority', () => {
     expect(await readPackageReference(f.folder, canonical, 'R4')).toEqual({ status: 'unavailable', cause: 'unsafe-file' });
     await fs.rm(index); const result = await readPackageReference(f.folder, canonical, 'R4');
     expect(result.status).toBe('found'); if (result.status === 'found') expect(activeMin(result.profile)).toBe(1);
+  });
+  it.each(['found', 'absent'] as const)('rechecks an unindexed catalog after a %s lookup', async status => {
+    const f = await fixture(false);
+    const requested = status === 'found' ? canonical : `${canonical}-other`;
+    await expect(withPackageCatalogPreparation(async () => {
+      expect(await readPackageReference(f.folder, requested, 'R4')).toMatchObject({ status });
+      await fs.writeFile(join(f.folder, 'New.json'), JSON.stringify({ ...definition(requested), version: '8.0.0' }));
+    })).rejects.toBeInstanceOf(PreparedProfileBasisChangedError);
   });
 });
 

@@ -167,6 +167,8 @@ export function createBindingViolation(params: {
     path: string;
     resourceType: string;
     profile?: string;
+    missingCodingSystem?: boolean;
+    bindingEvidenceDetails?: Record<string, unknown>;
 }): ValidationIssue {
     const hasSystem = params.system !== undefined && params.system !== '';
 
@@ -182,12 +184,22 @@ export function createBindingViolation(params: {
         example: 'terminology-binding-example-code',
     } as const;
 
-    return createValidationIssue({
+    const missingSystemMessage = params.missingCodingSystem && !hasSystem && params.strength === 'required'
+        ? `Coding.system is missing for code '${params.code}'; membership in the required value set '${params.valueSet}' cannot be established.`
+        : undefined;
+    const baseDetails = missingSystemMessage ? { bindingFailureReason: 'missing-coding-system' }
+        : buildBindingViolationDetails(params.system, params.valueSet);
+    const hasEvidence = params.bindingEvidenceDetails && Object.keys(params.bindingEvidenceDetails).length > 0;
+    const mergedDetails = hasEvidence
+        ? { ...params.bindingEvidenceDetails, ...baseDetails }
+        : baseDetails;
+    const issue = createValidationIssue({
         code: codeMap[params.strength],
         path: params.path,
         resourceType: params.resourceType,
         profile: params.profile,
-        details: buildBindingViolationDetails(params.system, params.valueSet),
+        customMessage: missingSystemMessage,
+        details: mergedDetails,
         messageParams: hasSystem ? {
             code: params.code,
             system: params.system,
@@ -197,6 +209,7 @@ export function createBindingViolation(params: {
             valueSet: params.valueSet,
         },
     });
+    return missingSystemMessage ? { ...issue, humanReadable: missingSystemMessage } : issue;
 }
 
 export function createRequiredElementMissing(params: {

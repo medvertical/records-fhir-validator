@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { RecordsValidator } from '../../core/validator-engine';
 import { createIsolatedConstraintStore, expectIsolatedConstraintProfilesLoaded, invariantFixerDefinitions, removeIsolatedConstraintStore } from '../../core/__tests__/portable-core-constraint-profiles';
+import { ConstraintValidator } from '../constraint-validator';
 import { fixKnownInvariantExpression } from '../fhirpath-expression-fixer';
 
 describe('fixKnownInvariantExpression', () => {
@@ -38,6 +39,61 @@ describe('fixKnownInvariantExpression', () => {
 
   it('leaves unknown expressions untouched', () => {
     expect(fixKnownInvariantExpression('name.exists()', 'pat-1', 'R4')).toBe('name.exists()');
+  });
+
+  it('expands published FSH system aliases in mii-icu-loinc-sct-dgai-ieee11073 without touching literals', () => {
+    const published = 'coding.where(system= $loinc ).exists() or coding.where(system= $sct ).exists() or coding.where(system= $dgai).exists() or coding.where(system= $ieee-11073).exists()';
+    const fixed = fixKnownInvariantExpression(published, 'mii-icu-loinc-sct-dgai-ieee11073', 'R4');
+    expect(fixed).toBe(
+      "coding.where(system= 'http://loinc.org' ).exists() or coding.where(system= 'http://snomed.info/sct' ).exists() or coding.where(system= 'http://dgai.de').exists() or coding.where(system= 'urn:iso:std:iso:11073:10101').exists()",
+    );
+    expect(fixKnownInvariantExpression("coding.where(system='$loinc').exists()", 'mii-icu-loinc-sct-dgai-ieee11073', 'R4'))
+      .toBe("coding.where(system='$loinc').exists()");
+  });
+
+  it('evaluates mii-icu-loinc-sct-dgai-ieee11073 cleanly in ConstraintValidator without $l parse errors', async () => {
+    const elements = [
+      { id: 'Observation', path: 'Observation' },
+      {
+        id: 'Observation.code',
+        path: 'Observation.code',
+        type: [{ code: 'CodeableConcept' }],
+        constraint: [{
+          key: 'mii-icu-loinc-sct-dgai-ieee11073',
+          severity: 'error' as const,
+          human: 'Es muss mindestens ein LOINC, SnomedCT, IEEE-11073 oder DGAI Code vorhanden sein',
+          expression: 'coding.where(system= $loinc ).exists() or coding.where(system= $sct ).exists() or coding.where(system= $dgai).exists() or coding.where(system= $ieee-11073).exists()',
+        }],
+      },
+    ];
+    const validator = new ConstraintValidator();
+    const profileUrl = 'https://www.medizininformatik-initiative.de/fhir/ext/modul-icu/StructureDefinition/mii-pr-icu-parameter-von-beatmung';
+
+    const validIssues = await validator.validate(
+      { resourceType: 'Observation', status: 'final', code: { coding: [{ system: 'http://loinc.org', code: '19994-3' }] } },
+      elements,
+      profileUrl,
+    );
+    expect(validIssues).toEqual([]);
+
+    const ieeeIssues = await validator.validate(
+      { resourceType: 'Observation', status: 'final', code: { coding: [{ system: 'urn:iso:std:iso:11073:10101', code: '151578' }] } },
+      elements,
+      profileUrl,
+    );
+    expect(ieeeIssues).toEqual([]);
+
+    const invalidIssues = await validator.validate(
+      { resourceType: 'Observation', status: 'final', code: { coding: [{ system: 'https://example.org/other', code: '1' }] } },
+      elements,
+      profileUrl,
+    );
+    expect(invalidIssues).toHaveLength(1);
+    expect(invalidIssues[0]).toMatchObject({
+      severity: 'error',
+      ruleId: 'mii-icu-loinc-sct-dgai-ieee11073',
+    });
+    expect(invalidIssues[0].code).not.toBe('profile-constraint-evaluation-error');
   });
 });
 

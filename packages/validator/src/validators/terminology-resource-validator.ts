@@ -31,7 +31,10 @@ import {
   validateCodeSystemResource,
   validateContainedCodeSystemResource,
 } from './codesystem-resource-validator.js';
-import { validateConceptMapResource } from './conceptmap-resource-validator.js';
+import {
+  validateConceptMapResource,
+  type ConceptMapValidationOptions,
+} from './conceptmap-resource-validator.js';
 import { validateValueSetComposeFilters } from './valueset-compose-filter-validator.js';
 import { validateValueSetExpansion } from './valueset-expansion-validator.js';
 import { ValueSetCache } from './valueset-cache.js';
@@ -56,11 +59,17 @@ export class TerminologyResourceValidator {
     fhirVersion: 'R4' | 'R5' | 'R6' = 'R4',
     /** CodeSystems read ahead for a ConceptMap (`loadConceptMapCodeSystems`). */
     codeSystems?: ReadonlyMap<string, CodeSystem>,
+    options?: ConceptMapValidationOptions,
   ): ValidationIssue[] {
-    return this.cache.sourceContexts.run(fhirVersion, () => this.validateScoped(resource, fhirVersion, codeSystems));
+    return this.cache.sourceContexts.run(fhirVersion, () => this.validateScoped(resource, fhirVersion, codeSystems, options));
   }
 
-  private validateScoped(resource: unknown, fhirVersion: 'R4' | 'R5' | 'R6', codeSystems?: ReadonlyMap<string, CodeSystem>): ValidationIssue[] {
+  private validateScoped(
+    resource: unknown,
+    fhirVersion: 'R4' | 'R5' | 'R6',
+    codeSystems?: ReadonlyMap<string, CodeSystem>,
+    options?: ConceptMapValidationOptions,
+  ): ValidationIssue[] {
     const resourceRecord = asRecord(resource);
     if (!resourceRecord) return [];
 
@@ -70,7 +79,7 @@ export class TerminologyResourceValidator {
       case 'ValueSet':
         return this.validateValueSet(resourceRecord);
       case 'ConceptMap':
-        return validateConceptMapResource(resourceRecord, this.cache, codeSystems);
+        return validateConceptMapResource(resourceRecord, this.cache, codeSystems, options);
       default:
         return [];
     }

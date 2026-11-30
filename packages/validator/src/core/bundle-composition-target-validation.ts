@@ -8,6 +8,7 @@ import {
 } from './bundle-document-context.js';
 import { getCompositionEntryTargetProfiles } from './composition-target-profiles.js';
 import { getDeclaredProfiles } from './declared-profile-utils.js';
+import { copyCausalResourceSubject } from './issue-causal-evidence.js';
 
 interface TargetAssessment<T> {
   issues: ValidationIssue[];
@@ -41,6 +42,7 @@ export async function validateBundleCompositionTargets<T>(
       targets.push({ child, profiles, path: entryPath });
     });
     composition.targetProfileIssues = {};
+    composition.targetProfileCauseIssues = {};
     for (const target of targets) {
       const { child, profiles } = target;
       if (profiles.length === 0 || profiles.some(profile =>
@@ -65,6 +67,7 @@ export async function validateBundleCompositionTargets<T>(
       }
       const selected = candidates.sort((left, right) => left.blocking.length - right.blocking.length)[0];
       composition.targetProfileIssues[target.path] = selected?.blocking ?? [];
+      composition.targetProfileCauseIssues[target.path] = candidates.flatMap(candidate => candidate.blocking);
       if (selected?.assessment.value !== undefined) {
         additional.set(selected.key, { child, assessment: selected.assessment });
       }
@@ -91,5 +94,6 @@ async function assessTarget<T>(
     ? projected.meta as Record<string, unknown> : {};
   // A failed declared profile must not invalidate an otherwise conformant alternative.
   projected.meta = { ...meta, profile: [profile] };
+  copyCausalResourceSubject(child.entryResource, projected);
   return validate(projected, profile);
 }

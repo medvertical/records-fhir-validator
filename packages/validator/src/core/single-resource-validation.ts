@@ -28,6 +28,7 @@ import type { TerminologyResourceValidator } from '../validators/terminology-res
 import type { FhirResource } from './fhir-resource.js';
 import type { SingleResourceProfileConformance } from './single-resource-profile-conformance.js';
 import type { CustomRuleSelectedRelease } from '../custom-rules/applicability.js';
+import type { LaunchContextMap } from '../validators/questionnaire-sdc-expressions.js';
 import {
   shouldRunCustomRules,
   shouldValidateBestPractices,
@@ -47,6 +48,7 @@ export interface SingleResourceValidationInput {
   contextQuestionnaire?: unknown;
   referenceResolver?: ReferenceResolver | null;
   enclosingBundle?: Record<string, unknown>;
+  launchContext?: LaunchContextMap;
   conformance?: SingleResourceProfileConformance;
   organizationId?: number;
   serverId?: number;
@@ -83,6 +85,7 @@ export async function collectSingleResourceValidationIssues(
       contextQuestionnaire: input.contextQuestionnaire,
       referenceResolver: input.referenceResolver,
       enclosingBundle: input.enclosingBundle,
+      launchContext: input.launchContext,
       conformance: input.conformance,
       organizationId: input.organizationId,
       serverId: input.serverId,

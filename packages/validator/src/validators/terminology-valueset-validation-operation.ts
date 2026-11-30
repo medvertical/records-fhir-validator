@@ -76,7 +76,7 @@ export async function validateCodeAgainstRemoteValueSet(
       ...terminologyTargetMetadata(input.system, input.code, input.valueSetUrl),
       cachedResult: cached,
     });
-    return cached;
+    return { ...cached, cacheHit: true };
   }
 
   return runSingleFlight(

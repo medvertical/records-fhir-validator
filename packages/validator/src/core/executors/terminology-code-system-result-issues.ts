@@ -74,7 +74,7 @@ function buildUnverifiedIssues(
     message: incomplete
       ? `Code '${coding.code}' could not be verified in CodeSystem '${coding.system}'${coding.version ? ` version '${coding.version}'` : ''}; the local inventory is incomplete.`
       : snapshotUnavailable
-      ? result.message ?? 'CodeSystem membership could not be verified from the selected terminology snapshot.'
+      ? `The selected terminology snapshot has no complete authority for CodeSystem '${coding.system}'${coding.version ? ` version '${coding.version}'` : ''}; code '${coding.code}' remains unverified.`
       : unavailable
       ? result.message ?? 'CodeSystem membership was not verified because no eligible terminology server could be asked.'
       : delegationDisabled

@@ -1,4 +1,4 @@
-import { splitResolveDiscriminatorPath } from './slice-discriminator-path.js';
+import { normalizeDiscriminatorPath, splitResolveDiscriminatorPath } from './slice-discriminator-path.js';
 import { prepareResolvedTypeEvidence } from './slice-resolved-type-evidence.js';
 import type {
   SlicingDefinition,
@@ -20,7 +20,7 @@ import { prepareValidatedProfileConformance } from './slice-validated-conformanc
 import type { ReferenceResolver, SliceDefinition } from './slice-types.js';
 import { buildUndiscriminatedSliceIssues } from './slicing-undiscriminated-slices.js';
 import { assessSlicingVerifiability } from './slicing-verifiability.js';
-import { normalizeDiscriminatorPath, usesDirectExistsDiscrimination } from './slice-discriminator-constraints.js';
+import { usesDirectExistsDiscrimination } from './slice-discriminator-constraints.js';
 import { resolvedCodeTargetIsUnavailable, usesResolvedCodeDiscrimination } from './slice-resolved-code-discriminator.js';
 import { referenceDiscriminatorCouldNotBeResolved } from './slicing-match-policy.js';
 
@@ -51,34 +51,12 @@ export async function validateResolvedSlicing(
     slices: options.slices,
     slicing: options.slicing,
     elementPath: options.elementPath,
+    profile: options.profile,
   });
   // With nothing present there is nothing to identify; required slices are
   // simply missing.
   if (verifiability.blockingIssues.length > 0 && options.elements.length > 0) {
-    if (!usesResolvedCodeDiscrimination(options.slicing.discriminator ?? [])
-      && !usesDirectExistsDiscrimination(options.slicing.discriminator ?? [])) {
-      return [...verifiability.blockingIssues, ...buildFiniteSliceMinimumIssues(options)];
-    }
-    const assignment = assignElementsToSlices(
-      options.elements, options.slices, options.slicing, options.referenceResolver,
-    );
-    return [
-      ...verifiability.blockingIssues,
-      ...(await validateMatchedSlices({
-        ...options, ...assignment, unresolvedSliceNames: verifiability.unresolvedSliceNames,
-      })),
-      ...validateSlicingMatchSet({
-        ...options,
-        cardinalityMatches: assignment.cardinalityMatches,
-        unmatchedElementCount: assignment.unmatchedElements.length,
-        provedUnmatchedElements: assignment.provedUnmatchedElements,
-        hasUnverifiedProfileConformance: assignment.hasUnverifiedProfileConformance,
-        hasUnverifiedResolvedType: assignment.hasUnverifiedResolvedType,
-        hasUnresolvedReferenceDiscriminator: assignment.hasUnresolvedReferenceDiscriminator,
-        unresolvedDiscriminatorReadsTarget: assignment.unresolvedDiscriminatorReadsTarget,
-        hasUnresolvedSliceIdentity: true,
-      }),
-    ];
+    return validateSlicingWithMissingMetadata(options, verifiability);
   }
 
   const issues = [
@@ -170,6 +148,36 @@ export async function validateResolvedSlicing(
   }
 
   return issues;
+}
+
+async function validateSlicingWithMissingMetadata(
+  options: ResolvedSlicingValidationOptions,
+  verifiability: ReturnType<typeof assessSlicingVerifiability>,
+): Promise<ValidationIssue[]> {
+  if (!usesResolvedCodeDiscrimination(options.slicing.discriminator ?? [])
+    && !usesDirectExistsDiscrimination(options.slicing.discriminator ?? [])) {
+    return [...verifiability.blockingIssues, ...buildFiniteSliceMinimumIssues(options)];
+  }
+  const assignment = assignElementsToSlices(
+    options.elements, options.slices, options.slicing, options.referenceResolver,
+  );
+  return [
+    ...verifiability.blockingIssues,
+    ...(await validateMatchedSlices({
+      ...options, ...assignment, unresolvedSliceNames: verifiability.unresolvedSliceNames,
+    })),
+    ...validateSlicingMatchSet({
+      ...options,
+      cardinalityMatches: assignment.cardinalityMatches,
+      unmatchedElementCount: assignment.unmatchedElements.length,
+      provedUnmatchedElements: assignment.provedUnmatchedElements,
+      hasUnverifiedProfileConformance: assignment.hasUnverifiedProfileConformance,
+      hasUnverifiedResolvedType: assignment.hasUnverifiedResolvedType,
+      hasUnresolvedReferenceDiscriminator: assignment.hasUnresolvedReferenceDiscriminator,
+      unresolvedDiscriminatorReadsTarget: assignment.unresolvedDiscriminatorReadsTarget,
+      hasUnresolvedSliceIdentity: true,
+    }),
+  ];
 }
 
 function withInvocationProfileResolution(options: ResolvedSlicingValidationOptions): ResolvedSlicingValidationOptions {

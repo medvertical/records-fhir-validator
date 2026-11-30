@@ -7,7 +7,7 @@ export class SnapshotCache {
   private readonly entries = new Map<string, ElementDefinition[]>();
   private readonly maxEntries: number;
 
-  constructor(maxEntries = 192) {
+  constructor(maxEntries = 1024) {
     this.maxEntries = Math.max(1, Math.trunc(maxEntries));
   }
 

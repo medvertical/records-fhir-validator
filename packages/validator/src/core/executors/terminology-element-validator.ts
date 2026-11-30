@@ -43,6 +43,7 @@ interface TerminologyElementValidationDeps {
   slicePlanCache: TerminologySlicePlanCache;
   codeSystemReferenceLookupCache: CodeSystemReferenceLookupCache;
   ucumValidator: UcumCodeValidator;
+  ucumVersion?: string;
 }
 
 export async function validateTerminologyElement(
@@ -55,14 +56,19 @@ export async function validateTerminologyElement(
     : [];
   const path = elementDef.path;
   const language = asRecord(resource)?.language;
-  const displayLanguage = typeof language === 'string' && language ? language : undefined;
+  const configuredLanguage = deps.valueSetValidator.getResolutionConfig?.().displayLanguage;
+  const displayLanguage = (typeof language === 'string' && language)
+    ? language
+    : (typeof configuredLanguage === 'string' && configuredLanguage ? configuredLanguage : undefined);
   const elementTypes = getElementTypeCodes(elementDef);
+  const isChoiceElement = path.endsWith('[x]');
 
   if (elementTypes.includes('CodeableConcept')) {
     const targets = getValidationTargets(resource, path).filter(
       (target) => target.value !== null && target.value !== undefined,
     );
     for (const target of targets) {
+      if (isChoiceElement && !target.fullPath.endsWith('CodeableConcept')) continue;
       const concept = asRecord(target.value);
       if (!Array.isArray(concept?.coding)) continue;
       issues.push(
@@ -76,14 +82,17 @@ export async function validateTerminologyElement(
           deps.codeSystemReferenceLookupCache,
           deps.ucumValidator,
           displayLanguage,
+          deps.ucumVersion,
         )),
       );
     }
-  } else if (elementTypes.includes('Coding')) {
+  }
+  if (elementTypes.includes('Coding')) {
     const targets = getValidationTargets(resource, path).filter(
       (target) => target.value !== null && target.value !== undefined,
     );
     for (const target of targets) {
+      if (isChoiceElement && !target.fullPath.endsWith('Coding')) continue;
       issues.push(
         ...(await validateExternalCodeSystems(
           target.value,
@@ -95,13 +104,14 @@ export async function validateTerminologyElement(
           deps.codeSystemReferenceLookupCache,
           deps.ucumValidator,
           displayLanguage,
+          deps.ucumVersion,
         )),
       );
     }
   }
 
   if (elementTypes.some((type) => UCUM_BEARING_TYPES.has(type))) {
-    issues.push(...validateUcumAtPath(resource, elementDef, path, deps.ucumValidator));
+    issues.push(...validateUcumAtPath(resource, elementDef, path, deps.ucumValidator, deps.ucumVersion));
   }
   return reconcileInvocationDisplayUnknowns(deps.valueSetValidator, issues, fhirVersion, displayLanguage);
 }
@@ -113,8 +123,19 @@ async function validateElementBinding(
 ): Promise<ValidationIssue[]> {
   const { resource, elementDef, structureDef, getValueAtPath } = params;
   const path = elementDef.path;
+  // Logical models use an absolute URI in StructureDefinition.type to name the
+  // logical type rather than a code from http://hl7.org/fhir/ValueSet/defined-types.
+  if (
+    path === 'StructureDefinition.type'
+    && asRecord(resource)?.kind === 'logical'
+    && typeof asRecord(resource)?.type === 'string'
+    && /^https?:\/\//i.test(asRecord(resource)!.type as string)
+  ) {
+    return [];
+  }
   if (discriminatesItsSliceByBinding(elementDef, structureDef)) return [];
   const sliceSelection = selectSliceScopedValues(resource, elementDef, structureDef, getValueAtPath, slicePlanCache);
+  if (sliceSelection?.issues) return sliceSelection.issues;
   if (sliceSelection && !sliceSelection.hasMatchingSliceElements) return [];
   const targets = sliceSelection
     ? []
@@ -191,7 +212,7 @@ async function createCandidateBindingValidator(
     fhirVersion,
   );
   const additionalBindings = await Promise.all(
-    additionalBindingsForElement(elementDef)
+    additionalBindingsForElement(elementDef, valueSetValidator.getResolutionConfig?.().usageContexts, params.resource)
       .map(binding => pinBinding(
         binding,
         structureDef,
@@ -215,6 +236,7 @@ async function createCandidateBindingValidator(
           fhirVersion,
           unverifiedSeverity: 'warning',
           displayLanguage,
+          isAdditionalBinding: true,
         })),
       );
     }

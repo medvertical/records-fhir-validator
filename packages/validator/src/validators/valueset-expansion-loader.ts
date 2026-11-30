@@ -9,6 +9,11 @@ import type { ValueSetPackageLoader } from './valueset-package-loader.js';
 import { validationFailureMetadata } from '../utils/validation-execution-failure.js';
 import { terminologyTargetMetadata } from '../utils/sensitive-logging-metadata.js';
 import { canDelegateValueSetExpansion } from './valueset-delegation-policy.js';
+import { getTerminologyServerScope } from './terminology-server-scope.js';
+import {
+  redactTerminologyServerUrl,
+  type ValueSetExpansionProvenance,
+} from './terminology-binding-evidence-context.js';
 
 /**
  * ValueSet → code-set expansion, extracted from valueset-validator.ts.
@@ -47,12 +52,35 @@ export async function expandValueSet(
   const strategy = resolutionConfig.strategy;
   const canDelegate = canDelegateValueSetExpansion(resolutionConfig);
 
+  const readServerExpansionProvenance = (): ValueSetExpansionProvenance => {
+    const serverUrl = resolutionConfig.serverUrl;
+    if (serverUrl) {
+      const serverScope = getTerminologyServerScope(serverUrl, resolutionConfig.auth);
+      const ttlSeconds = resolutionConfig.serverDelegation?.cacheTTLSeconds ?? 3_600;
+      const recorded = cache.getServerExpansionProvenance(JSON.stringify([serverScope, baseUrl]), ttlSeconds);
+      if (recorded) return recorded;
+    }
+    const redacted = redactTerminologyServerUrl(serverUrl);
+    return { origin: 'live-expand', ...(redacted ? { serverUrl: redacted } : {}) };
+  };
+
+  const fetchServerExpansion = async (): Promise<{ codes: Set<string>; provenance: ValueSetExpansionProvenance } | null> => {
+    if (typeof apiClient.expandValueSetWithProvenance === 'function') {
+      const result = await apiClient.expandValueSetWithProvenance(baseUrl);
+      if (!result || result.codes.size === 0) return null;
+      return { codes: result.codes, provenance: result.provenance ?? readServerExpansionProvenance() };
+    }
+    const codes = await apiClient.expandValueSet(baseUrl);
+    if (!codes || codes.size === 0) return null;
+    return { codes, provenance: readServerExpansionProvenance() };
+  };
+
   try {
     if (strategy === 'server-first' && canDelegate) {
-      const serverExpansion = await apiClient.expandValueSet(baseUrl);
-      if (serverExpansion && serverExpansion.size > 0) {
-        serverExpansion.forEach(code => expandedCodes.add(code));
-        cache.setExpandedCodes(cacheKey, expandedCodes);
+      const serverExpansion = await fetchServerExpansion();
+      if (serverExpansion) {
+        serverExpansion.codes.forEach(code => expandedCodes.add(code));
+        cache.setExpandedCodes(cacheKey, expandedCodes, serverExpansion.provenance);
         logger.debug('[ValueSetValidator] Server-first expansion succeeded', {
           ...terminologyTargetMetadata(valueSetUrl),
           codeCount: expandedCodes.size,
@@ -69,7 +97,7 @@ export async function expandValueSet(
     const knownExpansion = getKnownValueSetExpansion(baseUrl, fhirVersion);
     if (knownExpansion) {
       knownExpansion.forEach(code => expandedCodes.add(code));
-      cache.setExpandedCodes(cacheKey, expandedCodes);
+      cache.setExpandedCodes(cacheKey, expandedCodes, { origin: 'built-in' });
       return expandedCodes;
     }
 
@@ -77,16 +105,22 @@ export async function expandValueSet(
     const packageExpansion = await packageLoader.loadValueSet(valueSetUrl, fhirVersion);
     if (packageExpansion && packageExpansion.length > 0) {
       packageExpansion.forEach(code => expandedCodes.add(code));
-      cache.setExpandedCodes(cacheKey, expandedCodes);
+      const snapshotSha256 = cache.sourceContexts.context()?.terminologySnapshotSha256;
+      const loadedVs = await packageLoader.loadValueSetResource(valueSetUrl, fhirVersion);
+      cache.setExpandedCodes(cacheKey, expandedCodes, {
+        origin: snapshotSha256 ? 'frozen-snapshot' : 'local-package',
+        ...(snapshotSha256 ? { snapshotSha256 } : {}),
+        ...(loadedVs?.version ? { valueSetVersion: loadedVs.version } : {}),
+      });
       return expandedCodes;
     }
 
     // 3. Local-First only: Try server as fallback
     if (strategy === 'local-first' && canDelegate) {
-      const serverExpansion = await apiClient.expandValueSet(baseUrl);
-      if (serverExpansion && serverExpansion.size > 0) {
-        serverExpansion.forEach(code => expandedCodes.add(code));
-        cache.setExpandedCodes(cacheKey, expandedCodes);
+      const serverExpansion = await fetchServerExpansion();
+      if (serverExpansion) {
+        serverExpansion.codes.forEach(code => expandedCodes.add(code));
+        cache.setExpandedCodes(cacheKey, expandedCodes, serverExpansion.provenance);
         logger.debug('[ValueSetValidator] Local-first server fallback succeeded', {
           ...terminologyTargetMetadata(valueSetUrl),
           codeCount: expandedCodes.size,

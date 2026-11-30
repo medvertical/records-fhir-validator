@@ -1,8 +1,7 @@
 import type { SlicingDefinition, StructureDefinition } from '../core/structure-definition-types.js';
 import type { FhirVersionFamily } from '../core/sd-loader-version-utils.js';
 import { KNOWN_FHIR_RESOURCE_TYPES } from '../reference/reference-resource-types.js';
-import { normalizeDiscriminatorPath } from './slice-discriminator-constraints.js';
-import { splitResolveDiscriminatorPath } from './slice-discriminator-path.js';
+import { normalizeDiscriminatorPath, splitResolveDiscriminatorPath } from './slice-discriminator-path.js';
 import { matchesRequestedDefinition } from './slice-validated-conformance.js';
 import type { ReferenceResolver, ResolvedCodeElementMatch, SliceDefinition } from './slice-types.js';
 import { getElementTypes, getProfileElements } from './slice-info-input.js';

@@ -17,6 +17,7 @@ import { recordsValidator, setEngineLogger } from '@records-fhir/validator';
 
 const PATHS = (process.env.INPUT_PATHS || '').trim();
 const PROFILE_URL = (process.env.INPUT_PROFILE_URL || '').trim();
+const TX_SERVER = (process.env.INPUT_TX_SERVER || '').trim();
 const FHIR_VERSION = (process.env.INPUT_FHIR_VERSION || 'R4').trim();
 const FAIL_ON = (process.env.INPUT_FAIL_ON || 'error').toLowerCase().trim();
 const OUTPUT_FILE = (process.env.INPUT_OUTPUT_FILE || '').trim();
@@ -133,6 +134,20 @@ const files = Array.from(filesSet).sort();
 if (files.length === 0) {
   console.error(`::error::No files matched the paths input: ${patterns.join(', ')}`);
   process.exit(2);
+}
+
+if (TX_SERVER) {
+  const url = URL.canParse(TX_SERVER) ? new URL(TX_SERVER) : undefined;
+  if (!url || !/^https?:\/\//i.test(TX_SERVER) || url.username || url.password || /[?#]/.test(TX_SERVER)) {
+    console.error('::error::tx-server requires an HTTP(S) base URL without credentials, query or fragment');
+    process.exit(2);
+  }
+  await recordsValidator.configureTerminologyResolution({
+    strategy: 'local-first',
+    serverUrl: url.href.replace(/\/+$/, ''),
+    reportUnverifiedBindings: true,
+    strictUnverifiedRequiredBindings: true,
+  });
 }
 
 console.log(`::group::Validating ${files.length} files (FHIR ${FHIR_VERSION})`);

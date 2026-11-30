@@ -24,6 +24,11 @@ import { bindingWithoutCodeIssues } from './valueset-binding-no-code-rules.js';
 import { systemlessCodingSatisfiesBinding } from './valueset-systemless-coding.js';
 import { validationFailureMetadata } from '../utils/validation-execution-failure.js';
 import type { UnverifiedBindingDiagnostic } from '../issues/unverified-binding-diagnostic.js';
+import {
+  buildBindingEvidenceIssueDetails,
+  recordBindingResolutionAsEvidence,
+  type BindingResolutionEvidence,
+} from './terminology-binding-evidence-context.js';
 
 export type ValidateBindingOptions = {
   valueSetUrl?: string;
@@ -31,6 +36,7 @@ export type ValidateBindingOptions = {
   fhirVersion?: FhirVersion;
   unverifiedSeverity?: ValidationSeverity;
   displayLanguage?: string;
+  isAdditionalBinding?: boolean;
 };
 
 /**
@@ -59,6 +65,14 @@ export interface BindingValidationDeps {
     fhirVersion?: FhirVersion,
     codeSystemVersion?: string,
   ): UnverifiedBindingDiagnostic | undefined;
+  /** Non-clinical evidence recorded for this binding evaluation, including passing checks. */
+  getBindingResolutionEvidence?(
+    code: string,
+    system: string | undefined,
+    valueSetUrl: string,
+    fhirVersion?: FhirVersion,
+    codeSystemVersion?: string,
+  ): BindingResolutionEvidence | undefined;
 }
 
 /**
@@ -159,19 +173,10 @@ async function validateExtractedCodeBindings(
 
   const validCodeInfos: CodeInfo[] = [];
   const unverifiedCodeInfos: CodeInfo[] = [];
+  const evidenceByCodeInfo = new Map<CodeInfo, BindingResolutionEvidence>();
   const firstCodeInfo = codeInfos[0];
   const codedDatatypeRequiresSystem =
     rawCode !== null && typeof rawCode === 'object' && !Array.isArray(rawCode);
-
-  issues.push(...await validateCodeSystemVersions(
-    deps.packageLoader,
-    rawCode,
-    codeInfos,
-    binding.strength as BindingStrength,
-    valueSetUrl,
-    elementPath,
-    options,
-  ));
 
   for (const codeInfo of codeInfos) {
     // A code primitive inherits the CodeSystem from its binding; a Coding does
@@ -193,6 +198,25 @@ async function validateExtractedCodeBindings(
       elementPath,
       codeInfo.version,
     );
+    const resolutionEvidence = deps.getBindingResolutionEvidence?.(
+      codeInfo.code,
+      codeInfo.system,
+      valueSetUrl,
+      options?.fhirVersion,
+      codeInfo.version,
+    );
+    if (resolutionEvidence) {
+      evidenceByCodeInfo.set(codeInfo, resolutionEvidence);
+      recordBindingResolutionAsEvidence({
+        path: elementPath,
+        bindingStrength: binding.strength as BindingStrength,
+        outcome,
+        valueSetUrl,
+        codeSystemUrl: codeInfo.system,
+        requestedCodeSystemVersion: codeInfo.version,
+        resolution: resolutionEvidence,
+      });
+    }
 
     if (outcome === 'valid') {
       validCodeInfos.push(codeInfo);
@@ -203,6 +227,11 @@ async function validateExtractedCodeBindings(
       unverifiedCodeInfos.push(codeInfo);
     }
   }
+
+  issues.push(...await validateCodeSystemVersions(
+    deps.packageLoader, rawCode, codeInfos, binding.strength as BindingStrength, valueSetUrl, elementPath,
+    { ...options, evidencedVersions: extractEvidencedVersions(evidenceByCodeInfo) },
+  ));
 
   const strictRequired = deps.resolutionConfig.strictUnverifiedRequiredBindings;
   if (
@@ -216,16 +245,12 @@ async function validateExtractedCodeBindings(
     for (const codeInfo of unverifiedCodeInfos) {
       issues.push(createBindingUnverified({
         strength: binding.strength as 'required' | 'extensible' | 'preferred',
-        code: codeInfo.code,
-        system: codeInfo.system,
-        valueSet: valueSetUrl,
-        path: elementPath,
-        resourceType: resourceTypeFromElementPath(elementPath),
-        profile: options?.profileUrl,
-        severityOverride,
+        code: codeInfo.code, system: codeInfo.system, valueSet: valueSetUrl, path: elementPath,
+        resourceType: resourceTypeFromElementPath(elementPath), profile: options?.profileUrl, severityOverride,
         diagnostic: deps.getUnverifiedBindingDiagnostic?.(
           codeInfo.code, codeInfo.system, valueSetUrl, options?.fhirVersion, codeInfo.version,
         ),
+        bindingEvidenceDetails: buildBindingEvidenceIssueDetails(evidenceByCodeInfo.get(codeInfo)),
       }));
     }
   }
@@ -241,34 +266,27 @@ async function validateExtractedCodeBindings(
     },
   ));
 
-  if (
-    validCodeInfos.length === 0
-    && firstCodeInfo
-    && (binding.strength === 'required' || binding.strength === 'extensible' || binding.strength === 'preferred')
-  ) {
+  if (validCodeInfos.length === 0 && firstCodeInfo
+    && (binding.strength === 'required' || binding.strength === 'extensible' || binding.strength === 'preferred')) {
     issues.push(createBindingViolation({
       strength: binding.strength as 'required' | 'extensible' | 'preferred' | 'example',
-      code: firstCodeInfo.code,
-      system: firstCodeInfo.system,
-      valueSet: valueSetUrl,
-      path: elementPath,
-      resourceType: resourceTypeFromElementPath(elementPath),
+      code: firstCodeInfo.code, system: firstCodeInfo.system,
+      missingCodingSystem: codedDatatypeRequiresSystem && codeInfos.every(info => !info.system),
+      valueSet: valueSetUrl, path: elementPath, resourceType: resourceTypeFromElementPath(elementPath),
       profile: options?.profileUrl,
+      bindingEvidenceDetails: buildBindingEvidenceIssueDetails(evidenceByCodeInfo.get(firstCodeInfo)),
     }));
     // Only a required primitive binding must establish its implicit system.
     // Coding.system is optional and has its own hygiene warning; a preferred
     // or extensible binding must not turn that omission into a hard error.
     if (binding.strength === 'required' && typeof rawCode === 'string'
-      && !firstCodeInfo.system && !systemLivesOnSiblingCoding(elementPath)) {
+      && !firstCodeInfo.system && !systemLivesOnSiblingCoding(elementPath) && !options?.isAdditionalBinding) {
       issues.push(createValidationIssue({
-        code: 'terminology-system-undetermined',
-        path: elementPath,
-        resourceType: resourceTypeFromElementPath(elementPath),
-        profile: options?.profileUrl,
+        code: 'terminology-system-undetermined', path: elementPath,
+        resourceType: resourceTypeFromElementPath(elementPath), profile: options?.profileUrl,
         messageParams: { code: firstCodeInfo.code, valueSet: valueSetUrl },
       }));
     }
-
   }
 
   return issues;
@@ -283,6 +301,14 @@ async function validateExtractedCodeBindings(
  * own traversal. A Coding that genuinely carries no system is already reported
  * as `terminology-coding-missing-system`.
  */
+function extractEvidencedVersions(evidenceByCodeInfo: Map<CodeInfo, BindingResolutionEvidence>): Map<CodeInfo, string> {
+  const out = new Map<CodeInfo, string>();
+  for (const [info, evidence] of evidenceByCodeInfo) {
+    if (evidence.evidencedCodeSystemVersion) out.set(info, evidence.evidencedCodeSystemVersion);
+  }
+  return out;
+}
+
 function systemLivesOnSiblingCoding(elementPath: string): boolean {
   return /\.coding(\[\d+\])?\.code$/.test(elementPath);
 }

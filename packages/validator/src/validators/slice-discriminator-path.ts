@@ -31,3 +31,25 @@ export function splitResolveDiscriminatorPath(path: string): ResolveDiscriminato
     remainder: normalized.slice(marker + RESOLVE_CALL.length).replace(/^\./, ''),
   };
 }
+
+export function normalizeDiscriminatorPath(path: string): string {
+  return path.startsWith('$this.resolve()')
+    ? `resolve()${path.slice('$this.resolve()'.length)}`
+    : path;
+}
+
+export function normalizeChildConstraintPath(path: string): string {
+  return normalizeChoiceDiscriminatorPath(path.startsWith('$this.') ? path.slice('$this.'.length) : path, 'definition');
+}
+
+export function candidateChildConstraintPaths(childPath: string): string[] {
+  const paths: string[] = [];
+  let current = childPath;
+  while (current) {
+    paths.push(current);
+    const dot = current.lastIndexOf('.');
+    if (dot === -1) break;
+    current = current.slice(0, dot);
+  }
+  return paths;
+}

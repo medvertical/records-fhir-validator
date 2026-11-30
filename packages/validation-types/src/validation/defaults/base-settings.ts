@@ -1,6 +1,7 @@
 // Baseline validation settings (R4/R5) and quick-setup config presets.
 
 import type { ValidationSettings } from '../settings.js';
+import { PERFORMANCE_LIMITS } from '../settings-performance.js';
 import { R4_DEFAULT_INCLUDED_RESOURCE_TYPES, R5_DEFAULT_INCLUDED_RESOURCE_TYPES } from '../settings-types.js';
 import {
   DEFAULT_TERMINOLOGY_SERVERS,
@@ -83,8 +84,8 @@ export const DEFAULT_VALIDATION_SETTINGS_R4: ValidationSettings = {
     anomaly: { enabled: true, severity: 'inherit', engine: 'records' }
   },
   performance: {
-    maxConcurrent: 5,
-    batchSize: 50,
+    maxConcurrent: PERFORMANCE_LIMITS.maxConcurrent.default,
+    batchSize: PERFORMANCE_LIMITS.batchSize.default,
     enableDeltaSearch: true
   },
   resourceTypes: {
@@ -128,8 +129,7 @@ export const DEFAULT_VALIDATION_SETTINGS_R4: ValidationSettings = {
     approvedPackages: [
       // Core FHIR
       'hl7.fhir.r4.core',
-      'hl7.fhir.r4.examples',
-      // Germany: gematik ISiK (hospitals, § 373 SGB V)
+      // Germany: gematik ISiK / ePA / E-Rezept / TI
       'de.gematik.*',
       // Germany: MII Core Data Set (37 university hospitals)
       'de.medizininformatikinitiative.*',
@@ -138,13 +138,26 @@ export const DEFAULT_VALIDATION_SETTINGS_R4: ValidationSettings = {
       'de.einwilligungsmanagement',
       // Germany: KBV (ambulatory care)
       'kbv.*',
-      // Germany: HL7 Germany base profiles
+      // Germany: HL7 Germany base & medication profiles
       'de.basisprofil.*',
-      // Germany: RKI (infectious disease reporting)
+      'de.fhir.*',
+      // Germany: ABDA, GKV-SV, DVMD, RKI
+      'de.abda.*',
+      'de.gkvsv.*',
+      'dvmd.*',
       'rki.demis.*',
-      // HL7 Europe (EHDS)
+      // HL7 Europe (EHDS) & cross-border EU
       'hl7.eu.*',
       'hl7.fhir.eu.*',
+      'xtehr.eu.*',
+      'myhealth.eu.*',
+      // DACH & Benelux / European national profiles
+      'ch.fhir.*',
+      'nictiz.fhir.*',
+      'hl7.at.fhir.*',
+      'hl7.fhir.at.*',
+      'hl7.fhir.fr.*',
+      'ans.fr.*',
       // US Core + US realm
       'hl7.fhir.us.*',
       // UK Core
@@ -152,6 +165,10 @@ export const DEFAULT_VALIDATION_SETTINGS_R4: ValidationSettings = {
       'fhir.r4.ukcore.*',
       'hl7.fhir.uk.*',
       'uk.core',
+      // Australia & Japan
+      'hl7.fhir.au.*',
+      'jp-core.*',
+      'jpfhir-*',
       // IHE + international
       'ihe.*',
       'hl7.fhir.uv.*',
@@ -198,8 +215,8 @@ export const DEFAULT_VALIDATION_SETTINGS_R5: ValidationSettings = {
     anomaly: { enabled: true, severity: 'inherit', engine: 'records' }
   },
   performance: {
-    maxConcurrent: 5,
-    batchSize: 50,
+    maxConcurrent: PERFORMANCE_LIMITS.maxConcurrent.default,
+    batchSize: PERFORMANCE_LIMITS.batchSize.default,
     enableDeltaSearch: true
   },
   resourceTypes: {
@@ -242,16 +259,29 @@ export const DEFAULT_VALIDATION_SETTINGS_R5: ValidationSettings = {
     pinnedVersions: {},
     approvedPackages: [
       'hl7.fhir.r5.core',
-      'hl7.fhir.r5.examples',
       'de.medizininformatikinitiative.*',
       'de.medizininformatik-initiative.*',
+      'de.einwilligungsmanagement',
       'de.basisprofil.*',
+      'de.fhir.*',
+      'de.abda.*',
+      'de.gkvsv.*',
       'kbv.*',
       'de.gematik.*',
+      'hl7.eu.*',
+      'hl7.fhir.eu.*',
+      'xtehr.eu.*',
+      'ch.fhir.*',
+      'nictiz.fhir.*',
+      'hl7.at.fhir.*',
+      'hl7.fhir.at.*',
+      'hl7.fhir.fr.*',
+      'ans.fr.*',
       'hl7.fhir.us.*',
       'uk.nhsdigital.*',
       'hl7.fhir.uk.*',
       'uk.core',
+      'ihe.*',
       'hl7.fhir.uv.*'
     ],
     requireApproval: false,

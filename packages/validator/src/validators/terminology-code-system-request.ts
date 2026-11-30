@@ -1,6 +1,11 @@
-import axios, { isAxiosError } from 'axios';
+import { isAxiosError } from 'axios';
+import { getTerminologyHttpTransport } from './terminology-http-transport.js';
 import type { CircuitBreaker } from '../terminology/index.js';
 import { logger } from '../logger.js';
+import {
+  executeWithRateLimitRetry,
+  isRateLimitedTerminologyError,
+} from './terminology-api-error-policy.js';
 import {
   buildSnomedNationalExtensionUnverifiedResult,
   isSnomedNationalExtensionSystemCode,
@@ -12,7 +17,10 @@ import {
   getRemoteTerminologyTimeoutMs,
   recordTerminologyResponse,
 } from './terminology-api-remote-policy.js';
-import type { TerminologyRequestConfigBuilder } from './terminology-api-request-config.js';
+import {
+  resolveRequestAuthForOverride,
+  type TerminologyRequestConfigBuilder,
+} from './terminology-api-request-config.js';
 import type { CodeSystemValidationResult } from './terminology-api-types.js';
 import type {
   TerminologyResolutionConfig,
@@ -37,6 +45,10 @@ interface CodeSystemValidationRequestOptions {
   system: string;
 }
 
+function isSemanticOutcomeStatus(status: number | undefined): boolean {
+  return status === 400 || status === 404 || status === 422;
+}
+
 function handleCodeSystemValidationError(
   circuitBreaker: CircuitBreaker,
   error: unknown,
@@ -46,7 +58,7 @@ function handleCodeSystemValidationError(
 ): CodeSystemValidationResult {
   const axiosResponse = isAxiosError(error) ? error.response : undefined;
 
-  if (axiosResponse?.status === 422 || axiosResponse?.status === 404) {
+  if (axiosResponse && isSemanticOutcomeStatus(axiosResponse.status)) {
     const result = operationOutcomeToCodeSystemResult(axiosResponse.data, code, system);
     if (result.reason === 'server-failure') {
       circuitBreaker.recordFailure();
@@ -66,7 +78,9 @@ function handleCodeSystemValidationError(
     return result;
   }
 
-  circuitBreaker.recordFailure();
+  if (!isRateLimitedTerminologyError(error)) {
+    circuitBreaker.recordFailure();
+  }
   logger.warn('[TerminologyApiClient] CodeSystem validation failed', {
     ...validationFailureMetadata(error),
     ...(typeof axiosResponse?.status === 'number' ? { status: axiosResponse.status } : {}),
@@ -90,10 +104,12 @@ export async function executeCodeSystemValidateCodeRequest({
   system,
 }: CodeSystemValidationRequestOptions): Promise<CodeSystemValidationResult> {
   try {
+    const [canonicalSystem, pipedVersion] = system.split('|');
+    const effectiveVersion = codeSystemVersion ?? (pipedVersion || undefined);
     const params = {
-      url: system,
+      url: canonicalSystem,
       code,
-      ...(codeSystemVersion ? { version: codeSystemVersion } : {}),
+      ...(effectiveVersion ? { version: effectiveVersion } : {}),
       ...(display ? { display } : {}),
       ...(displayLanguage ? { displayLanguage } : {}),
       _format: 'json',
@@ -104,16 +120,17 @@ export async function executeCodeSystemValidateCodeRequest({
       terminologyTargetMetadata(serverUrl, system, code),
     );
 
-    const startedAt = Date.now();
-    const response = await axios.get(
-      `${serverUrl}/CodeSystem/$validate-code`,
-      await requestConfigBuilder.build(
-        override?.auth,
-        getRemoteTerminologyTimeoutMs(
-          config,
-          DEFAULT_REMOTE_TERMINOLOGY_TIMEOUT_MS,
+    const { response, startedAt } = await executeWithRateLimitRetry(async () =>
+      getTerminologyHttpTransport().get(
+        `${serverUrl}/CodeSystem/$validate-code`,
+        await requestConfigBuilder.build(
+          resolveRequestAuthForOverride(override, config.serverUrl),
+          getRemoteTerminologyTimeoutMs(
+            config,
+            DEFAULT_REMOTE_TERMINOLOGY_TIMEOUT_MS,
+          ),
+          params,
         ),
-        params,
       ),
     );
 
@@ -142,7 +159,7 @@ export async function executeCodeSystemValidateCodeRequest({
       override?.authoritativeSnomedEdition === true,
     );
     const axiosResponse = isAxiosError(error) ? error.response : undefined;
-    if ((axiosResponse?.status === 422 || axiosResponse?.status === 404) && result.reason !== 'server-failure') {
+    if (isSemanticOutcomeStatus(axiosResponse?.status) && result.reason !== 'server-failure') {
       operationCache.storeCodeSystemValidateCode(cacheKey, result);
     }
     return result;

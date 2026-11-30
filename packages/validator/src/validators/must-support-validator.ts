@@ -29,7 +29,8 @@ export class MustSupportValidator {
         path: string,
         profileUrl: string,
         resource?: unknown,
-        elementDef: { sliceName?: string } = {}
+        elementDef: { sliceName?: string } = {},
+        mustSupportSeverity: 'error' | 'warning' | 'information' = this.mustSupportSeverity,
     ): ValidationIssue[] {
         if (resource !== undefined && this.shouldSkipMustSupportElement(resource, path, elementDef)) {
             return [];
@@ -42,9 +43,9 @@ export class MustSupportValidator {
             resourceType,
             profile: profileUrl,
             messageParams: { element: path },
-            severityOverride: this.mustSupportSeverity === 'information'
+            severityOverride: mustSupportSeverity === 'information'
                 ? 'info'
-                : this.mustSupportSeverity,
+                : mustSupportSeverity,
         })];
     }
 
@@ -101,7 +102,8 @@ export class MustSupportValidator {
         structureDef: StructureDefinition,
         profileUrl: string,
         getValueAtPath: (resource: TResource, path: string) => unknown,
-        alreadyCheckedPaths: Set<string> = new Set()
+        alreadyCheckedPaths: Set<string> = new Set(),
+        mustSupportSeverity: 'error' | 'warning' | 'information' = this.mustSupportSeverity,
     ): Promise<ValidationIssue[]> {
         const issues: ValidationIssue[] = [];
         const resourceType = getResourceType(resource);
@@ -147,9 +149,9 @@ export class MustSupportValidator {
                     resourceType,
                     profile: profileUrl,
                     messageParams: { element: path },
-                    severityOverride: this.mustSupportSeverity === 'information'
+                    severityOverride: mustSupportSeverity === 'information'
                         ? 'info'
-                        : this.mustSupportSeverity,
+                        : mustSupportSeverity,
                 }));
             }
         }

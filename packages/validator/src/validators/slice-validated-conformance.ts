@@ -1,31 +1,28 @@
+import { isConcreteChoiceProperty } from '../core/fhir-choice-property.js';
 import { fhirVersionFamily, type FhirVersionFamily } from '../core/sd-loader-version-utils.js';
 import { KNOWN_FHIR_RESOURCE_TYPES } from '../reference/reference-resource-types.js';
-import type { SlicingDefinition, StructureDefinition } from '../core/structure-definition-types.js';
-import { normalizeDiscriminatorPath } from './slice-discriminator-constraints.js';
-import { splitResolveDiscriminatorPath } from './slice-discriminator-path.js';
+import type { ElementDefinition, SlicingDefinition, StructureDefinition } from '../core/structure-definition-types.js';
+import { canonicalValuesMatch } from './slice-canonical-matching.js';
+import { extractFixedEntry, extractPatternEntry } from './slice-constraint-values.js';
+import { normalizeDiscriminatorPath, splitResolveDiscriminatorPath } from './slice-discriminator-path.js';
+import { valueMatchesFixedConstraint } from './slice-fixed-value-matching.js';
+import { matchesPattern } from './slice-pattern-matching.js';
 import { getTypeSpecsForDiscriminator } from './slice-type-discriminator.js';
 import { directResourceProfileDiscrimination } from './slice-profile-nonmember-proof.js';
 import type { ReferenceResolver, SliceDefinition } from './slice-types.js';
 import { getValueAtPath } from './slice-utils.js';
 import type { ProfileConformanceCheck, ProfileConformanceVerdict } from './sd-fhirpath-profile-conformance.js';
 
-type ProfileResolverFn = (profileUrl: string) => Promise<(Pick<StructureDefinition, 'type'> & Partial<Pick<StructureDefinition, 'url' | 'version' | 'fhirVersion'>>) | null>;
+type ResolvedProfileDefinition = Pick<StructureDefinition, 'type'>
+  & Partial<Pick<StructureDefinition, 'url' | 'version' | 'fhirVersion' | 'snapshot'>>;
+type ProfileResolverFn = (profileUrl: string) => Promise<ResolvedProfileDefinition | null>;
 
 const GENERIC_TYPES = new Set(['Resource', 'DomainResource']);
 
 /**
- * The reference validator places a resource by a profile discriminator
- * through conformsTo(): it validates the resource against each slice's
- * profile and does not look at meta.profile, so an IPS Observation that
- * conforms to two entry slices' profiles matches both. Where the validation
- * session can validate, every resource at the discriminated path is held to
- * the profiles of the slices that admit its type, and those verdicts decide
- * the slice; a profile it cannot read or reach leaves the slice to the
- * approximations of the synchronous matcher. A discriminator that traverses
- * resolve() is decided the same way on the resource the reference names (CH
- * Lab-Order's section entries by the ServiceRequest profile). Keyed by the
- * invocation, the verdicts cannot leak into another validation of the same
- * parsed resource or another slicing.
+ * Places resources by profile discriminator via conformsTo() (ignoring meta.profile),
+ * including resolve() targets. Fast-path rejects conclusive local constraint violations
+ * and memoizes (resource, profile) verdicts per invocation.
  */
 export async function prepareValidatedProfileConformance(
   elements: unknown[],
@@ -55,27 +52,48 @@ export async function prepareValidatedProfileConformance(
       ? evidenceByValue.get(value)?.get(verdictKey(slice.sliceName, profiles)) : undefined } : {}),
   }));
   if (!resolveProfile || !conformsTo) return prepared;
+  const resolvedProfiles = new Map<string, Promise<ResolvedProfileDefinition | null>>();
+  const cachedResolveProfile: ProfileResolverFn = (profileUrl) => {
+    let pending = resolvedProfiles.get(profileUrl);
+    if (!pending) {
+      pending = resolveProfile(profileUrl).catch(error => { resolvedProfiles.delete(profileUrl); throw error; });
+      resolvedProfiles.set(profileUrl, pending);
+    }
+    return pending;
+  };
+  const conformanceByResource = new WeakMap<object, Map<string, Promise<ProfileConformanceVerdict>>>();
+  const cachedConformsTo = (resource: Record<string, unknown>, profile: string): Promise<ProfileConformanceVerdict> => {
+    let byProfile = conformanceByResource.get(resource);
+    if (!byProfile) { byProfile = new Map(); conformanceByResource.set(resource, byProfile); }
+    let pending = byProfile.get(profile);
+    if (!pending) {
+      pending = Promise.resolve().then(() => conformsTo(resource, profile)).catch(() => undefined);
+      byProfile.set(profile, pending);
+    }
+    return pending;
+  };
   const paths = (slicing.discriminator ?? [])
     .filter(discriminator => discriminator.type === 'profile')
     .map(discriminator => normalizeDiscriminatorPath(discriminator.path || '$this'));
-
   for (const path of paths) {
     const resolveStep = splitResolveDiscriminatorPath(path);
     if (resolveStep && (!referenceResolver || (resolveStep.remainder && resolveStep.remainder !== '$this'))) continue;
-    // The type specs naming the slice's profiles sit on the element holding the Reference.
     const specPath = resolveStep ? resolveStep.referencePath : path;
     const valuePath = resolveStep ? resolveStep.referencePath : path;
     const resources = elements
       .flatMap(element => [!valuePath || valuePath === '$this' ? element : getValueAtPath(element, valuePath) ?? []].flat())
       .map(value => (resolveStep && referenceResolver ? resolveReferenceTarget(value, referenceResolver) : value))
       .filter((value): value is Record<string, unknown> => isRecord(value) && typeof value.resourceType === 'string');
+    const seenResources = new Set<object>();
     for (const resource of resources) {
+      if (seenResources.has(resource)) continue;
+      seenResources.add(resource);
       const verdicts = validatedSlicesByValue.get(resource) ?? new Map<string, boolean>();
       const evidence = evidenceByValue.get(resource) ?? new Map<string, boolean | undefined>();
       for (const slice of slices) {
         const profiles = getTypeSpecsForDiscriminator(slice, specPath)
           .flatMap(spec => [...(spec.profile ?? []), ...(spec.targetProfile ?? [])]);
-        const verdict = await sliceVerdict(resource, profiles, resolveProfile, conformsTo, requestedFhirVersion);
+        const verdict = await sliceVerdict(resource, profiles, cachedResolveProfile, cachedConformsTo, requestedFhirVersion);
         if (verdict.value !== undefined) verdicts.set(verdictKey(slice.sliceName, profiles), verdict.value);
         evidence.set(verdictKey(slice.sliceName, profiles), verdict.evidence);
       }
@@ -90,51 +108,215 @@ function verdictKey(sliceName: string, profiles: string[]): string {
   return `${sliceName}|${[...new Set(profiles)].sort().join(' ')}`;
 }
 
-/** A slice matches when the resource conforms to one of its profiles of the resource's type. */
 async function sliceVerdict(
   resource: Record<string, unknown>,
   profiles: string[],
   resolveProfile: ProfileResolverFn,
-  conformsTo: ProfileConformanceCheck,
+  conformsTo: (resource: Record<string, unknown>, profile: string) => Promise<ProfileConformanceVerdict>,
   requestedFhirVersion: FhirVersionFamily | undefined,
 ): Promise<{ value: boolean | undefined; evidence: boolean | undefined }> {
   if (profiles.length === 0) return { value: undefined, evidence: undefined };
   let undecided = false;
   let evidenceUndecided = false;
   for (const profile of profiles) {
+    let definition: ResolvedProfileDefinition | null = null;
     let type: unknown;
     let selectedCanonicalConfirmed = false;
     try {
-      const definition = await resolveProfile(profile);
+      definition = await resolveProfile(profile);
       type = definition?.type;
       selectedCanonicalConfirmed = matchesRequestedDefinition(profile, definition, requestedFhirVersion);
-    } catch {
-      type = undefined;
-    }
-    if (typeof type !== 'string' || GENERIC_TYPES.has(type)) {
-      undecided = true;
-      evidenceUndecided = true;
-      continue;
-    }
+    } catch { definition = null; type = undefined; }
+    if (typeof type !== 'string' || GENERIC_TYPES.has(type)) { undecided = true; evidenceUndecided = true; continue; }
     const concreteResourceType = selectedCanonicalConfirmed && KNOWN_FHIR_RESOURCE_TYPES.has(type)
       && type !== 'Element' && type !== 'BackboneElement' && type !== 'Narrative';
     if (!concreteResourceType) evidenceUndecided = true;
     if (type !== resource.resourceType) continue;
-    let conforms: ProfileConformanceVerdict;
-    try {
-      conforms = await conformsTo(resource, profile);
-    } catch {
-      conforms = undefined;
-    }
+    if (definition && canTrustDefinitionForLocalReject(profile, definition, requestedFhirVersion, selectedCanonicalConfirmed)
+      && localProfileConstraintsReject(resource, definition)) continue;
+    const conforms = await conformsTo(resource, profile);
     if (conforms === true) return { value: true, evidence: concreteResourceType ? true : undefined };
     if (conforms === undefined) { undecided = true; evidenceUndecided = true; }
   }
   return { value: undecided ? undefined : false, evidence: evidenceUndecided ? undefined : false };
 }
 
+function canTrustDefinitionForLocalReject(
+  profile: string, definition: ResolvedProfileDefinition,
+  requestedFhirVersion: FhirVersionFamily | undefined, selectedCanonicalConfirmed: boolean,
+): boolean {
+  if (!definition.snapshot?.element?.length) return false;
+  if (hasRequestFamily(requestedFhirVersion)) return selectedCanonicalConfirmed;
+  if (definition.url === undefined) return true;
+  const [canonical, version, ...extra] = profile.split('|');
+  return extra.length === 0 && definition.url === canonical
+    && (version === undefined || (Boolean(version) && definition.version === version));
+}
+
+/**
+ * Conclusive local rejection using unsliced cardinality, fixed/pattern values,
+ * and direct required slices. Never skips conformsTo unless a local violation
+ * guarantees non-conformance.
+ */
+function localProfileConstraintsReject(resource: Record<string, unknown>, definition: ResolvedProfileDefinition): boolean {
+  const elements = definition.snapshot?.element;
+  const root = elements?.[0]?.path;
+  if (!elements?.length || !root || root !== resource.resourceType) return false;
+  const requiredSlices = new Map<string, { min: number; path: string; sliceElement: ElementDefinition; children: ElementDefinition[] }>();
+  for (let index = 0; index < elements.length; index++) {
+    const element = elements[index];
+    if (!element?.path || (element.path !== root && !element.path.startsWith(`${root}.`))) continue;
+    const id = element.id ?? element.path;
+    if (!id.includes(':')) {
+      const segments = segmentsBelow(root, element.path);
+      if (hasIntermediateChoice(segments)) continue;
+      if ((index > 0 && violatesCardinality([resource], segments, element))
+        || violatesFixedOrPattern([resource], segments, element)) return true;
+      continue;
+    }
+    const directSlice = parseDirectSliceId(id, root);
+    if (!directSlice) continue;
+    if (directSlice.isSliceRoot) {
+      if ((element.min ?? 0) >= 1) requiredSlices.set(id, { min: element.min!, path: element.path, sliceElement: element, children: [] });
+    } else requiredSlices.get(directSlice.sliceRootId)?.children.push(element);
+  }
+  for (const slice of requiredSlices.values()) {
+    const sliceSegments = segmentsBelow(root, slice.path);
+    if (sliceSegments.length === 0 || hasIntermediateChoice(sliceSegments)) continue;
+    const constrainedChildren = slice.children.filter(child =>
+      Boolean(localConstraintOf(child)) || (child.min ?? 0) > 0 || isFiniteMax(child.max));
+    if (!localConstraintOf(slice.sliceElement) && constrainedChildren.length === 0) continue;
+    const sliceProp = sliceSegments[sliceSegments.length - 1];
+    for (const parent of recordNodesAt([resource], sliceSegments.slice(0, -1))) {
+      const items = children(parent, sliceProp);
+      if (items.length === 0 && hasSidecarOnly(parent, sliceProp)) continue;
+      let matching = 0;
+      for (const item of items) {
+        if (itemSatisfiesLocalSlice(item, slice.path, slice.sliceElement, constrainedChildren) && ++matching >= slice.min) break;
+      }
+      if (matching < slice.min) return true;
+    }
+  }
+  return false;
+}
+
+function parseDirectSliceId(id: string, root: string): { isSliceRoot: boolean; sliceRootId: string } | null {
+  if (!id.startsWith(`${root}.`)) return null;
+  const parts = id.split('.');
+  let sliceIndex = -1;
+  for (let i = 1; i < parts.length; i++) {
+    if (!parts[i].includes(':')) continue;
+    if (sliceIndex !== -1) return null;
+    sliceIndex = i;
+  }
+  return sliceIndex === -1 ? null : { isSliceRoot: sliceIndex === parts.length - 1, sliceRootId: parts.slice(0, sliceIndex + 1).join('.') };
+}
+
+function itemSatisfiesLocalSlice(
+  item: unknown, slicePath: string, sliceElement: ElementDefinition, constrainedChildren: ElementDefinition[],
+): boolean {
+  const rootConstraint = localConstraintOf(sliceElement);
+  if (rootConstraint && !valueMatchesLocalConstraint(item, rootConstraint)) return false;
+  if (constrainedChildren.length === 0 || !isRecord(item)) return true;
+  for (const child of constrainedChildren) {
+    if (!child.path.startsWith(`${slicePath}.`)) continue;
+    const relative = segmentsBelow(slicePath, child.path);
+    if (relative.length === 0 || hasIntermediateChoice(relative)) continue;
+    if (violatesCardinality([item], relative, child) || violatesFixedOrPattern([item], relative, child)) return false;
+  }
+  return true;
+}
+
+function localConstraintOf(element: ElementDefinition): { kind: 'fixed' | 'pattern'; key: string; value: unknown } | undefined {
+  const fixed = extractFixedEntry(element);
+  if (fixed) return { kind: 'fixed', key: fixed.key, value: fixed.value };
+  const pattern = extractPatternEntry(element);
+  return pattern ? { kind: 'pattern', key: pattern.key, value: pattern.value } : undefined;
+}
+
+function valueMatchesLocalConstraint(value: unknown, constraint: { kind: 'fixed' | 'pattern'; key: string; value: unknown }): boolean {
+  if (constraint.kind === 'fixed') return valueMatchesFixedConstraint(value, constraint.value, constraint.key);
+  return constraint.key === 'patternCanonical' ? canonicalValuesMatch(value, constraint.value) : matchesPattern(value, constraint.value);
+}
+
+function violatesCardinality(roots: Record<string, unknown>[], segments: string[], element: ElementDefinition): boolean {
+  const min = element.min ?? 0;
+  const max = element.max === undefined || element.max === '*' ? Infinity : Number(element.max);
+  const checkMax = Number.isFinite(max);
+  const name = segments[segments.length - 1];
+  if ((min <= 0 && !checkMax) || !name) return false;
+  return recordNodesAt(roots, segments.slice(0, -1)).some(parent => {
+    const count = occurrences(parent, name);
+    return count < min || (checkMax && count > max);
+  });
+}
+
+function violatesFixedOrPattern(roots: Record<string, unknown>[], segments: string[], element: ElementDefinition): boolean {
+  const constraint = localConstraintOf(element);
+  if (!constraint) return false;
+  const values = segments.length === 0
+    ? roots
+    : recordNodesAt(roots, segments.slice(0, -1)).flatMap(parent => children(parent, segments[segments.length - 1]));
+  return values.some(value => !valueMatchesLocalConstraint(value, constraint));
+}
+
+function isFiniteMax(max: string | undefined): boolean {
+  return max !== undefined && max !== '*' && Number.isFinite(Number(max));
+}
+
+function segmentsBelow(root: string, path: string): string[] {
+  return path === root ? [] : path.slice(root.length + 1).split('.');
+}
+
+function hasIntermediateChoice(segments: string[]): boolean {
+  return segments.slice(0, -1).some(segment => segment.endsWith('[x]'));
+}
+
+function recordNodesAt(roots: Record<string, unknown>[], segments: string[]): Record<string, unknown>[] {
+  return segments.reduce<Record<string, unknown>[]>((current, segment) =>
+    current.flatMap(parent => children(parent, segment).filter(isRecord)), roots);
+}
+
+function children(parent: Record<string, unknown>, name: string): unknown[] {
+  if (name.endsWith('[x]')) {
+    const base = name.slice(0, -'[x]'.length);
+    return Object.entries(parent)
+      .filter(([key, value]) => value != null && isConcreteChoiceProperty(key, base))
+      .flatMap(([, value]) => (Array.isArray(value) ? value : [value]));
+  }
+  const value = parent[name];
+  return value == null ? [] : Array.isArray(value) ? value : [value];
+}
+
+function hasSidecarOnly(parent: Record<string, unknown>, name: string): boolean {
+  if (!name.endsWith('[x]')) return parent[`_${name}`] != null;
+  const base = name.slice(0, -'[x]'.length);
+  return Object.keys(parent).some(key => key.startsWith('_') && isConcreteChoiceProperty(key.slice(1), base) && parent[key] != null);
+}
+
+function occurrences(parent: Record<string, unknown>, name: string): number {
+  if (!name.endsWith('[x]')) return propertyOccurrenceCount(parent, name);
+  const base = name.slice(0, -'[x]'.length);
+  const concreteKeys = new Set<string>();
+  for (const key of Object.keys(parent)) {
+    const candidate = key.startsWith('_') ? key.slice(1) : key;
+    if (isConcreteChoiceProperty(candidate, base)) concreteKeys.add(candidate);
+  }
+  let count = 0;
+  for (const key of concreteKeys) count += propertyOccurrenceCount(parent, key);
+  return count;
+}
+
+function propertyOccurrenceCount(parent: Record<string, unknown>, key: string): number {
+  const direct = parent[key], sidecar = parent[`_${key}`];
+  return Math.max(
+    direct == null ? 0 : Array.isArray(direct) ? direct.length : 1,
+    sidecar == null ? 0 : Array.isArray(sidecar) ? sidecar.length : 1,
+  );
+}
+
 export function matchesRequestedDefinition(
-  profile: string,
-  definition: Partial<Pick<StructureDefinition, 'url' | 'version' | 'fhirVersion'>> | null,
+  profile: string, definition: Partial<Pick<StructureDefinition, 'url' | 'version' | 'fhirVersion'>> | null,
   requestedFhirVersion: FhirVersionFamily | undefined,
 ): boolean {
   try {
@@ -146,19 +328,15 @@ export function matchesRequestedDefinition(
     if (publication === undefined) return true;
     if (typeof publication !== 'string' || !/^[456]\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(publication)) return false;
     return fhirVersionFamily({ fhirVersion: publication } as unknown as StructureDefinition) === requestedFhirVersion;
-  } catch {
-    return false;
-  }
+  } catch { return false; }
 }
 
 function hasRequestFamily(version: FhirVersionFamily | undefined): version is FhirVersionFamily {
   return version === 'R4' || version === 'R5' || version === 'R6';
 }
 
-/** The resource a Reference (or a canonical string) names, as the matcher resolves it. */
 function resolveReferenceTarget(value: unknown, resolver: ReferenceResolver): unknown {
-  const reference = isRecord(value) && typeof value.reference === 'string' ? value.reference
-    : typeof value === 'string' ? value : null;
+  const reference = isRecord(value) && typeof value.reference === 'string' ? value.reference : typeof value === 'string' ? value : null;
   if (!reference) return null;
   try { return resolver(reference) ?? null; } catch { return null; }
 }

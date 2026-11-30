@@ -27,6 +27,7 @@ import {
 export const PERSISTENT_INDEX_VERSION = 8; // Bumped: v8 keeps canonicals of every older release discoverable
 const MAX_INDEX_BYTES = 64 * 1024 * 1024;
 const MAX_INDEX_PROFILES = 1_000_000;
+const MANIFEST_READ_CONCURRENCY = 4;
 
 interface PackageIndexEntry {
     name: string;
@@ -96,18 +97,13 @@ async function getPackageManifestHashes(sourcePath: string): Promise<Map<string,
     const manifestHashes = new Map<string, string | null>();
 
     try {
-        const entries = await fs.readdir(sourcePath, { withFileTypes: true });
-
-        for (const entry of entries) {
-            if (entry.isDirectory() && entry.name !== 'node_modules') {
-                const manifestPath = path.join(sourcePath, entry.name, 'package', 'package.json');
-                try {
-                    const manifest = await fs.readFile(manifestPath);
-                    const manifestHash = createHash('sha256').update(manifest).digest('hex');
-                    manifestHashes.set(entry.name, manifestHash);
-                } catch {
-                    manifestHashes.set(entry.name, null);
-                }
+        const entries = (await fs.readdir(sourcePath, { withFileTypes: true }))
+            .filter(entry => (entry.isDirectory() || entry.isSymbolicLink()) && entry.name !== 'node_modules');
+        for (let offset = 0; offset < entries.length; offset += MANIFEST_READ_CONCURRENCY) {
+            const batch = entries.slice(offset, offset + MANIFEST_READ_CONCURRENCY);
+            const hashes = await Promise.all(batch.map(({ name }) => readManifestHash(sourcePath, name)));
+            for (const [index, entry] of batch.entries()) {
+                manifestHashes.set(entry.name, hashes[index]);
             }
         }
     } catch (error: unknown) {
@@ -115,6 +111,15 @@ async function getPackageManifestHashes(sourcePath: string): Promise<Map<string,
     }
 
     return manifestHashes;
+}
+
+async function readManifestHash(sourcePath: string, name: string): Promise<string | null> {
+    try {
+        const manifest = await fs.readFile(path.join(sourcePath, name, 'package', 'package.json'));
+        return createHash('sha256').update(manifest).digest('hex');
+    } catch {
+        return null;
+    }
 }
 
 /**

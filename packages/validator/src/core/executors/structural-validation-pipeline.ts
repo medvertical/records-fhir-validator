@@ -1,6 +1,11 @@
 import { BoundedLruCache } from '../../cache/bounded-lru-cache.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { validateCapabilityStatementSearchParams } from '../../validators/capability-statement-rules.js';
+import { validateSearchParameter } from '../../validators/search-parameter-validator.js';
+import { validateAdditionalResourceDefinition } from './additional-resource-definition-rule.js';
+import { validateCanonicalTargetProfiles } from '../../validators/sd-meta-rules.js';
+import { validateSdContentReferenceProfiles } from '../../validators/content-reference-profile-validator.js';
+import type { LaunchContextMap } from '../../validators/questionnaire-sdc-expressions.js';
 import { validateChoiceTypeProperties } from '../../validators/choice-type-property-validator.js';
 import type { TerminologyResolutionConfig } from '../../validators/valueset-validator.js';
 import { ContentReferenceElementsCache } from '../content-reference-elements.js';
@@ -41,6 +46,7 @@ export interface StructuralValidationContext {
   getValueAtPath?: StructuralValueAtPath;
   contextQuestionnaire?: unknown;
   enclosingBundle?: Record<string, unknown>;
+  launchContext?: LaunchContextMap;
   settings?: unknown;
   referenceResolver?: ((reference: string) => unknown) | null;
 }
@@ -77,7 +83,7 @@ export class StructuralValidationPipeline {
     let { structureDef, profiles, getValueAtPath, settings, fhirVersion } = ctx;
     const profileUrl = ctx.profileUrl || profiles?.[0];
 
-    this.configureMustSupportSeverity(settings);
+    const mustSupportSeverity = this.resolveMustSupportSeverity(settings);
     if (typeof resource.resourceType !== 'string' || resource.resourceType.length === 0) {
       throw new Error(
         `Invalid resource in validation context. Context keys: ${Object.keys(ctx).join(', ')}`,
@@ -127,6 +133,7 @@ export class StructuralValidationPipeline {
         fhirVersion: fhirVersion || 'R4',
         deps: this.createSnapshotValidationDeps(),
         resolveReference: ctx.referenceResolver ?? undefined,
+        mustSupportSeverity,
       }));
     }
 
@@ -134,17 +141,26 @@ export class StructuralValidationPipeline {
     issues.push(...this.validateResourceIdAndArrays(
       resource,
       ctx.contextQuestionnaire,
-      { warnOnUnresolvedQuestionnaireReference: true, enclosingBundle: ctx.enclosingBundle, forPublication: typeof ctx.settings === 'object' && ctx.settings !== null
+      { warnOnUnresolvedQuestionnaireReference: true, enclosingBundle: ctx.enclosingBundle, launchContext: ctx.launchContext, forPublication: typeof ctx.settings === 'object' && ctx.settings !== null
         && 'forPublication' in ctx.settings && ctx.settings.forPublication === true },
       fhirVersion || 'R4',
     ));
 
     if (structureDef) {
+      const resourceTypeName = typeof resource.resourceType === 'string' ? resource.resourceType : '';
       issues.push(...validateChoiceTypeProperties(resource, structureDef));
+      issues.push(...await validateAdditionalResourceDefinition(
+        resource,
+        structureDef,
+        resourceTypeName,
+        fhirVersion || 'R4',
+        this.sdLoader,
+      ));
     }
 
     issues.push(...await this.validateCompliesWith(resource, fhirVersion || 'R4'));
     issues.push(...await validateCapabilityStatementSearchParams(resource, fhirVersion || 'R4'));
+    issues.push(...await validateSearchParameter(resource, fhirVersion || 'R4', this.sdLoader));
     return issues;
   }
 
@@ -168,7 +184,7 @@ export class StructuralValidationPipeline {
   validateResourceIdAndArrays(
     resource: StructuralResource,
     contextQuestionnaire?: unknown,
-    options: { warnOnUnresolvedQuestionnaireReference?: boolean; enclosingBundle?: Record<string, unknown>; forPublication?: boolean } = {},
+    options: { warnOnUnresolvedQuestionnaireReference?: boolean; enclosingBundle?: Record<string, unknown>; launchContext?: LaunchContextMap; forPublication?: boolean } = {},
     fhirVersion: 'R4' | 'R5' | 'R6' = 'R4',
   ): ValidationIssue[] {
     return validateResourceSanity(
@@ -192,7 +208,13 @@ export class StructuralValidationPipeline {
     fhirVersion: 'R4' | 'R5' | 'R6' = 'R4',
   ): Promise<ValidationIssue[]> {
     if (!isObjectRecord(resource) || resource.resourceType !== 'StructureDefinition') return [];
-    return this.validators.compliesWith.validate(resource, fhirVersion);
+    const sd = resource as unknown as StructureDefinition;
+    const [compliesWith, canonicalTargets, crpIssues] = await Promise.all([
+      this.validators.compliesWith.validate(resource, fhirVersion),
+      validateCanonicalTargetProfiles(sd, fhirVersion, this.sdLoader),
+      validateSdContentReferenceProfiles(sd, fhirVersion, this.sdLoader),
+    ]);
+    return [...compliesWith, ...canonicalTargets, ...crpIssues];
   }
 
   private normalizeValidationInput(
@@ -201,38 +223,25 @@ export class StructuralValidationPipeline {
   ): { resource: StructuralResource; ctx: StructuralValidationContext } {
     let resource: unknown = resourceOrContext;
     let ctx = context;
-
     if (!ctx && isStructuralValidationContext(resourceOrContext)) {
       ctx = resourceOrContext;
       resource = resourceOrContext.resource;
     }
-
     if (!isObjectRecord(resource)) throw new Error('Resource not provided or not an object');
     if (!ctx) throw new Error('Validation context not provided');
-
     return { resource, ctx };
   }
 
-  private configureMustSupportSeverity(settings: unknown): void {
-    const severity = isObjectRecord(settings) && settings.validationStrictness === 'strict'
-      ? 'warning'
-      : 'information';
-    this.validators.cardinality.setMustSupportSeverity(severity);
-    this.validators.mustSupport.setMustSupportSeverity(severity);
+  private resolveMustSupportSeverity(settings: unknown): 'warning' | 'information' {
+    return isObjectRecord(settings) && settings.validationStrictness === 'strict' ? 'warning' : 'information';
   }
 
-  /**
-   * The loader answers `null` for a profile that is not there, so a throw means
-   * something else failed. Both used to collapse into "no profile", which skips
-   * every snapshot-based check below without a trace.
-   */
   private async loadStructureDefinition(
     resource: StructuralResource,
     profileUrl: string | undefined,
     fhirVersion: 'R4' | 'R5' | 'R6',
   ): Promise<{ structureDef: StructureDefinition | null; loadFailure?: ValidationIssue }> {
-    const profileUrlToUse = profileUrl
-      || `http://hl7.org/fhir/StructureDefinition/${String(resource.resourceType)}`;
+    const profileUrlToUse = profileUrl || `http://hl7.org/fhir/StructureDefinition/${String(resource.resourceType)}`;
     try {
       return { structureDef: await this.sdLoader.loadProfile(profileUrlToUse, fhirVersion) };
     } catch (error: unknown) {
@@ -260,6 +269,7 @@ export class StructuralValidationPipeline {
       bundleValidator: this.validators.bundle,
       questionnaireValidator: this.validators.questionnaire,
       contentReferenceElementsCache: this.contentReferenceElementsCache,
+      sdLoader: this.sdLoader,
       loadStructureDefinition: (url: string, version: 'R4' | 'R5' | 'R6') => this.sdLoader.loadProfile(url, version),
       loadReferencedProfile: typeof this.sdLoader.loadReferencedProfile === 'function'
         ? (url: string, source: ProfileReferenceSource, version: 'R4' | 'R5' | 'R6') =>

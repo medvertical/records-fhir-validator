@@ -11,6 +11,10 @@ import { withIssuesSchemaVersion } from './issue-schema-version.js';
 import { attachAppliedProfile } from './multi-aspect-contained-validation.js';
 import type { AspectResult } from './multi-aspect-types.js';
 import { createValidationErrorIssue } from './validation-utils.js';
+import {
+  applyValidationPackIssuePolicies,
+  type ValidationPackPolicyConfig,
+} from '../validation-pack/validation-pack-policy.js';
 
 interface MultiAspectRunnerOptions {
   advisorRules: AdvisorRule[];
@@ -23,6 +27,7 @@ interface MultiAspectRunnerOptions {
   profileUrl: string;
   strictness: Parameters<typeof applyStrictnessByIssueAspect>[1];
   throwIfStopped: () => void;
+  validationPackPolicy?: ValidationPackPolicyConfig;
 }
 
 /** Apply the common stop, policy, schema, timing, and failure contract for one aspect. */
@@ -39,9 +44,11 @@ export function createMultiAspectRunner(options: MultiAspectRunnerOptions) {
       profileUrl,
       strictness,
       throwIfStopped,
+      validationPackPolicy,
     } = options;
     throwIfStopped();
-    const aspectStart = Date.now();
+    // Elapsed times must remain valid when the host adjusts its wall clock.
+    const aspectStart = performance.now();
     try {
       const returned = await validate();
       const validated = returned.map(issue => attachAppliedProfile(issue, profileUrl));
@@ -53,14 +60,16 @@ export function createMultiAspectRunner(options: MultiAspectRunnerOptions) {
       }));
       throwIfStopped();
       const afterStrictness = applyStrictnessByIssueAspect(rawIssues, strictness, aspectSeverityFor, name);
-      const governed = applyAdvisorRules(afterStrictness, advisorRules);
+      const packGoverned = applyValidationPackIssuePolicies(afterStrictness, validationPackPolicy);
+      const governed = applyAdvisorRules(packGoverned.resultIssues, advisorRules);
+      const suppressedByPack = packGoverned.evidenceIssues.filter(issue => issue.disposition === 'suppressed');
       throwIfStopped();
       const issues = withIssuesSchemaVersion(
         applyPublicationEscalation(governed.resultIssues, forPublication),
         fhirVersion,
       );
       const evidenceIssues = withIssuesSchemaVersion(
-        applyPublicationEscalation(governed.evidenceIssues, forPublication),
+        applyPublicationEscalation([...suppressedByPack, ...governed.evidenceIssues], forPublication),
         fhirVersion,
       );
       throwIfStopped();
@@ -69,7 +78,7 @@ export function createMultiAspectRunner(options: MultiAspectRunnerOptions) {
         aspect: name,
         issues,
         evidenceIssues,
-        validationTime: Date.now() - aspectStart,
+        validationTime: performance.now() - aspectStart,
         isValid: issues.every(issue => issue.severity !== 'error' && issue.severity !== 'fatal'),
       });
     } catch (error: unknown) {
@@ -81,7 +90,7 @@ export function createMultiAspectRunner(options: MultiAspectRunnerOptions) {
           [createValidationErrorIssue(name, 'internal-error', message)],
           fhirVersion,
         ),
-        validationTime: Date.now() - aspectStart,
+        validationTime: performance.now() - aspectStart,
         isValid: false,
       });
     }

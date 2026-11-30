@@ -46,8 +46,8 @@ async function scanUncached(directory: string): Promise<FallbackInventory> {
     const boundary = await fs.realpath(directory);
     const filenames = await listCandidateFiles(directory);
     const profiles: ProfileDescriptor[] = [];
-    for (let offset = 0; offset < filenames.length; offset += 8) {
-      const chunk = filenames.slice(offset, offset + 8);
+    for (let offset = 0; offset < filenames.length; offset += 48) {
+      const chunk = filenames.slice(offset, offset + 48);
       const results = await Promise.all(chunk.map(filename => readProfileFileIdentityResult(directory, filename, boundary)));
       for (const [position, filename] of chunk.entries()) {
         const result = results[position];
@@ -70,8 +70,8 @@ async function scan(directory: string): Promise<{ status: 'read'; inventory: Ext
     const filenames = await listCandidateFiles(directory);
     const profiles: ProfileDescriptor[] = [];
     const files: FileStamp[] = [];
-    for (let offset = 0; offset < filenames.length; offset += 8) {
-      const chunk = filenames.slice(offset, offset + 8);
+    for (let offset = 0; offset < filenames.length; offset += 48) {
+      const chunk = filenames.slice(offset, offset + 48);
       const results = await Promise.all(chunk.map(filename => readProfileFileIdentityWithSignature(directory, filename, boundary)));
       for (const [position, filename] of chunk.entries()) {
         const result = results[position];
@@ -96,8 +96,8 @@ async function matchesCatalog(directory: string, entry: CatalogEntry): Promise<b
     if (boundary !== entry.inventory.boundary || await readDirectorySignature(boundary) !== entry.directorySignature) return false;
     const filenames = await listCandidateFiles(directory);
     if (filenames.length !== entry.files.length) return false;
-    for (let offset = 0; offset < filenames.length; offset += 16) {
-      const chunk = filenames.slice(offset, offset + 16);
+    for (let offset = 0; offset < filenames.length; offset += 64) {
+      const chunk = filenames.slice(offset, offset + 64);
       const signatures = await Promise.all(chunk.map(async filename => {
         const file = await fs.realpath(path.join(directory, filename));
         const stats = await fs.stat(file, { bigint: true });

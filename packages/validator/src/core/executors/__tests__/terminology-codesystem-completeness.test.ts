@@ -11,6 +11,7 @@ const unknown: CodeSystemValidationResult[] = [
   { valid: true, reason: 'remote-budget-exhausted' },
   { valid: true, reason: 'national-extension-unverified' },
   { valid: true, reason: 'delegation-disabled' },
+  { valid: true, reason: 'snapshot-unavailable' },
 ];
 const resultIssues = (result: CodeSystemValidationResult, version?: string) =>
   buildCodeSystemResultIssues({ ...coding, ...(version ? { version } : {}) }, result,

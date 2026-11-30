@@ -46,13 +46,26 @@ async function fixture() {
   settings.terminologyResolution = { ...settings.terminologyResolution, strategy: 'local-only',
     serverDelegation: { expandValueSets: false, validateCodes: false, cacheResults: true, cacheTTLSeconds: 3600 } };
   await validator.configureTerminologyResolution(settings.terminologyResolution);
-  return async (api: 'single' | 'multi', code: string) => {
-    const coding = { system: 'http://unitsofmeasure.org', code };
+  return async (api: 'single' | 'multi', code: string,
+    editions: { defaultVersion?: string; codingVersion?: string; quantityVersion?: string } = {}) => {
+    settings.terminologyResolution = { ...settings.terminologyResolution,
+      defaultCodeSystemVersions: editions.defaultVersion === undefined ? undefined
+        : { 'http://unitsofmeasure.org': editions.defaultVersion } };
+    await validator.configureTerminologyResolution(settings.terminologyResolution);
+    const quantity = { system: 'http://unitsofmeasure.org', code };
+    const coding = { ...quantity, ...(editions.codingVersion === undefined ? {} : { version: editions.codingVersion }) };
     const resource = { resourceType: 'Observation', code: { coding: [coding] },
-      valueQuantity: { ...coding, value: 1 }, referenceRange: [{ low: { ...coding, value: 0 } }] };
-    if (api === 'single') return { issues: await validator.validate(resource, profileUrl, 'R4', settings) };
+      valueQuantity: { ...quantity, value: 1, ...(editions.quantityVersion === undefined ? {} : { version: editions.quantityVersion }) },
+      referenceRange: [{ low: { ...quantity, value: 0 } }] };
+    const original = JSON.stringify(resource);
+    if (api === 'single') {
+      const issues = await validator.validate(resource, profileUrl, 'R4', settings);
+      expect(JSON.stringify(resource)).toBe(original);
+      return { issues };
+    }
     const result = await validator.validateAspects(resource, { aspects: ['terminology'], fhirVersion: 'R4',
       profileUrl, profileSources: ['explicit-run'], settings });
+    expect(JSON.stringify(resource)).toBe(original);
     return { issues: result.aspects.flatMap(aspect => aspect.issues), isValid: result.isValid };
   };
 }
@@ -69,6 +82,33 @@ function parserFault(mode: 'unavailable' | 'throws' | 'error-status' | 'malforme
 
 describe('public UCUM completeness', () => {
   for (const api of ['single', 'multi'] as const) {
+    it(`${api} accepts 2.2 units in Coding and Quantity without rewriting inputs`, async () => {
+      const validate = await fixture();
+      for (const code of ['[NTU]', '[FNU]', '[NTU]/mL', '[FNU]{water sample}']) {
+        const result = await validate(api, code, { defaultVersion: '2.2', codingVersion: '2.2' });
+        expect(result.issues.filter(issue => ['terminology-code-invalid', 'terminology-ucum-unverified'].includes(issue.code ?? '')))
+          .toEqual([]);
+      }
+    });
+
+    it(`${api} keeps unsupported editions incomplete, honours explicit Coding.version, and resets defaults`, async () => {
+      const validate = await fixture();
+      const unsupported = await validate(api, 'mgDL', { defaultVersion: '2.1' });
+      expect(unsupported.issues.filter(issue => issue.code === 'terminology-ucum-unverified').map(issue => issue.path).sort())
+        .toEqual([...paths].sort());
+      expect(unsupported.issues.some(issue => issue.code === 'terminology-code-invalid')).toBe(false);
+      const mixed = await validate(api, '[NTU]', { defaultVersion: '2.2', codingVersion: '2.1' });
+      expect(mixed.issues.filter(issue => issue.code === 'terminology-ucum-unverified').map(issue => issue.path))
+        .toEqual([paths[0]]);
+      expect(mixed.issues.some(issue => issue.code === 'terminology-code-invalid')).toBe(false);
+      const explicit = await validate(api, '[NTU]', { defaultVersion: '2.1', codingVersion: '2.2' });
+      expect(explicit.issues.filter(issue => issue.code === 'terminology-ucum-unverified').map(issue => issue.path).sort())
+        .toEqual(paths.slice(1).sort());
+      const reset = await validate(api, '[NTU]', { quantityVersion: '2.1' });
+      expect(reset.issues.filter(issue => ['terminology-code-invalid', 'terminology-ucum-unverified'].includes(issue.code ?? '')))
+        .toEqual([]);
+    });
+
     it(`${api} accepts proved units and rejects invalid units at every path`, async () => {
       const validate = await fixture();
       expect((await validate(api, 'mg/dL')).issues.filter(issue => ['error', 'fatal'].includes(issue.severity))).toEqual([]);

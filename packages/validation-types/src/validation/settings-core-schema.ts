@@ -55,6 +55,8 @@ export const PackageDownloadConfigSchema = z.object({
     workspaceModules: WorkspaceValidationModulesSchema.optional(),
     versionPolicy: z.enum(['prefer-stable', 'prefer-latest']),
     pinnedVersions: z.record(z.string(), z.string()),
+    // Workspace entry versions must not replace an authored package dependency.
+    rootPackagePins: z.array(z.string().min(1).max(255).regex(/^[a-z0-9][a-z0-9._-]*$/)).max(512).optional(),
     serverBindings: z.array(z.object({
         packageId: z.string().min(1).max(255).regex(/^[a-z0-9][a-z0-9._-]*$/),
         version: z.string().min(1).max(100).regex(/^[0-9A-Za-z][0-9A-Za-z.+_-]*$/),
@@ -68,6 +70,7 @@ export const PackageDownloadConfigSchema = z.object({
     workspaceTemplates: z.array(z.object({
         id: z.string().min(1).max(80),
         revision: z.string().min(1).max(80),
+        edition: z.string().min(1).max(80).optional(),
         modules: z.array(z.string().max(80)).max(32),
         packages: z.record(z.string(), z.string()),
     })).max(32).optional(),
@@ -140,6 +143,7 @@ export const AdvisorRuleSchema = z.object({
     match: z.object({
         code: z.union([z.string(), z.array(z.string())]).optional(),
         path: z.union([z.string(), z.array(z.string())]).optional(),
+        pathRegex: z.union([z.string(), z.array(z.string())]).optional(),
         message: z.string().optional(),
         messageRegex: z.union([z.string(), z.array(z.string())]).optional(),
         aspect: z.union([z.string(), z.array(z.string())]).optional(),

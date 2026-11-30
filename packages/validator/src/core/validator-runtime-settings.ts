@@ -50,6 +50,8 @@ export function buildTerminologyResolutionConfig(settings: ValidationSettings): 
       : 'local-only',
     serverUrl: settings.terminologyResolution?.snapshot ? undefined : primaryTerminologyServer?.url,
     defaultCodeSystemVersions: settings.terminologyResolution?.defaultCodeSystemVersions,
+    displayLanguage: settings.terminologyResolution?.displayLanguage,
+    usageContexts: settings.terminologyResolution?.usageContexts,
     auth: primaryTerminologyServer?.authConfig,
     servers: (settings.terminologyResolution?.snapshot ? [] : settings.terminologyServers || []).map(server => ({
       id: server.id,

@@ -4,10 +4,13 @@ import type { StructureDefinitionLoader } from './structure-definition-loader.js
 import type { SnapshotGenerator } from './snapshot-generator.js';
 import { buildBundleDocumentContextIssues, type BundleDocumentContextChildResult } from './bundle-document-context.js';
 import { loadProfileWithSnapshot } from './profile-loader-utils.js';
-import { getBundleEntryRequiredProfile } from './bundle-entry-slice-definitions.js';
+import { getBundleEntryAlternativeProfiles, getBundleEntryRequiredProfile } from './bundle-entry-slice-definitions.js';
+import { validateSingleEntryAlternativeProfiles } from './bundle-entry-alternative-profiles.js';
 import { isFhirResource, type FhirResource } from './fhir-resource.js';
 import { validateBundleCompositionTargets } from './bundle-composition-target-validation.js';
 import { getDeclaredProfiles } from './declared-profile-utils.js';
+import type { SupportingResourceRegistry } from './supporting-resource-registry.js';
+import { getImplementationGuideGlobalProfile } from './implementation-guide-conformance.js';
 import {
   createBundleEntryValidationFailureIssue,
   mapBundleEntryIssues,
@@ -18,6 +21,8 @@ export interface BundleEntryValidationDeps {
   profileCache: ProfileCache;
   snapshotGenerator: SnapshotGenerator;
   maxDepth: number;
+  bundleProfileUrl?: string;
+  supportingResources?: SupportingResourceRegistry;
   structuralExecutor: {
     validateResourceIdAndArrays(resource: FhirResource, contextQuestionnaire?: unknown,
       options?: { enclosingBundle?: Record<string, unknown> }): ValidationIssue[];
@@ -46,7 +51,8 @@ export async function validateBundleEntryResources(
   const entries = Array.isArray(bundle.entry) ? bundle.entry : [];
   if (entries.length === 0) return out;
 
-  const bundleProfileUrl = getDeclaredProfile(bundle)
+  const bundleProfileUrl = deps.bundleProfileUrl
+    ?? getDeclaredProfile(bundle)
     ?? 'http://hl7.org/fhir/StructureDefinition/Bundle';
   const bundleStructureDef = await loadProfileWithSnapshot(
     deps.sdLoader,
@@ -62,17 +68,31 @@ export async function validateBundleEntryResources(
     if (!isFhirResource(entryResource)) continue;
 
     // Let the nested validator infer profiles so it retains code-inferred provenance.
-    const profileUrl = getDeclaredProfile(entryResource) || getBundleEntryRequiredProfile(
+    const declaredProfile = getDeclaredProfile(entryResource);
+    const alternativeProfiles = declaredProfile
+      ? []
+      : getBundleEntryAlternativeProfiles(entryResource.resourceType, bundleStructureDef);
+    let profileUrl = declaredProfile || getBundleEntryRequiredProfile(
       { entryResource, resourceType: entryResource.resourceType },
       bundleStructureDef,
-    ) || undefined;
+    ) || getImplementationGuideGlobalProfile(entryResource.resourceType, deps.supportingResources) || undefined;
 
     let entryIssues: ValidationIssue[];
     try {
       entryIssues = [];
-      const profiles = [...new Set([profileUrl, ...getDeclaredProfiles(entryResource)])];
-      for (const [index, profile] of profiles.entries()) {
-        entryIssues.push(...await deps.validateResource(entryResource, profile, fhirVersion, index > 0));
+      if (alternativeProfiles.length > 1) {
+        const outcome = await validateSingleEntryAlternativeProfiles({
+          resourceType: entryResource.resourceType,
+          alternativeProfiles,
+          validateProfile: p => deps.validateResource(entryResource, p, fhirVersion, false),
+        });
+        profileUrl = outcome.profileUrl;
+        entryIssues.push(...outcome.issues);
+      } else {
+        const profiles = [...new Set([profileUrl, ...getDeclaredProfiles(entryResource)])];
+        for (const [index, profile] of profiles.entries()) {
+          entryIssues.push(...await deps.validateResource(entryResource, profile, fhirVersion, index > 0));
+        }
       }
       entryIssues.push(...deps.structuralExecutor.validateResourceIdAndArrays(entryResource, undefined, { enclosingBundle: bundle }));
       if (entryResource.resourceType === 'Bundle' && recursionDepth + 1 < deps.maxDepth) {

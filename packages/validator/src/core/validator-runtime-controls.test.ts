@@ -60,6 +60,7 @@ function createHarness() {
   };
   const valuesetValidator = { prewarmValueSet: vi.fn(async () => null) };
   const anomalyDetector = { detect: vi.fn(() => [{ type: 'duplicate' }]) };
+  const slicingValidator = { clearPreparationCaches: vi.fn() };
   const profileWarmupCoordinator = { reset: vi.fn() };
   const components = {
     sdLoader,
@@ -70,6 +71,7 @@ function createHarness() {
     sdFHIRPathExecutor,
     valuesetValidator,
     anomalyDetector,
+    slicingValidator,
   } as unknown as RecordsValidatorComponents;
 
   return {
@@ -85,6 +87,7 @@ function createHarness() {
     sdFHIRPathExecutor,
     valuesetValidator,
     anomalyDetector,
+    slicingValidator,
     profileWarmupCoordinator,
     questionnaire,
   };
@@ -165,6 +168,7 @@ describe('ValidatorRuntimeControls', () => {
     expect(harness.profileWarmupCoordinator.reset).toHaveBeenCalledOnce();
     expect(harness.profileAdministration.evictProfile).toHaveBeenCalledWith('profile-a', 'R4');
     expect(harness.profileAdministration.setPinnedCanonicals).toHaveBeenCalledWith(pins);
+    expect(harness.slicingValidator.clearPreparationCaches).toHaveBeenCalledTimes(4);
     expect(harness.controls.getPinnedCanonicalCount()).toBe(1);
     expect(harness.controls.getPinnedCanonicalFingerprint()).toEqual({
       count: 1,

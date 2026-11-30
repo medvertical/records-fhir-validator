@@ -105,6 +105,10 @@ export function createProfileFallbackIssue(
     profileResolutionStatus: 'unresolved',
     profileApplicationStatus: 'not-applied',
     validationComplete: false,
+    fixHint: suggestedProfiles.length > 0
+      ? `Review the declared profile canonical and intended version. Available local references: ${suggestedProfiles.join(', ')}. `
+        + 'Confirm the intended profile before changing the source declaration, then validate again.'
+      : 'Provide the declared profile and its dependencies for the selected FHIR release, then validate again.',
     ...(suggestedProfiles.length > 0 ? { suggestedProfiles } : {}),
   };
   return {

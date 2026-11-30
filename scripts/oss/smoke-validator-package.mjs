@@ -51,24 +51,28 @@ async function packWorkspace(workspace, destination) {
   const { stdout } = await run('npm', [
     'pack',
     '--json',
+    '--foreground-scripts=false',
     '--workspace',
     workspace,
     '--pack-destination',
     destination,
   ]);
-
   const [packed] = JSON.parse(stdout);
   if (!packed?.filename || !Array.isArray(packed.files)) {
     throw new Error(`npm pack did not report a tarball for ${workspace}`);
   }
   const allowed = /^(?:dist\/|examples\/|(?:README|CHANGELOG|CONTRIBUTING|SECURITY)\.md$|LICENSE(?:\.FHIRsmith)?$|package\.json$)/;
+  const runtimeAuthority = ['vendor/UCUM22.NOTICE.md',
+    'vendor/ucum22.cjs', 'vendor/ucum22.d.cts', 'vendor/ucum22.manifest.json'];
+  const isValidator = workspace === '@records-fhir/validator';
+  const authorityFiles = isValidator ? new Set(['vendor/README.md', ...runtimeAuthority]) : new Set();
   const forbidden = /(^|\/)(?:__tests__|__fixtures__|node_modules|\.env)(?:\/|$)|\.(?:test|spec)\.[cm]?[jt]sx?(?:\.map)?$|(?:^|\/)iso4217-provider-snapshot\.json$/;
   const privateModules = /^(?:dist\/modules\/|dist\/.*workspace-validation-modules)|(?:^|\/)erp-2\.22\.json$/;
-  const unexpected = packed.files.find(({ path }) => !allowed.test(path) || forbidden.test(path) || privateModules.test(path));
-  if (unexpected) throw new Error(`Unexpected file in ${workspace} tarball: ${unexpected.path}`);
-  if (workspace === '@records-fhir/validator' && !packed.files.some(({ path }) => path === 'LICENSE.FHIRsmith')) {
-    throw new Error('The validator tarball is missing its FHIRsmith license.');
-  }
+  const paths = packed.files.map(({ path }) => path);
+  const unexpected = paths.find(path => (!allowed.test(path) && !authorityFiles.has(path)) || forbidden.test(path) || privateModules.test(path));
+  if (unexpected) throw new Error(`Unexpected file in ${workspace} tarball: ${unexpected}`);
+  const missing = isValidator && ['LICENSE.FHIRsmith', ...runtimeAuthority].find(path => !paths.includes(path));
+  if (missing) throw new Error(`The validator tarball is missing ${missing}.`);
   return join(destination, basename(packed.filename));
 }
 

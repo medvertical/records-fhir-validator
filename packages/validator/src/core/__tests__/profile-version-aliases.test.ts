@@ -84,6 +84,20 @@ describe('explicit package-bound profile edition aliases', () => {
     expect(l.resolveProfileUrl(alias.requested, 'R4')).toBe(alias.requested);
     expect(await l.loadProfile(alias.requested)).toBeNull();
   });
+  it('resolves explicit tenant-owned module aliases when allowScopedProfileVersionAliases is enabled', async () => {
+    const root = await store();
+    const unissuedHostCopy = JSON.parse(JSON.stringify(await loader(root).loadProfile(alias.resolved)));
+    const l = new StructureDefinitionLoader(root, null, {
+      profileVersionAliases: [alias], allowScopedProfileVersionAliases: true, packageVersionPins: pins,
+      autoDownload: false, prewarmProfileSource: false, preloadPackageInventory: false,
+    });
+    setProfileSource({ resolveProfile: async () => null, findByUrl: async () => unissuedHostCopy });
+    l.setProfileResolutionContext({ organizationId: 17 });
+    expect(l.resolveProfileUrl(alias.requested, 'R4')).toBe(alias.resolved);
+    const loaded = await l.loadProfile(alias.requested);
+    expect(loaded).toMatchObject({ url, version: '1.3.1' });
+    expect(lookupProfilePackageProvenance(loaded!)).toEqual({ name: 'example.edition', version: '1.3.1' });
+  });
   it('does not mutate the caller binding or accept conflicting package pins', async () => {
     const configured = { ...alias }; const l = loader(await store(), [configured]); configured.resolved = `${url}|1.3.9`;
     expect((await l.loadProfile(alias.requested))?.version).toBe('1.3.1');

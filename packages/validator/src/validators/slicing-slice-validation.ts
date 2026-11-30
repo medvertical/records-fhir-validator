@@ -1,3 +1,4 @@
+import { hasContradictorySliceCardinality } from './slice-cardinality-authority.js';
 import { getValidationTargets } from '../business-rules/element-validation-targets.js';
 import { getAncestorPaths } from '../business-rules/element-path-resolver.js';
 import { resolveFhirSegmentValue } from '../core/fhir-primitive-sidecar.js';
@@ -110,6 +111,7 @@ function appendSliceCardinalityIssues(
   count: number,
   options: ValidateMatchedSlicesOptions,
 ): void {
+  if (hasContradictorySliceCardinality(slice)) return;
   const resourceType = resourceTypeFromPath(options.elementPath);
   const possible = options.possibleCardinalityMatches?.get(slice.sliceName)?.length ?? 0;
   const directBound = options.hasDirectProfileConformanceEvidence === true
@@ -168,6 +170,7 @@ export function buildFiniteSliceMinimumIssues(options: FiniteMinimumOptions): Va
 
 
 function hasValidSnapshotMinimum(slice: SliceDefinition, options: FiniteMinimumOptions): boolean {
+  if (hasContradictorySliceCardinality(slice)) return false;
   const element = getProfileElements({ ...options.profile, differential: undefined }).find(candidate =>
     candidate.id === `${options.selectedSlicingElementId}:${slice.sliceName}`
     && candidate.path === options.definitionPath && candidate.sliceName === slice.sliceName);

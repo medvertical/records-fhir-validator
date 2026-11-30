@@ -27,6 +27,7 @@ export function buildUndiscriminatedSliceIssues(
       + ' for its discriminator',
     details: {
       sliceName: slice.sliceName, reason: 'undiscriminated-slice',
+      checkOutcome: 'unverified',
       validationComplete: false, validationStatus: 'incomplete',
     },
   })));

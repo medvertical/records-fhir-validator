@@ -2,6 +2,7 @@ import type { ValidationIssue } from '@records-fhir/validation-types';
 import { matchCodeInferredProfile } from './code-inferred-profiles.js';
 import { dedupeExactIssues } from './validation-issue-dedupe.js';
 import type { StructureDefinition } from './structure-definition-types.js';
+import { getDeclaredProfiles } from './declared-profile-utils.js';
 
 const IMPOSE_PROFILE = 'http://hl7.org/fhir/StructureDefinition/structuredefinition-imposeProfile';
 
@@ -25,9 +26,10 @@ export function mandatedProfileBeside(
   const mandated = matchCodeInferredProfile(resource);
   if (!mandated) return null;
   if (!appliedProfileUrl) return null;
-  return canonicalWithoutVersion(appliedProfileUrl) === canonicalWithoutVersion(mandated.profileUrl)
-    ? null
-    : mandated.profileUrl;
+  if (canonicalWithoutVersion(appliedProfileUrl) === canonicalWithoutVersion(mandated.profileUrl)) return null;
+  // A pinned mandated profile in the prepared resource must not re-enter as an unpinned pass.
+  return getDeclaredProfiles(resource).find(reference => reference.includes('|')
+    && canonicalWithoutVersion(reference) === mandated.profileUrl) ?? mandated.profileUrl;
 }
 
 /**

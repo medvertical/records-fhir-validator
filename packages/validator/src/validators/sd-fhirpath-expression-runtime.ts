@@ -14,6 +14,11 @@ import { evaluateCompiledSDFHIRPath } from './sd-fhirpath-runtime.js';
 import type { ValueSetCache } from './valueset-cache.js';
 import { ValueSetPackageLoader } from './valueset-package-loader.js';
 import { SDFHIRPathPrimitiveContext } from './sd-fhirpath-primitive-context.js';
+import {
+  createDocumentFhirPathFunctions,
+  extractDocumentFunctionValueSets,
+  resolveDocumentFunctionMemberships,
+} from './fhirpath-document-functions.js';
 
 type FhirVersion = 'R4' | 'R5' | 'R6';
 
@@ -74,6 +79,32 @@ export class SDFHIRPathExpressionRuntime {
       });
     }
 
+    const docVsUrls = extractDocumentFunctionValueSets(expression);
+    if (docVsUrls.length > 0) {
+      return resolveDocumentFunctionMemberships(
+        docVsUrls, rootResource, fhirVersion, this.valueSetCache, this.memberOfValueSetLoader, terminologyResolver,
+      ).then(resolved => {
+        const table = resolved.size > 0 && userInvocationTable && typeof userInvocationTable === 'object'
+          ? {
+            ...(userInvocationTable as Record<string, unknown>),
+            ...createDocumentFhirPathFunctions(rootResource, undefined, this.valueSetCache, resolved),
+          }
+          : userInvocationTable;
+        return this.evaluateCompiledSync(expression, context, rootResource, table, fhirVersion, focusResource);
+      });
+    }
+
+    return this.evaluateCompiledSync(expression, context, rootResource, userInvocationTable, fhirVersion, focusResource);
+  }
+
+  private evaluateCompiledSync(
+    expression: string,
+    context: unknown,
+    rootResource: unknown,
+    userInvocationTable: unknown,
+    fhirVersion: FhirVersion,
+    focusResource: unknown,
+  ): unknown {
     const compiled = this.expressionCache.getOrCompile(expression, fhirVersion);
     if (!compiled) throw new Error(`Failed to compile FHIRPath expression: ${expression}`);
     return evaluateCompiledSDFHIRPath(

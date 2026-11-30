@@ -25,14 +25,14 @@ describe('terminology server routing matrix', () => {
     ]));
   });
 
-  it('routes the International SNOMED edition to the enabled CSIRO preset', () => {
+  it('routes the International SNOMED module to the preferred Termbox candidate', () => {
     expect(resolveTerminologyServerForSystem(
       { strategy: 'server-first', servers: DEFAULT_TERMINOLOGY_SERVERS },
       'http://snomed.info/sct',
       'http://snomed.info/sct/900000000000207008/version/20230731',
       'R4',
     )).toMatchObject({
-      url: 'https://r4.ontoserver.csiro.au/fhir', authoritativeSnomedEdition: true,
+      url: 'https://tx.health-samurai.io/fhir/r4', authoritativeSnomedEdition: true,
     });
   });
 
@@ -52,7 +52,7 @@ describe('terminology server routing matrix', () => {
     expect(resolveTerminologyServerForSystem(
       { strategy: 'server-first', serverUrl: 'https://tx.fhir.org/r5', servers: DEFAULT_TERMINOLOGY_SERVERS },
       'http://loinc.org', undefined, 'R4',
-    )).toMatchObject({ url: 'https://r4.ontoserver.csiro.au/fhir' });
+    )).toMatchObject({ url: 'https://tx.health-samurai.io/fhir/r4' });
   });
 
   it('skips an open SNOMED specialist circuit and falls back to the generic server', () => {

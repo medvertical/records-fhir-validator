@@ -1,19 +1,7 @@
 /**
- * Advisor Rules Engine
- *
- * User-configurable post-validation rules that transform, suppress, or
- * override validation issue severity. Compatible with gematik
- * Referenzvalidator plugin YAML v2.0 format (severityLevelFrom/To,
- * locatorString, messageId matching).
- *
- * Advisor rules run AFTER the validator returns raw issues and AFTER
- * strictness-severity is applied. They are the last transform before
- * results are persisted.
- *
- * Rules are loaded from:
- *   1. ValidationSettings.advisorRules (loaded from advisor_rules, managed via UI)
- *   2. .records-advisor.yaml (project-local file)
- *   3. CLI --advisor-rules flag
+ * Advisor Rules Engine — post-validation rules that transform, suppress, or
+ * override validation issue severity (gematik RefV YAML v2.0/v3.x & Firely QC compatible).
+ * Runs AFTER strictness-severity is applied, before persistence.
  */
 
 import type {
@@ -24,8 +12,8 @@ import type {
   ValidationIssue,
 } from '@records-fhir/validation-types';
 import { logger } from '../logger.js';
+import { resolveHapiMessageIdCodes } from '../validation-pack/hapi-message-id-map.js';
 
-// Re-export shared types so existing server imports continue to work
 export type { AdvisorRule, AdvisorRuleMatch, AdvisorRuleTransform };
 
 export interface AdvisorRuleSet {
@@ -42,14 +30,16 @@ export interface AdvisorRuleApplicationResult {
   appliedRules: Array<{ ruleId: string; issueCode: string; action: string }>;
 }
 
-// ============================================================================
-// gematik YAML v2.0 compatibility types
-// ============================================================================
-
 export interface GematikPluginYaml {
-  configSpecVersion: '2.0';
+  configSpecVersion?: '2.0' | '3.0' | string;
   fhirPackage?: Array<{ packageName: string; packageVersion: string }>;
   validationMessageTransformations?: GematikTransformation[];
+  validationOptions?: {
+    validationMessagesFilterStrategy?: string;
+    profileValidityPeriodCheckStrategy?: string;
+    recursiveModePolicy?: string;
+    messageTransformations?: GematikTransformation[];
+  };
 }
 
 export interface GematikTransformation {
@@ -57,11 +47,13 @@ export interface GematikTransformation {
   severityLevelTo: string;
   locatorString?: string;
   messageId?: string;
+  messageLocationRegex?: string;
 }
 
-// ============================================================================
-// Rule Matching
-// ============================================================================
+function normalizeSeverityForMatch(severity: string | undefined): string {
+  const lower = severity?.trim().toLowerCase() ?? '';
+  return lower === 'info' ? 'information' : lower;
+}
 
 function matchesRule(issue: ValidationIssue, match: AdvisorRuleMatch): boolean {
   if (match.code) {
@@ -79,13 +71,18 @@ function matchesRule(issue: ValidationIssue, match: AdvisorRuleMatch): boolean {
     })) return false;
   }
 
+  if (match.pathRegex) {
+    const patterns = Array.isArray(match.pathRegex) ? match.pathRegex : [match.pathRegex];
+    if (!patterns.some((pattern: string) => matchesRegex(issue.path, pattern, 'pathRegex'))) return false;
+  }
+
   if (match.message) {
     if (!issue.message?.includes(match.message)) return false;
   }
 
   if (match.messageRegex) {
     const patterns = Array.isArray(match.messageRegex) ? match.messageRegex : [match.messageRegex];
-    if (!patterns.some((pattern: string) => matchesRegex(issue.message, pattern))) return false;
+    if (!patterns.some((pattern: string) => matchesRegex(issue.message, pattern, 'messageRegex'))) return false;
   }
 
   if (match.aspect) {
@@ -95,7 +92,8 @@ function matchesRule(issue: ValidationIssue, match: AdvisorRuleMatch): boolean {
 
   if (match.severity) {
     const severities = Array.isArray(match.severity) ? match.severity : [match.severity];
-    if (!severities.includes(issue.severity)) return false;
+    const issueSeverity = normalizeSeverityForMatch(issue.severity);
+    if (!severities.some((severity: string) => normalizeSeverityForMatch(severity) === issueSeverity)) return false;
   }
 
   if (match.profile) {
@@ -127,18 +125,23 @@ function matchesRule(issue: ValidationIssue, match: AdvisorRuleMatch): boolean {
  */
 const reportedInvalidPatterns = new Set<string>();
 
-function matchesRegex(value: string | undefined, pattern: string): boolean {
+function matchesRegex(
+  value: string | undefined,
+  pattern: string,
+  field: 'messageRegex' | 'pathRegex' = 'messageRegex',
+): boolean {
   if (!value) return false;
   try {
     return new RegExp(pattern).test(value);
   } catch {
     // A rule whose pattern does not compile never matches anything. Staying
     // silent about it makes the rule look applied when it was never evaluated.
-    if (!reportedInvalidPatterns.has(pattern)) {
-      reportedInvalidPatterns.add(pattern);
+    const key = `${field}:${pattern}`;
+    if (!reportedInvalidPatterns.has(key)) {
+      reportedInvalidPatterns.add(key);
       logger.warn(
-        '[AdvisorRules] Ignoring a rule match: messageRegex is not a valid regular expression',
-        { messageRegex: pattern },
+        `[AdvisorRules] Ignoring a rule match: ${field} is not a valid regular expression`,
+        { [field]: pattern },
       );
     }
     return false;
@@ -275,47 +278,40 @@ function appendAdvisorApplication(
   change: Pick<AdvisorRuleApplication, 'before' | 'after'>,
 ): ValidationIssue {
   const evidence = withRawEvidence(issue);
-  return {
-    ...evidence,
-    advisoryApplications: [
-      ...(evidence.advisoryApplications ?? []),
-      {
-        ruleId: rule.id,
-        action: rule.action,
-        priority: rule.priority ?? 0,
-        ...(rule.reason ? { reason: rule.reason } : {}),
-        ...change,
-      },
-    ],
+  const entry: AdvisorRuleApplication = {
+    ruleId: rule.id,
+    action: rule.action,
+    priority: rule.priority ?? 0,
+    ...(rule.reason ? { reason: rule.reason } : {}),
+    ...change,
   };
+  return { ...evidence, advisoryApplications: [...(evidence.advisoryApplications ?? []), entry] };
 }
-
-// ============================================================================
-// gematik YAML v2.0 Import
-// ============================================================================
 
 export function convertGematikRules(gematik: GematikPluginYaml): AdvisorRule[] {
-  if (!gematik.validationMessageTransformations) return [];
-
-  return gematik.validationMessageTransformations.map((t, i) => ({
-    id: `gematik-${i + 1}`,
-    action: t.severityLevelTo === 'ignore' ? 'suppress' as const : 'override-severity' as const,
-    match: {
-      severity: t.severityLevelFrom.toLowerCase(),
-      ...(t.locatorString ? { path: t.locatorString } : {}),
-      ...(t.messageId ? { code: t.messageId } : {}),
-    },
-    transform: t.severityLevelTo !== 'ignore' ? {
-      severity: t.severityLevelTo.toLowerCase() as 'error' | 'warning' | 'information',
-    } : undefined,
-    reason: `Imported from gematik plugin (transformation ${i + 1})`,
-    enabled: true,
-  }));
+  const transformations = [
+    ...(gematik.validationMessageTransformations ?? []),
+    ...(gematik.validationOptions?.messageTransformations ?? []),
+  ];
+  return transformations.map((t, i) => {
+    const fromSeverity = normalizeSeverityForMatch(t.severityLevelFrom);
+    const toSeverity = normalizeSeverityForMatch(t.severityLevelTo);
+    return {
+      id: `gematik-${i + 1}`,
+      action: toSeverity === 'ignore' ? 'suppress' as const : 'override-severity' as const,
+      match: {
+        severity: fromSeverity,
+        ...(t.locatorString ? { message: t.locatorString } : {}),
+        ...(t.messageLocationRegex ? { pathRegex: t.messageLocationRegex } : {}),
+        ...(t.messageId ? { code: resolveHapiMessageIdCodes(t.messageId) } : {}),
+      },
+      transform: toSeverity !== 'ignore' ? { severity: toSeverity as 'error' | 'warning' | 'information' } : undefined,
+      reason: `Imported from gematik plugin (transformation ${i + 1})`,
+      origin: 'pack' as const,
+      enabled: true,
+    };
+  });
 }
-
-// ============================================================================
-// Firely QC YAML Import (basic compatibility)
-// ============================================================================
 
 export interface FirelyQCRule {
   action: 'suppress' | 'error';
@@ -327,10 +323,7 @@ export function convertFirelyQCRules(rules: FirelyQCRule[]): AdvisorRule[] {
   return rules.map((r, i) => ({
     id: `firely-qc-${i + 1}`,
     action: r.action === 'suppress' ? 'suppress' as const : 'override-severity' as const,
-    match: {
-      ...(r.issue ? { code: r.issue } : {}),
-      ...(r.expression ? { message: r.expression } : {}),
-    },
+    match: { ...(r.issue ? { code: r.issue } : {}), ...(r.expression ? { message: r.expression } : {}) },
     transform: r.action === 'error' ? { severity: 'error' as const } : undefined,
     reason: `Imported from Firely QC rule ${i + 1}`,
     enabled: true,

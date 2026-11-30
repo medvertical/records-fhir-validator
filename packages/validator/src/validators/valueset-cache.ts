@@ -11,6 +11,7 @@ import type { FhirVersion } from './valueset-expansion-cache-key.js';
 import { TerminologySourceContexts } from './terminology-source-context.js';
 import { canonicalPinCacheKey } from '../package/canonical-pin-scope.js';
 import type { ValueSet, CodeSystem } from './valueset-types.js';
+import type { ValueSetExpansionProvenance } from './terminology-binding-evidence-context.js';
 import { logger } from '../logger.js';
 import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
 import { CollectableDefinitionCache } from '../cache/collectable-definition-cache.js';
@@ -23,6 +24,7 @@ import { captureValidationDependencyCacheHit } from '../validation-dependency-sn
 export interface ServerExpansionEntry {
     codes: Set<string>;
     timestamp: number;
+    provenance?: ValueSetExpansionProvenance;
 }
 
 // ============================================================================
@@ -75,6 +77,7 @@ export class ValueSetCache {
     }
 
     private valueSetCache: BoundedLruCache<string, Set<string>>;
+    private expansionProvenanceCache: BoundedLruCache<string, ValueSetExpansionProvenance>;
     private codeSystemCache: CollectableDefinitionCache<CodeSystem>;
     private valueSetFileCache: CollectableDefinitionCache<ValueSet>;
     private codeSystemFileCache: CollectableDefinitionCache<CodeSystem>;
@@ -83,6 +86,7 @@ export class ValueSetCache {
     constructor(maxEntriesPerDomain: number = 5_000) {
         this.registeredResources = new RegisteredTerminologyResources(maxEntriesPerDomain);
         this.valueSetCache = new BoundedLruCache(maxEntriesPerDomain);
+        this.expansionProvenanceCache = new BoundedLruCache(maxEntriesPerDomain);
         this.codeSystemCache = new CollectableDefinitionCache(maxEntriesPerDomain);
         this.valueSetFileCache = new CollectableDefinitionCache(maxEntriesPerDomain);
         this.codeSystemFileCache = new CollectableDefinitionCache(maxEntriesPerDomain);
@@ -101,9 +105,15 @@ export class ValueSetCache {
         return this.read(this.valueSetCache, valueSetUrl, 'expanded-codes');
     }
 
-    setExpandedCodes(valueSetUrl: string, codes: Set<string>): void {
+    setExpandedCodes(valueSetUrl: string, codes: Set<string>, provenance?: ValueSetExpansionProvenance): void {
         valueSetUrl = this.contextKey(valueSetUrl);
         this.valueSetCache.set(valueSetUrl, codes);
+        if (provenance) this.expansionProvenanceCache.set(valueSetUrl, provenance);
+        else this.expansionProvenanceCache.delete(valueSetUrl);
+    }
+
+    getExpansionProvenance(valueSetUrl: string): ValueSetExpansionProvenance | undefined {
+        return this.read(this.expansionProvenanceCache, valueSetUrl, 'expanded-codes-provenance');
     }
 
     // -------------------------------------------------------------------------
@@ -182,11 +192,21 @@ export class ValueSetCache {
         return null;
     }
 
-    setServerExpansion(cacheKey: string, codes: Set<string>): void {
+    getServerExpansionProvenance(cacheKey: string, ttlSeconds: number): ValueSetExpansionProvenance | undefined {
+        cacheKey = this.contextKey(cacheKey);
+        const cached = this.serverExpansionCache.get(cacheKey);
+        if (cached && (Date.now() - cached.timestamp) < ttlSeconds * 1000) {
+            return cached.provenance;
+        }
+        return undefined;
+    }
+
+    setServerExpansion(cacheKey: string, codes: Set<string>, provenance?: ValueSetExpansionProvenance): void {
         cacheKey = this.contextKey(cacheKey);
         this.serverExpansionCache.set(cacheKey, {
             codes,
-            timestamp: Date.now()
+            timestamp: Date.now(),
+            ...(provenance ? { provenance } : {}),
         });
     }
 
@@ -207,7 +227,10 @@ export class ValueSetCache {
             if (this.codeSystemFileCache.get(key) === null) this.codeSystemFileCache.delete(key);
         }
         for (const key of [...this.valueSetCache.keys()]) {
-            if (this.valueSetCache.get(key)?.size === 0) this.valueSetCache.delete(key);
+            if (this.valueSetCache.get(key)?.size === 0) {
+                this.valueSetCache.delete(key);
+                this.expansionProvenanceCache.delete(key);
+            }
         }
     }
 
@@ -215,6 +238,7 @@ export class ValueSetCache {
         this.sourceContexts.advanceResolutionRevision();
         this.registeredResources.clear();
         this.valueSetCache.clear();
+        this.expansionProvenanceCache.clear();
         this.codeSystemCache.clear();
         this.valueSetFileCache.clear();
         this.codeSystemFileCache.clear();

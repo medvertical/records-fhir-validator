@@ -124,14 +124,21 @@ describe('TypeValidator', () => {
       const types: ElementType[] = [{ code: 'base64Binary' }];
       const issues = await validator.validate('not base64!', types, 'Binary.data');
 
-      expect(issues).toHaveLength(1);
-      expect(issues[0].code).toBe('structural-invalid-base64-format');
-      expect(issues[0].resourceType).toBe('Binary');
+      expect(issues).toContainEqual(expect.objectContaining({
+        code: 'structural-invalid-base64-format',
+        resourceType: 'Binary',
+        severity: 'error',
+      }));
+      expect(issues).toContainEqual(expect.objectContaining({
+        code: 'structural-base64-whitespace',
+        resourceType: 'Binary',
+        severity: 'warning',
+      }));
       expect(issues.some(issue => issue.code === 'structural-type-mismatch')).toBe(false);
     });
 
     // Core example Binary/example wraps its base64 with spaces.
-    it('discourages whitespace in base64 for R4 and forbids it from R5', async () => {
+    it('discourages whitespace in base64 as warning for R4 and R5', async () => {
       const types: ElementType[] = [{ code: 'base64Binary' }];
       const wrapped = 'PFBh cmFt\nZXRl';
 
@@ -139,7 +146,7 @@ describe('TypeValidator', () => {
       const r5 = await validator.validate(wrapped, types, 'Binary.data', undefined, 'R5');
 
       expect(r4).toEqual([expect.objectContaining({ code: 'structural-base64-whitespace', severity: 'warning' })]);
-      expect(r5).toEqual([expect.objectContaining({ code: 'structural-base64-whitespace', severity: 'error' })]);
+      expect(r5).toEqual([expect.objectContaining({ code: 'structural-base64-whitespace', severity: 'warning' })]);
       expect(await validator.validate('PFBh cmF', types, 'Binary.data'))
         .toEqual([expect.objectContaining({ code: 'structural-invalid-base64-format' })]);
     });

@@ -1,13 +1,20 @@
-import axios from 'axios';
+import { getTerminologyHttpTransport } from './terminology-http-transport.js';
 import type { CircuitBreaker } from '../terminology/index.js';
 import { logger } from '../logger.js';
-import { isTransientTerminologyFailure } from './terminology-api-error-policy.js';
+import {
+  executeWithRateLimitRetry,
+  isRateLimitedTerminologyError,
+  isTransientTerminologyFailure,
+} from './terminology-api-error-policy.js';
 import {
   DEFAULT_REMOTE_TERMINOLOGY_TIMEOUT_MS,
   getRemoteTerminologyTimeoutMs,
   recordTerminologyResponse,
 } from './terminology-api-remote-policy.js';
-import type { TerminologyRequestConfigBuilder } from './terminology-api-request-config.js';
+import {
+  resolveRequestAuthForOverride,
+  type TerminologyRequestConfigBuilder,
+} from './terminology-api-request-config.js';
 import type { SubsumptionOutcome } from './terminology-api-types.js';
 import { extractSubsumptionOutcome } from './terminology-parameters.js';
 import type {
@@ -43,21 +50,22 @@ export async function executeSubsumesRequest({
   system,
 }: SubsumesRequestOptions): Promise<SubsumptionOutcome> {
   try {
-    const startedAt = Date.now();
-    const response = await axios.get(
-      `${serverUrl}/CodeSystem/$subsumes`,
-      await requestConfigBuilder.build(
-        override?.auth,
-        getRemoteTerminologyTimeoutMs(
-          config,
-          DEFAULT_REMOTE_TERMINOLOGY_TIMEOUT_MS,
+    const { response, startedAt } = await executeWithRateLimitRetry(async () =>
+      getTerminologyHttpTransport().get(
+        `${serverUrl}/CodeSystem/$subsumes`,
+        await requestConfigBuilder.build(
+          resolveRequestAuthForOverride(override, config.serverUrl),
+          getRemoteTerminologyTimeoutMs(
+            config,
+            DEFAULT_REMOTE_TERMINOLOGY_TIMEOUT_MS,
+          ),
+          {
+            system,
+            codeA,
+            codeB,
+            _format: 'json',
+          },
         ),
-        {
-          system,
-          codeA,
-          codeB,
-          _format: 'json',
-        },
       ),
     );
 
@@ -81,10 +89,12 @@ export async function executeSubsumesRequest({
       startedAt,
     );
   } catch (error: unknown) {
-    if (isTransientTerminologyFailure(error)) {
-      circuitBreaker.recordFailure();
-    } else {
-      circuitBreaker.recordSuccess();
+    if (!isRateLimitedTerminologyError(error)) {
+      if (isTransientTerminologyFailure(error)) {
+        circuitBreaker.recordFailure();
+      } else {
+        circuitBreaker.recordSuccess();
+      }
     }
     logger.debug(
       '[TerminologyApiClient] Server $subsumes failed',

@@ -2,7 +2,7 @@ import { sliceInstanceEvidence } from './slice-instance-evidence.js';
 import type { SlicingDefinition } from '../core/structure-definition-types.js';
 import type { ProfileReferenceSource } from '../core/profile-reference-pins.js';
 import { getValueAtPath } from './slice-utils.js';
-import { normalizeDiscriminatorPath } from './slice-discriminator-constraints.js';
+import { normalizeDiscriminatorPath } from './slice-discriminator-path.js';
 import { stripCanonicalVersion } from './slice-type-discriminator.js';
 
 interface ResolvedAncestor {

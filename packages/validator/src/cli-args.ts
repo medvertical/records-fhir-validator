@@ -1,6 +1,7 @@
 import { splitPatterns } from './cli-file-matching.js';
 import type { CliOptions } from './cli-types.js';
 import type { PublicFhirVersion } from './index.js';
+import { isSafePackageId, isSafePackageVersion } from './package/package-artifact-policy.js';
 
 export function usage(): string {
   return `Usage:
@@ -8,6 +9,11 @@ export function usage(): string {
 
 Options:
   --profile-url <url>       Validate every resource against this canonical profile.
+  --tx-server <url>         FHIR terminology server base URL for local-first lookups.
+  --package-cache <path>    Use this cache for all packages, including FHIR core.
+  --ig <id#version>         Pin an installed IG package. Repeatable.
+  --offline                Disable package downloads and remote terminology.
+  --persist-terminology-index  Write the terminology index into the package cache.
   --fhir-version <version>  R4, R4B, R5, or R6. Default: R4.
   --fail-on <level>         error, warning, or none. Default: error.
   --format <format>         text or json. Default: text.
@@ -59,6 +65,43 @@ export function parseArgs(args: string[]): CliOptions {
       if (!value) throw new Error('--profile-url requires a value');
       options.profileUrl = value;
       i = nextIndex;
+      continue;
+    }
+    if (arg === '--tx-server' || arg.startsWith('--tx-server=')) {
+      const [value = '', nextIndex] = readOption(args, i);
+      const url = URL.canParse(value) ? new URL(value) : undefined;
+      if (!url || !/^https?:\/\//i.test(value) || url.username || url.password || /[?#]/.test(value)) {
+        throw new Error('--tx-server requires an HTTP(S) base URL without credentials, query or fragment');
+      }
+      options.txServer = url.href.replace(/\/+$/, '');
+      i = nextIndex;
+      continue;
+    }
+    if (arg === '--package-cache' || arg.startsWith('--package-cache=')) {
+      const [value, nextIndex] = readOption(args, i);
+      if (!value || value.startsWith('--')) throw new Error('--package-cache requires a path');
+      options.packageCache = value;
+      i = nextIndex;
+      continue;
+    }
+    if (arg === '--ig' || arg.startsWith('--ig=')) {
+      const [value = '', nextIndex] = readOption(args, i);
+      const [id, version, extra] = value.split('#');
+      if (!id || !version || extra !== undefined || !isSafePackageId(id) || !isSafePackageVersion(version)) {
+        throw new Error('--ig requires an installed package in <id#version> form');
+      }
+      const installedVersion = options.igs && Object.hasOwn(options.igs, id) ? options.igs[id] : undefined;
+      if (installedVersion && installedVersion !== version) throw new Error(`Conflicting --ig versions for ${id}`);
+      options.igs = { ...options.igs, [id]: version };
+      i = nextIndex;
+      continue;
+    }
+    if (arg === '--offline') {
+      options.offline = true;
+      continue;
+    }
+    if (arg === '--persist-terminology-index') {
+      options.persistTerminologyIndex = true;
       continue;
     }
     if (arg.startsWith('--fhir-version')) {
@@ -117,6 +160,7 @@ export function parseArgs(args: string[]): CliOptions {
     options.paths.push(arg);
   }
 
+  if (options.offline && options.txServer) throw new Error('--offline and --tx-server cannot be combined');
   if (options.paths.length === 0) throw new Error('At least one file or folder path is required');
   return options;
 }

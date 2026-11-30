@@ -1,0 +1,229 @@
+import type { ElementDefinition, StructureDefinition } from './structure-definition-types.js';
+import type { SupportingResourceRegistry } from './supporting-resource-registry.js';
+import type { ValueSetCache } from '../validators/valueset-cache.js';
+
+type FhirRecord = Record<string, unknown>;
+
+export interface IgConformanceDeps {
+  supportingResources?: SupportingResourceRegistry;
+  loadProfile: (url: string) => Promise<StructureDefinition | null>;
+  evaluateProfile: (profileUrl: string, profile: StructureDefinition) => Promise<boolean | undefined>;
+  valueSetCache?: ValueSetCache;
+  prewarmValueSet?: (url: string) => Promise<void>;
+}
+
+/** Looks up a registered ImplementationGuide by canonical `url(|version)` or `packageId(#version)`. */
+export function findImplementationGuide(
+  identifier: string,
+  supportingResources?: SupportingResourceRegistry,
+): FhirRecord | undefined {
+  if (!supportingResources || !identifier) return undefined;
+  const allIgs = supportingResources.getAll('ImplementationGuide');
+  for (const ig of allIgs) {
+    const url = getString(ig.url);
+    const version = getString(ig.version);
+    const pkgId = getString(ig.packageId);
+
+    if (url) {
+      if (identifier === url || (version && identifier === `${url}|${version}`)) return ig;
+    }
+    if (pkgId) {
+      if (identifier === pkgId || (version && identifier === `${pkgId}#${version}`)) return ig;
+    }
+  }
+  return undefined;
+}
+
+/** Returns true if `identifier` looks like an IG package ID (e.g. `hl7.fhir.test.not-an-ig`) rather than a URI. */
+export function looksLikePackageId(identifier: string): boolean {
+  return !identifier.includes('://') && !identifier.startsWith('urn:')
+    && /^[a-z0-9][a-z0-9._-]*(?:#[^\s]+)?$/i.test(identifier);
+}
+
+/** Returns the first global profile declared by any registered IG for `resourceType`. */
+export function getImplementationGuideGlobalProfile(
+  resourceType: string,
+  supportingResources?: SupportingResourceRegistry,
+): string | undefined {
+  if (!supportingResources) return undefined;
+  for (const ig of supportingResources.getAll('ImplementationGuide')) {
+    const globals = Array.isArray(ig.global) ? ig.global : [];
+    for (const raw of globals) {
+      const entry = toRecord(raw);
+      if (entry?.type === resourceType && typeof entry.profile === 'string' && entry.profile) {
+        return entry.profile;
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Evaluates HL7's extended `conformsTo(<ig-url-or-package-id>)`:
+ * collects every profile in the IG that applies to `resource` (its `global`
+ * profiles for `resource.resourceType`, plus definition profiles whose code
+ * pattern, required code.coding slice, or required code binding matches the
+ * resource's `code`), and verifies that `resource` conforms to every one of them.
+ */
+export async function evaluateImplementationGuideConformance(
+  resource: FhirRecord,
+  ig: FhirRecord,
+  deps: IgConformanceDeps,
+): Promise<boolean | undefined> {
+  const resourceType = getString(resource.resourceType);
+  if (!resourceType) return undefined;
+
+  const applicable = new Map<string, StructureDefinition>();
+
+  const globals = Array.isArray(ig.global) ? ig.global : [];
+  for (const raw of globals) {
+    const entry = toRecord(raw);
+    const url = getString(entry?.profile);
+    if (entry?.type !== resourceType || !url) continue;
+    const sd = await deps.loadProfile(url);
+    if (sd) applicable.set(sd.url, sd);
+  }
+
+  const defResources = Array.isArray(toRecord(ig.definition)?.resource)
+    ? (toRecord(ig.definition)!.resource as unknown[])
+    : [];
+  for (const raw of defResources) {
+    const refStr = getString(toRecord(toRecord(raw)?.reference)?.reference);
+    if (!refStr) continue;
+    const sd = await resolveDefinitionProfile(refStr, ig, deps.loadProfile);
+    if (!sd || sd.type !== resourceType || applicable.has(sd.url)) continue;
+    if (await profileCodeSelectorMatches(resource, resourceType, sd, deps)) {
+      applicable.set(sd.url, sd);
+    }
+  }
+
+  if (applicable.size === 0) return true;
+
+  for (const [profileUrl, sd] of applicable) {
+    const verdict = await deps.evaluateProfile(profileUrl, sd);
+    if (verdict !== true) return verdict;
+  }
+  return true;
+}
+
+async function resolveDefinitionProfile(
+  refStr: string,
+  ig: FhirRecord,
+  loadProfile: (url: string) => Promise<StructureDefinition | null>,
+): Promise<StructureDefinition | null> {
+  const direct = await loadProfile(refStr);
+  if (direct) return direct;
+  const igUrl = getString(ig.url);
+  if (igUrl && refStr.startsWith('StructureDefinition/')) {
+    const base = igUrl.replace(/\/ImplementationGuide\/[^/]+$/, '');
+    if (base !== igUrl) {
+      return loadProfile(`${base}/${refStr}`);
+    }
+  }
+  return null;
+}
+
+async function profileCodeSelectorMatches(
+  resource: FhirRecord,
+  resourceType: string,
+  sd: StructureDefinition,
+  deps: IgConformanceDeps,
+): Promise<boolean> {
+  const codings = extractResourceCodings(resource);
+  if (codings.length === 0) return false;
+  const elements = sd.differential?.element ?? sd.snapshot?.element ?? [];
+  const codePath = `${resourceType}.code`;
+  const codingPath = `${resourceType}.code.coding`;
+
+  const codeEl = elements.find(el => el.path === codePath && !el.sliceName);
+  if (codeEl && matchesCodeElementPattern(codings, codeEl)) return true;
+
+  if (matchesRequiredCodingSlice(codings, codingPath, elements)) return true;
+
+  const binding = codeEl?.binding;
+  if (binding?.strength === 'required' && typeof binding.valueSet === 'string' && binding.valueSet) {
+    if (deps.prewarmValueSet) await deps.prewarmValueSet(binding.valueSet).catch(() => undefined);
+    const expanded = deps.valueSetCache?.getExpandedCodesForMembership(binding.valueSet);
+    if (expanded && expanded.size > 0) {
+      return codings.some(c =>
+        expanded.has(c.system ? `${c.system}|${c.code}` : c.code) || expanded.has(c.code),
+      );
+    }
+  }
+  return false;
+}
+
+function matchesCodeElementPattern(
+  codings: Array<{ system?: string; code: string }>,
+  codeEl: ElementDefinition,
+): boolean {
+  const raw = codeEl as unknown as FhirRecord;
+  const patternCc = toRecord(raw.patternCodeableConcept) ?? toRecord(raw.fixedCodeableConcept);
+  const patternCodings = Array.isArray(patternCc?.coding) ? patternCc.coding : [];
+  if (patternCodings.length === 0) return false;
+  return patternCodings.every(reqRaw => {
+    const req = toRecord(reqRaw);
+    if (!req) return true;
+    const reqSys = getString(req.system);
+    const reqCode = getString(req.code);
+    return codings.some(c => (!reqSys || c.system === reqSys) && (!reqCode || c.code === reqCode));
+  });
+}
+
+function matchesRequiredCodingSlice(
+  codings: Array<{ system?: string; code: string }>,
+  codingPath: string,
+  elements: ElementDefinition[],
+): boolean {
+  const requiredSlices = elements.filter(
+    el => el.path === codingPath && Boolean(el.sliceName) && (el.min ?? 0) >= 1,
+  );
+  if (requiredSlices.length === 0) return false;
+
+  for (const slice of requiredSlices) {
+    const sliceId = slice.id ?? `${codingPath}:${slice.sliceName}`;
+    let fixedSystem: string | undefined;
+    let fixedCode: string | undefined;
+    const sliceRec = slice as unknown as FhirRecord;
+    const pat = toRecord(sliceRec.patternCoding) ?? toRecord(sliceRec.fixedCoding);
+    if (pat) {
+      fixedSystem = getString(pat.system);
+      fixedCode = getString(pat.code);
+    }
+    for (const child of elements) {
+      const childRec = child as unknown as FhirRecord;
+      if (child.id === `${sliceId}.system`) {
+        fixedSystem ??= getString(childRec.fixedUri) ?? getString(childRec.patternUri);
+      } else if (child.id === `${sliceId}.code`) {
+        fixedCode ??= getString(childRec.fixedCode) ?? getString(childRec.patternCode);
+      }
+    }
+    if (!fixedSystem && !fixedCode) continue;
+    const matched = codings.some(
+      c => (!fixedSystem || c.system === fixedSystem) && (!fixedCode || c.code === fixedCode),
+    );
+    if (matched) return true;
+  }
+  return false;
+}
+
+function extractResourceCodings(resource: FhirRecord): Array<{ system?: string; code: string }> {
+  const code = toRecord(resource.code);
+  if (!code) return [];
+  const codings = Array.isArray(code.coding) ? code.coding : [];
+  const out: Array<{ system?: string; code: string }> = [];
+  for (const raw of codings) {
+    const c = toRecord(raw);
+    const codeVal = getString(c?.code);
+    if (codeVal) out.push({ system: getString(c?.system), code: codeVal });
+  }
+  return out;
+}
+
+function toRecord(value: unknown): FhirRecord | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as FhirRecord : undefined;
+}
+
+function getString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}

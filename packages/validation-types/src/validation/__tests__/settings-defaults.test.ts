@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { PERFORMANCE_LIMITS } from '../settings-performance';
 import {
   R4_DEFAULT_INCLUDED_RESOURCE_TYPES,
   R5_DEFAULT_INCLUDED_RESOURCE_TYPES,
+  getDefaultPerformanceSettings,
   getDefaultValidationSettingsForVersion,
 } from '../settings-utils';
 import { parseSettings } from '../settings-schema';
@@ -54,6 +56,80 @@ describe('validation settings defaults', () => {
     expect(
       getDefaultValidationSettingsForVersion('R4').packageDownload?.approvedPackages,
     ).toContain('nphies-fs');
+  });
+
+  it('excludes core example archives and includes DE/EU/DACH/Benelux/International allowlists', () => {
+    const r4Approved = getDefaultValidationSettingsForVersion('R4').packageDownload?.approvedPackages ?? [];
+    const r5Approved = getDefaultValidationSettingsForVersion('R5').packageDownload?.approvedPackages ?? [];
+
+    expect(r4Approved).not.toContain('hl7.fhir.r4.examples');
+    expect(r5Approved).not.toContain('hl7.fhir.r5.examples');
+
+    expect(r4Approved).toEqual(expect.arrayContaining([
+      'de.abda.*',
+      'de.gkvsv.*',
+      'de.fhir.*',
+      'dvmd.*',
+      'xtehr.eu.*',
+      'myhealth.eu.*',
+      'ch.fhir.*',
+      'nictiz.fhir.*',
+      'hl7.at.fhir.*',
+      'hl7.fhir.at.*',
+      'hl7.fhir.fr.*',
+      'ans.fr.*',
+      'hl7.fhir.au.*',
+      'jp-core.*',
+      'jpfhir-*',
+    ]));
+
+    expect(r5Approved).toEqual(expect.arrayContaining([
+      'hl7.eu.*',
+      'hl7.fhir.eu.*',
+      'ihe.*',
+      'de.einwilligungsmanagement',
+      'de.abda.*',
+      'de.gkvsv.*',
+      'de.fhir.*',
+      'xtehr.eu.*',
+      'ch.fhir.*',
+      'nictiz.fhir.*',
+      'hl7.at.fhir.*',
+      'hl7.fhir.at.*',
+      'hl7.fhir.fr.*',
+      'ans.fr.*',
+    ]));
+  });
+
+  it('preserves optional workspace template edition in parsed settings', () => {
+    const defaults = getDefaultValidationSettingsForVersion('R4');
+    const parsed = parseSettings({
+      ...defaults,
+      packageDownload: {
+        ...defaults.packageDownload!,
+        workspaceTemplates: [{
+          id: 'isik',
+          revision: '2026-11-08.1',
+          edition: 'stage-6',
+          modules: [],
+          packages: { 'de.gematik.isik': '6.0.0' },
+        }],
+      },
+    });
+
+    expect(parsed.packageDownload?.workspaceTemplates?.[0]?.edition).toBe('stage-6');
+  });
+
+  it('uses high-throughput performance defaults consistently across R4, R5, and limits', () => {
+    expect(PERFORMANCE_LIMITS.maxConcurrent.default).toBe(12);
+    expect(PERFORMANCE_LIMITS.batchSize.default).toBe(100);
+    expect(getDefaultPerformanceSettings()).toEqual({
+      maxConcurrent: 12,
+      batchSize: 100,
+      enableDeltaSearch: true,
+    });
+    expect(getDefaultValidationSettingsForVersion('R4').performance).toEqual(getDefaultPerformanceSettings());
+    expect(getDefaultValidationSettingsForVersion('R5').performance).toEqual(getDefaultPerformanceSettings());
   });
 
   it('restores runtime health defaults for legacy terminology servers', () => {

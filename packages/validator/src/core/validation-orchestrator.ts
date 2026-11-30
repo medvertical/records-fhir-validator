@@ -6,6 +6,7 @@
  */
 
 import type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
+import { createValidationSourceContext } from './validator-terminology-snapshot-context.js';
 import { computeValidationIssueId } from '@records-fhir/validation-types';
 import type { StructureDefinition } from './structure-definition-types.js';
 import {
@@ -27,6 +28,8 @@ import { recordPatientNarrativeOrigins, carryPatientNarrativeOrigins } from './p
 import { shouldRunCustomRules } from './validation-settings-predicates.js';
 import type { SingleResourceProfileConformance } from './single-resource-profile-conformance.js';
 import type { CustomRuleSelectedRelease } from '../custom-rules/applicability.js';
+import type { TerminologyDisplayReconciler } from './executors/terminology-validation-evidence-port.js';
+import type { LaunchContextMap } from '../validators/questionnaire-sdc-expressions.js';
 
 export interface ValidationOrchestratorContext {
   resource: FhirResource;
@@ -40,6 +43,7 @@ export interface ValidationOrchestratorContext {
   settings?: ValidationSettings;
   referenceResolver?: ReferenceResolver | null;
   enclosingBundle?: Record<string, unknown>;
+  launchContext?: LaunchContextMap;
   conformance?: SingleResourceProfileConformance;
   contextQuestionnaire?: unknown;
   organizationId?: number;
@@ -63,7 +67,7 @@ export async function runAllAspectValidations(
   const scoped = () => runAllAspectValidationsScoped(context, structuralExecutor, profileExecutor,
     terminologyExecutor, invariantExecutor, customRuleExecutor, metadataExecutor,
     referenceExecutor, composedTerminologyResourceValidator);
-  const sourceContext = { organizationId: context.organizationId, serverId: context.serverId, fhirVersion: context.fhirVersion };
+  const sourceContext = createValidationSourceContext(context);
   return terminologyExecutor.withSourceContext?.(sourceContext, scoped) ?? scoped();
 }
 
@@ -78,12 +82,9 @@ async function runAllAspectValidationsScoped(
   referenceExecutor: ReferenceExecutor | undefined,
   composedTerminologyResourceValidator: TerminologyResourceValidator,
 ): Promise<ValidationIssue[]> {
-  const issues: ValidationIssue[] = [];
-  const sourceContext = {
-    organizationId: context.organizationId,
-    serverId: context.serverId,
-    fhirVersion: context.fhirVersion,
-  };
+  let issues: ValidationIssue[] = [];
+  let reconcileDisplayIssues: TerminologyDisplayReconciler = findings => findings;
+  const sourceContext = createValidationSourceContext(context);
   terminologyExecutor.setSourceContext?.(sourceContext);
 
   // Structural validation (cardinality, types, element rules)
@@ -99,6 +100,7 @@ async function runAllAspectValidationsScoped(
         getValueAtPath,
         contextQuestionnaire: context.contextQuestionnaire,
         enclosingBundle: context.enclosingBundle,
+        launchContext: context.launchContext,
         settings: context.settings,
         referenceResolver: context.referenceResolver,
       }
@@ -134,18 +136,22 @@ async function runAllAspectValidationsScoped(
       getValueAtPath,
       fhirVersion: context.fhirVersion,
       sourceContext,
+      onDisplayEvidence: reconcile => { reconcileDisplayIssues = reconcile; },
     });
     issues.push(...terminologyIssues);
 
     // Terminology resource business rules (CodeSystem/ValueSet canonical URLs,
     // caseSensitive, concept definitions, compose.include validation)
+    const noTerminologyServer = terminologyExecutor.getResolutionConfig?.().strategy === 'local-only';
     const terminologyResourceIssues = composedTerminologyResourceValidator.validate(
       context.resource,
       context.fhirVersion,
       await loadConceptMapCodeSystems(context.resource, context.fhirVersion),
+      { noTerminologyServer, otherConceptMaps: terminologyExecutor.getSupportingConceptMaps?.() },
     );
     issues.push(...terminologyResourceIssues, ...await validateValueSetIncludeSystemOids(context.resource));
   }
+  issues = carryPatientNarrativeOrigins([issues], reconcileDisplayIssues(issues));
 
   // Base-spec invariants (ele-1, pat-1, dom-2, obs-*). These are gated by the
   // structural switch, not by `invariant`: their findings are labelled
@@ -157,7 +163,8 @@ async function runAllAspectValidationsScoped(
       resource: context.resource,
       structureDef: context.structureDef,
       profileUrl: context.profileUrl,
-      existingIssues: issues
+      existingIssues: issues,
+      forPublication: Boolean(context.settings?.forPublication),
     });
     issues.push(...invariantIssues);
   }

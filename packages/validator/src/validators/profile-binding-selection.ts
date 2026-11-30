@@ -1,10 +1,21 @@
+import { hasContradictorySliceCardinality } from './slice-cardinality-authority.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import type { Binding, ElementDefinition, StructureDefinition } from '../core/structure-definition-types.js';
 import type { StructureDefinitionLoader } from '../core/structure-definition-loader.js';
 import { matchesDefinitionInstancePath } from '../core/choice-type-path.js';
 import { resolveFhirSegmentElement } from '../core/fhir-primitive-sidecar.js';
+import { currentPreparedPackageBasis } from '../core/package-catalog-preparation.js';
+import {
+  isPreparedProfileDefinition,
+  PreparedProfileDefinitions,
+  transformedPreparedProfileDefinition,
+} from '../core/prepared-profile-definitions.js';
 import { createValidationIssue } from '../issues/issue-factory.js';
-import { extractSlicingInfo } from './slice-info-extractor.js';
+import { isFullValidationDependencySnapshotActive } from '../validation-dependency-snapshot.js';
+import { PreparedSlicingPlanCache } from './prepared-slicing-plan.js';
+import { extractSlicingInfo, type ValueSetLoaderLike } from './slice-info-extractor.js';
+import { clearSlicingPreparationScopes, resolvePreparedTypeProfile, withSlicingPreparation } from './slice-preparation-scope.js';
+import type { TypeProfileResolver } from './slice-types.js';
 import { assessElementSliceMembership } from './slicing-match-policy.js';
 import { prepareProfileBindingSlicingBases } from './profile-binding-slicing-bases.js';
 import { choiceBindingSliceMembership } from './profile-binding-choice-membership.js';
@@ -20,15 +31,47 @@ interface BindingSelectionContext {
   value: unknown;
   fhirVersion: FhirVersion;
   loader: StructureDefinitionLoader;
+  valueSetLoader?: ValueSetLoaderLike | null;
 }
 
 type BindingDefinitions = ReturnType<typeof prepareBindingDefinitions>;
 interface BindingPathMatches { candidates: ElementDefinition[]; duplicateBindings: ElementDefinition[] }
+interface LoaderBindingCache {
+  scope?: object;
+  plans: PreparedSlicingPlanCache;
+  definitions: PreparedProfileDefinitions;
+  typeProfileResolver: TypeProfileResolver;
+}
+const MAX_SELECTOR_PROFILE_LOADS = 64;
 const invocationDefinitions = new AsyncLocalStorage<WeakMap<StructureDefinition, Map<FhirVersion, BindingDefinitions>>>();
+const loaderCaches = new WeakMap<StructureDefinitionLoader, LoaderBindingCache>();
+
+function getLoaderBindingCache(loader: StructureDefinitionLoader): LoaderBindingCache {
+  let cache = loaderCaches.get(loader);
+  const currentScope = loader.getDependencyCaptureScope?.();
+  if (!cache) {
+    cache = {
+      scope: currentScope,
+      plans: new PreparedSlicingPlanCache(),
+      definitions: new PreparedProfileDefinitions(),
+      typeProfileResolver: (url, fhirVersion = 'R4', referencingProfile) =>
+        loader.loadReferencedProfile(url, referencingProfile, fhirVersion),
+    };
+    loaderCaches.set(loader, cache);
+    return cache;
+  }
+  if (cache.scope !== currentScope) {
+    cache.plans.clear();
+    cache.definitions.clear();
+    clearSlicingPreparationScopes(cache.typeProfileResolver);
+    cache.scope = currentScope;
+  }
+  return cache;
+}
 
 /** Only definition indexes are shared; resolved dependencies and occurrence proofs remain selector-local. */
 export function withProfileBindingPreparation<T>(validate: () => Promise<T>): Promise<T> {
-  return invocationDefinitions.run(new WeakMap(), validate);
+  return invocationDefinitions.run(new WeakMap(), () => withSlicingPreparation(validate));
 }
 
 /** Prepared definitions are invocation-local; occurrence membership is never cached by an indexless path. */
@@ -43,8 +86,15 @@ export function createProfileBindingSelector(context: BindingSelectionContext) {
 function prepareBindingDefinitions(context: BindingSelectionContext) {
   const preparedBases = prepareProfileBindingSlicingBases(context.profile, context.fhirVersion);
   const elements = preparedBases.elements;
-  const preparedProfile = context.profile && elements !== context.profile.snapshot?.element
+  let preparedProfile = context.profile && elements !== context.profile.snapshot?.element
     ? { ...context.profile, snapshot: { ...context.profile.snapshot, element: elements } } : context.profile;
+  if (preparedProfile && !isPreparedProfileDefinition(preparedProfile)
+    && (isFullValidationDependencySnapshotActive() || currentPreparedPackageBasis())) {
+    const loaderCache = getLoaderBindingCache(context.loader);
+    preparedProfile = context.profile && isPreparedProfileDefinition(context.profile)
+      ? transformedPreparedProfileDefinition(context.profile, preparedProfile)
+      : loaderCache.definitions.prepare(preparedProfile);
+  }
   const duplicateIds = new Set<string>();
   const byId = new Map<string, ElementDefinition>();
   for (const element of elements) {
@@ -52,9 +102,11 @@ function prepareBindingDefinitions(context: BindingSelectionContext) {
     if (byId.has(element.id)) duplicateIds.add(element.id);
     byId.set(element.id, element);
   }
-  const bindings = elements.filter(element => element.binding);
+  const bindings = elements.filter(element => element.binding && element.id
+    && (element.id.includes(':') || duplicateIds.has(element.id)));
   return { preparedBases, elements, preparedProfile, duplicateIds, byId, bindings,
-    matchesByPath: new Map<string, BindingPathMatches>() };
+    matchesByPath: new Map<string, BindingPathMatches>(),
+    siblingsByPath: new Map<string, ElementDefinition[]>() };
 }
 
 function matchingBindings(definitions: BindingDefinitions, fullPath: string): BindingPathMatches {
@@ -84,29 +136,69 @@ function bindingDefinitions(context: BindingSelectionContext): BindingDefinition
   return definitions;
 }
 
+function createSelectorProfileLoader(
+  loaderCache: LoaderBindingCache,
+  context: BindingSelectionContext,
+): (url: string) => Promise<StructureDefinition | null> {
+  const profileLoads = new Map<string, Promise<StructureDefinition | null>>();
+  return (url: string): Promise<StructureDefinition | null> => {
+    const cached = profileLoads.get(url);
+    if (cached) {
+      profileLoads.delete(url);
+      profileLoads.set(url, cached);
+      return cached;
+    }
+    const pending = resolvePreparedTypeProfile(
+      loaderCache.typeProfileResolver,
+      loaderCache.definitions,
+      url,
+      context.fhirVersion,
+      context.profile,
+    ).then(
+      profile => {
+        if (!profile) {
+          if (profileLoads.get(url) === pending) profileLoads.delete(url);
+          return null;
+        }
+        if (!isPreparedProfileDefinition(profile)
+          && (isFullValidationDependencySnapshotActive() || currentPreparedPackageBasis())) {
+          return loaderCache.definitions.prepare(profile);
+        }
+        return profile;
+      },
+      error => {
+        if (profileLoads.get(url) === pending) profileLoads.delete(url);
+        throw error;
+      },
+    );
+    if (profileLoads.size >= MAX_SELECTOR_PROFILE_LOADS) {
+      const oldest = profileLoads.keys().next().value;
+      if (oldest !== undefined) profileLoads.delete(oldest);
+    }
+    profileLoads.set(url, pending);
+    return pending;
+  };
+}
+
 function prepareProfileBindingSelector(context: BindingSelectionContext) {
   const definitions = bindingDefinitions(context);
-  const { preparedBases, elements, preparedProfile, duplicateIds, byId } = definitions;
+  const { preparedBases, elements, preparedProfile, duplicateIds, byId, siblingsByPath } = definitions;
+  if (!definitions.bindings.length) {
+    return async (binding: Binding | undefined): Promise<SelectedProfileBinding> => ({ binding, issues: [] });
+  }
+  const loaderCache = getLoaderBindingCache(context.loader);
   const groups = new Map<string, ReturnType<typeof extractSlicingInfo>>();
-  const siblingsByPath = new Map<string, ElementDefinition[]>();
-  let lastProfileUrl: string | undefined;
-  let lastProfile: StructureDefinition | null = null;
-  let latestRead = 0;
-  const loadProfile = async (url: string): Promise<StructureDefinition | null> => {
-    if (url === lastProfileUrl && lastProfile) return lastProfile;
-    lastProfileUrl = url;
-    lastProfile = null;
-    const read = ++latestRead;
-    const profile = await context.loader.loadReferencedProfile(url, context.profile, context.fhirVersion);
-    // Concurrent selectors must not let an older read replace newer evidence.
-    if (read === latestRead && profile) lastProfile = profile;
-    return profile;
-  };
+  const loadProfile = createSelectorProfileLoader(loaderCache, context);
   const prepare = (base: ElementDefinition) => {
     let pending = groups.get(base.id!);
     if (!pending) {
-      pending = extractSlicingInfo(base.path, preparedProfile!,
-        loadProfile, null, base.id);
+      pending = preparedProfile
+        ? loaderCache.plans.extract(
+          extractSlicingInfo,
+          [base.path, preparedProfile, loadProfile, context.valueSetLoader ?? null, base.id],
+          context.fhirVersion,
+        )
+        : Promise.resolve(null);
       groups.set(base.id!, pending);
     }
     return pending;
@@ -140,36 +232,46 @@ function prepareProfileBindingSelector(context: BindingSelectionContext) {
     const { candidates, duplicateBindings } = matchingBindings(definitions, fullPath);
     if (!candidates.length && !duplicateBindings.length) return { binding: baseBinding, issues: [] };
     const selected: ElementDefinition[] = [];
-    const unresolved: { id: string; state: Membership }[] = duplicateBindings.map(element => ({ id: element.id!, state: 'unknown' }));
+    const unresolved: { id: string; state: Membership; element?: ElementDefinition; structuralFault?: boolean }[] = duplicateBindings.map(element => ({
+      id: element.id!, state: 'unknown', element, structuralFault: true,
+    }));
     for (const candidate of candidates) {
       const chain = duplicateIds.has(candidate.id!) ? [] : sliceAncestors(candidate.id!, byId);
-      if (!chain.length) { unresolved.push({ id: candidate.id!, state: 'unknown' }); continue; }
+      if (!chain.length) { unresolved.push({ id: candidate.id!, state: 'unknown', element: candidate, structuralFault: true }); continue; }
       let state: Membership = 'matched';
+      let structuralFault = false;
       for (const id of chain) {
+        const baseId = slicingBaseId(id);
+        if (preparedBases.ambiguousBaseIds.has(baseId) || duplicateIds.has(id) || duplicateIds.has(baseId)) {
+          state = 'unknown';
+          structuralFault = true;
+          break;
+        }
         state = await membership(id, fullPath);
         if (state !== 'matched') break;
       }
+      if (state === 'matched' && chain.some(id => hasContradictorySliceCardinality(byId.get(id)))) {
+        state = 'unknown';
+        structuralFault = true;
+      }
       if (state === 'matched') selected.push(candidate);
-      else if (state !== 'nonmember') unresolved.push({ id: candidate.id!, state });
+      else if (state !== 'nonmember') unresolved.push({ id: candidate.id!, state, element: candidate, structuralFault });
     }
     const deepest = selected.filter(candidate => !selected.some(other => other !== candidate
       && isDescendantBinding(other.id!, candidate.id!)));
-    if (unresolved.length || deepest.length > 1) return { binding: undefined, issues: [createValidationIssue({
+    const resolvedBinding = computeEffectiveBinding(baseBinding, selected, deepest[0]);
+    const hasStructuralFault = unresolved.some(entry => entry.structuralFault);
+    const conflictingDeepest = deepest.length > 1 && !deepestAgreeOnBinding(baseBinding, selected, deepest);
+    const unresolvedChangesBinding = unresolved.some(entry => !bindingMergePreserves(resolvedBinding, entry.element?.binding));
+    if (hasStructuralFault || conflictingDeepest || unresolvedChangesBinding) return { binding: undefined, issues: [createValidationIssue({
       code: 'terminology-binding-unverified', path: fullPath, resourceType: fullPath.split('.')[0], profile: context.profile?.url,
       customMessage: 'The effective binding could not be selected because slice membership is unverified or ambiguous.',
       severityOverride: 'information', details: { validationComplete: false, validationStatus: 'incomplete',
         reason: 'binding-slice-membership-unverified', candidateElementIds: candidates.map(candidate => candidate.id),
-        unresolvedSlices: unresolved, conflictingElementIds: deepest.length > 1 ? deepest.map(candidate => candidate.id) : [] },
+        unresolvedSlices: unresolved.map(({ id, state }) => ({ id, state })),
+        conflictingElementIds: deepest.length > 1 ? deepest.map(candidate => candidate.id) : [] },
     })] };
-    let binding = baseBinding;
-    if (deepest[0]) {
-      const chain = selected.filter(element => element === deepest[0] || isDescendantBinding(deepest[0].id!, element.id!))
-        .sort((first, second) => first.id!.split(/[/:]/).length - second.id!.split(/[/:]/).length);
-      for (const element of chain) {
-        if (element.binding) binding = { ...binding, ...element.binding };
-      }
-    }
-    return { binding, issues: [] };
+    return { binding: resolvedBinding, issues: [] };
   };
 }
 
@@ -216,4 +318,32 @@ function traverse(root: unknown, segments: string[]): unknown {
     if (current === undefined || Array.isArray(current)) return undefined;
   }
   return current;
+}
+function computeEffectiveBinding(baseBinding: Binding | undefined, selected: ElementDefinition[], target?: ElementDefinition): Binding | undefined {
+  let binding = baseBinding;
+  if (!target) return binding;
+  const chain = selected.filter(element => element === target || isDescendantBinding(target.id!, element.id!))
+    .sort((first, second) => first.id!.split(/[/:]/).length - second.id!.split(/[/:]/).length);
+  for (const element of chain) {
+    if (element.binding) binding = { ...binding, ...element.binding };
+  }
+  return binding;
+}
+function deepestAgreeOnBinding(baseBinding: Binding | undefined, selected: ElementDefinition[], deepest: ElementDefinition[]): boolean {
+  const firstKey = effectiveBindingKey(computeEffectiveBinding(baseBinding, selected, deepest[0]));
+  return deepest.slice(1).every(candidate => effectiveBindingKey(computeEffectiveBinding(baseBinding, selected, candidate)) === firstKey);
+}
+function bindingMergePreserves(effective: Binding | undefined, candidate: Binding | undefined): boolean {
+  if (!candidate) return true;
+  if (!effective) return false;
+  return effectiveBindingKey({ ...effective, ...candidate }) === effectiveBindingKey(effective);
+}
+const NON_SEMANTIC_BINDING_EXTENSIONS = new Set([
+  'http://hl7.org/fhir/StructureDefinition/elementdefinition-bindingName',
+  'http://hl7.org/fhir/StructureDefinition/elementdefinition-isCommonBinding',
+]);
+function effectiveBindingKey(binding: Binding | undefined): string {
+  if (!binding) return '';
+  const extensions = binding.extension?.filter(ext => typeof ext?.url !== 'string' || !NON_SEMANTIC_BINDING_EXTENSIONS.has(ext.url));
+  return JSON.stringify([binding.strength, binding.valueSet ?? null, binding.additional ?? null, extensions?.length ? extensions : null]);
 }

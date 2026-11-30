@@ -6,6 +6,8 @@ import {
 } from './bundle-entry-slice-definitions.js';
 import type { BundleDocumentContextChildResult } from './bundle-document-context-types.js';
 import type { StructureDefinition } from './structure-definition-types.js';
+import { isIncompleteConformanceIssue } from '../issues/profile-completeness-issues.js';
+import { causalDependency } from './issue-causal-evidence.js';
 
 export function buildBundleEntrySliceConformanceIssues(
   bundle: Record<string, unknown>,
@@ -68,6 +70,7 @@ export function buildBundleEntrySliceConformanceIssues(
           candidateResourceType: child.resourceType,
           candidateResourceId: child.entryResource.id,
           causeIssueCodes: [...new Set(blockingIssues.map(issue => issue.code))],
+          causalDependency: causalDependency('bundle-entry-slice', blockingIssues),
         },
       }));
     }
@@ -127,6 +130,7 @@ function getDeclaredProfiles(resource: Record<string, unknown>): string[] {
 
 function getTargetProfileBlockingIssues(issues: ValidationIssue[]): ValidationIssue[] {
   return issues.filter(issue => {
+    if (isIncompleteConformanceIssue(issue)) return false;
     if (issue.severity !== 'error' && issue.severity !== 'fatal') return false;
     if (issue.ruleId === 'profile-targetprofile-match-failed') return false;
     if (issue.aspect === 'structural' || issue.aspect === 'profile' || issue.aspect === 'invariant') {

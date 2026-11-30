@@ -9,8 +9,10 @@
 
 import type { StructureDefinition, ElementDefinition, SlicingDefinition } from '../core/structure-definition-types.js';
 import type { SliceDefinition } from './slice-types.js';
-import { createSliceElementIndex } from './slice-element-index.js';
+import { createSliceElementIndex, getSliceElementPlan } from './slice-element-index.js';
 import { extractFixedFromElement, extractPatternFromElement, getValueAtPath } from './slice-utils.js';
+import { hasUnslicedDescendantConstraint } from './slice-discriminator-constraints.js';
+import { normalizeChildConstraintPath } from './slice-discriminator-path.js';
 import { loadResolvedCodeDiscriminatorEvidence, type ResolvedCodeDefinitionResolver } from './slice-resolved-code-discriminator.js';
 import { inferChoiceSliceType } from './slice-choice-type-inference.js';
 import { logger } from '../logger.js';
@@ -51,8 +53,9 @@ export async function extractSlicingInfo(
   slicingElementId?: string,
   resolveOwnedCodeDefinition?: ResolvedCodeDefinitionResolver,
 ): Promise<{ slicing: SlicingDefinition; slices: SliceDefinition[]; selectedSlicingElementId?: string } | null> {
-  const elements = getProfileElements(profileSD);
-  const pathElements = elements.filter(element => element.path === elementPath);
+  const plan = getSliceElementPlan(profileSD);
+  const elements = plan?.elements ?? getProfileElements(profileSD);
+  const pathElements = plan?.atPath(elementPath) ?? elements.filter(element => element.path === elementPath);
   const baseElement = slicingElementId
     ? pathElements.find(
       element => element.id === slicingElementId && getSlicingDefinition(element),
@@ -70,10 +73,10 @@ export async function extractSlicingInfo(
   const childBindingDiscriminatorPaths = collectChildBindingDiscriminatorPaths(slicingDef);
   const slices: SliceDefinition[] = [];
   const sliceScopeId = slicingElementId ?? getNonEmptyString(baseElement?.id);
-  const elementIndex = createSliceElementIndex(elements,
-    candidateSliceElements.filter(element => isSliceInScope(element, sliceScopeId)));
+  const scopedSlices = candidateSliceElements.filter(element => isSliceInScope(element, sliceScopeId));
+  const elementIndex = plan ? plan.indexFor(scopedSlices) : createSliceElementIndex(elements, scopedSlices);
   const constraintIdsIndexable = elementIndex
-    && elements.every(element => element.id == null || typeof element.id === 'string');
+    && (plan?.idsIndexable ?? elements.every(element => element.id == null || typeof element.id === 'string'));
   const seenSliceIds = new Set<string>();
 
   for (const element of pathElements) {
@@ -208,20 +211,32 @@ function lacksDiscriminatingValue(
   sliceDef: SliceDefinition,
   element: ElementDefinition,
 ): boolean {
+  // A prohibited slice (max: "0") cannot match any element, so HAPI never
+  // emits SLICING_CANNOT_BE_EVALUATED for it even without a discriminator value.
+  if (sliceDef.max === '0') return false;
   const discriminators = sliceDef.discriminator ?? [];
   return (profileSD.snapshot?.element?.length ?? 0) > 0
     && discriminators.length > 0
     && discriminators.every(discriminator =>
       (discriminator.type === 'pattern' || discriminator.type === 'value')
       && (!discriminator.path || discriminator.path === '$this' || /^[A-Za-z]\w*$/.test(discriminator.path)))
-    && discriminators.some(({ path }) => {
-      if (!path || path === '$this') return sliceDef.pattern === undefined
-        && sliceDef.fixed === undefined && !discriminatingBindingValueSet(element);
+    // In multi-discriminator slicings (e.g. Identifier sliced by system + type),
+    // a slice is discriminated as long as at least one discriminator is constrained;
+    // it is only undiscriminated when every discriminator lacks evidence.
+    && discriminators.every(({ path }) => {
+      if (!path || path === '$this') {
+        if (getElementTypes(element).some(type => type.profile?.length)) return false;
+        return sliceDef.pattern === undefined
+          && sliceDef.fixed === undefined && !discriminatingBindingValueSet(element);
+      }
       const child = profileSD.snapshot?.element?.find(candidate => candidate.id === `${element.id}.${path}`);
       // An omitted child may still inherit its assertion from an unresolved datatype profile.
       if (!child || [element, child].some(candidate => getElementTypes(candidate).some(type => type.profile?.length))) return false;
       return !sliceDef.childFixed?.has(path) && !sliceDef.childPatterns?.has(path)
         && !sliceDef.childBindingValueSets?.has(path)
+        && !hasUnslicedDescendantConstraint(sliceDef, normalizeChildConstraintPath(path), {
+          includeUnexpandedBindings: true,
+        })
         && getValueAtPath(sliceDef.fixed, path) === null
         && getValueAtPath(sliceDef.pattern, path) === null;
     });
@@ -237,10 +252,10 @@ async function mergeRootBindingCodes(
     sliceDef.pattern !== undefined
     || sliceDef.fixed !== undefined
     || !bindingValueSet
-    || !valueSetLoader
   ) return;
 
   sliceDef.bindingValueSet = bindingValueSet;
+  if (!valueSetLoader) return;
   try {
     const codes = normalizeCodes(
       await valueSetLoader.loadValueSet(bindingValueSet),

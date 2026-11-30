@@ -59,7 +59,7 @@ export function createStructuralValidatorComponents(
     canonicalResourceInvariant: new CanonicalResourceInvariantValidator(),
     cardinality: new CardinalityValidator(),
     complexType: new ComplexTypeValidator(sdLoader, type, valueSet),
-    compliesWith: new CompliesWithValidator(sdLoader),
+    compliesWith: new CompliesWithValidator(sdLoader, valueSet),
     elementRules,
     mustSupport: new MustSupportValidator(),
     narrative: new NarrativeValidator(),

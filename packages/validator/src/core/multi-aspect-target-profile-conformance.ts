@@ -13,6 +13,7 @@ import type { ProfileConformanceCheck, ProfileConformanceVerdict } from '../vali
 import { createValidationIssue } from '../issues/index.js';
 import { extractExtensionDefinitions, normalizeExtensionUrlForMatching } from '../validators/extension-definition-extractor.js';
 import { loadExtensionProfile } from '../validators/extension-profile-cache.js';
+import { causalDependency } from './issue-causal-evidence.js';
 
 const CORE_DEFINITION = 'http://hl7.org/fhir/StructureDefinition/';
 
@@ -61,7 +62,12 @@ export async function validateReferenceTargetProfileConformance(params: {
     const target = resolveTarget(resolveReference, hit.reference);
     if (!target || hit.choices.some(choice => choice.split('|')[0] === `${CORE_DEFINITION}Resource`)) continue;
     const coreChoices = hit.choices.filter(choice => choice.split('|')[0] === `${CORE_DEFINITION}${target.resourceType}`);
-    if (!await matchesNoCandidate(target, hit.profiles, coreChoices, conformsTo, hit.referencingProfile, hit.profileCandidates)) continue;
+    const failedChoices = await matchesNoCandidate(target, hit.profiles, coreChoices, conformsTo, hit.referencingProfile, hit.profileCandidates);
+    if (!failedChoices) continue;
+    const dependency = causalDependency('target-profile', failedChoices.flatMap(choice => choice.issues),
+      failedChoices.map(choice => ({ profile: choice.profile, assertionIds: causalDependency('target-profile', choice.issues)
+        .causes.map(cause => cause.assertionId) })));
+    dependency.complete &&= failedChoices.every(choice => choice.issues.length > 0);
     issues.push(createValidationIssue({
       code: 'reference-target-profile-noncompliant',
       path: hit.path,
@@ -71,6 +77,7 @@ export async function validateReferenceTargetProfileConformance(params: {
         reference: hit.reference,
         targetProfiles: hit.choices,
         targetResourceType: target.resourceType,
+        causalDependency: dependency,
       },
     }));
   }
@@ -189,12 +196,13 @@ async function matchesNoCandidate(
   conformsTo: ProfileConformanceCheck,
   referencingProfile?: ProfileReferenceSource,
   issuedCandidates?: ProfiledTargetHit['profileCandidates'],
-): Promise<boolean> {
+): Promise<Array<{ profile: string; issues: ValidationIssue[] }> | false> {
   const candidates = profiles.flatMap(profile => {
     const issued = issuedCandidates?.filter(candidate => candidate.profile === profile);
     return issued?.length ? issued : [{ profile, referencingProfile }];
   });
   let profiledCandidates = 0;
+  const failures: Array<{ profile: string; issues: ValidationIssue[] }> = [];
   for (const { profile, referencingProfile: source } of [...candidates, ...coreChoices.map(profile => ({ profile, referencingProfile }))]) {
     if (profiledCandidates === 0 && coreChoices.includes(profile)) return false;
     let verdict: ProfileConformanceVerdict;
@@ -205,9 +213,10 @@ async function matchesNoCandidate(
     }
     if (verdict === undefined || verdict === true) return false;
     if (verdict === 'not-applicable') continue;
+    failures.push({ profile, issues: conformsTo.failureIssues?.(target, profile, source ?? referencingProfile) ?? [] });
     if (!coreChoices.includes(profile)) profiledCandidates += 1;
   }
-  return profiledCandidates > 0;
+  return profiledCandidates > 0 ? failures : false;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

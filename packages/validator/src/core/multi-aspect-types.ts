@@ -1,10 +1,11 @@
-import type { ValidationIssue } from '@records-fhir/validation-types';
+import type { TerminologyBindingEvidence, ValidationIssue } from '@records-fhir/validation-types';
 import type { StructureDefinition } from './structure-definition-types.js';
 
 export interface AspectResult {
   aspect: string;
   issues: ValidationIssue[];
   evidenceIssues?: ValidationIssue[];
+  bindingEvidence?: TerminologyBindingEvidence[];
   validationTime: number;
   isValid: boolean;
 }

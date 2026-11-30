@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { observePackageFileReads } from './fixtures/package-file-read-observer';
 import { loadFromLocalCache } from '../sd-loader-filesystem';
 import { PackageProfileIndexCache } from '../sd-loader-package-profile-index';
+import { loadProfilesBatchWithCache } from '../sd-loader-batch-loader';
 
 const PROFILE_URL = 'http://example.test/StructureDefinition/Target';
 
@@ -96,5 +97,19 @@ describe('profile lookup reads the files the package index names', () => {
 
         await expect(loadFromLocalCache(`${PROFILE_URL}|1.0.0`, [root], 'R4', {}, new PackageProfileIndexCache()))
             .resolves.toMatchObject({ version: '1.0.0' });
+    });
+
+    it('releases the preload deadline once the requested profile returns', async () => {
+        vi.useFakeTimers();
+        try {
+            const results = await loadProfilesBatchWithCache({
+                urls: [PROFILE_URL], fhirVersion: 'R4', cache: new Map(), resolvePinnedCanonical: url => url,
+                loadProfile: async () => JSON.parse(structureDefinition(PROFILE_URL, '1.0.0')),
+            });
+            expect(results.get(PROFILE_URL)).toMatchObject({ url: PROFILE_URL, version: '1.0.0' });
+            expect(vi.getTimerCount()).toBe(0);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });

@@ -4,6 +4,7 @@ import { makeTypedResourceNode, unwrapFhirPathValue } from './fhirpath-node-unwr
 import { normalizeFhirReferenceKey } from '../core/fhir-reference-key.js';
 import { ValueSetCache } from './valueset-cache.js';
 import type { ProfileConformanceLookup } from './sd-fhirpath-profile-conformance.js';
+import { conformsTo } from './fhirpath-conforms-to.js';
 import { resolveWithHost } from './fhirpath-custom-resolve-function.js';
 import type { ReferenceResolver } from './slice-types.js';
 
@@ -129,35 +130,7 @@ export function memberOfFunction(input: unknown[], valueSetUrl: string | string[
  * satisfied, matching the HL7 validator) instead of asserting conformance.
  */
 export function conformsToFunction(input: unknown[], profileUrl: string, context?: FHIRPathContext): boolean[] {
-    const results: boolean[] = [];
-
-    for (const item of input) {
-        const resource = unwrapFhirPathValue(item);
-        if (!isObjectRecord(resource)) {
-            results.push(false);
-            continue;
-        }
-        const established = context?.profileConformance?.(resource, profileUrl);
-        if (established !== undefined) {
-            results.push(established);
-            continue;
-        }
-
-        // Check meta.profile
-        const meta = isObjectRecord(resource.meta) ? resource.meta : null;
-        if (meta && Array.isArray(meta.profile)) {
-            results.push(meta.profile.some(profile => profile === profileUrl));
-        } else {
-            // Check if resourceType matches profile
-            if (typeof resource.resourceType === 'string' && profileUrl.includes(resource.resourceType)) {
-                results.push(true);
-            } else {
-                results.push(false);
-            }
-        }
-    }
-
-    return results;
+    return conformsTo(input, profileUrl, context?.profileConformance);
 }
 
 // ============================================================================

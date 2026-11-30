@@ -68,71 +68,83 @@ export function getValidationTargets(
     return [];
   }
 
+  // A direct field needs no intermediate traversal arrays or reconstructed parent path.
+  const dot = path.indexOf('.');
+  const rooted = dot >= 0 && path.slice(0, dot) === resource.resourceType;
+  const field = rooted ? path.slice(dot + 1) : path;
+  if (field && !field.includes('.') && !field.includes('[') && (rooted || field !== resource.resourceType)) {
+    const value = resolveFhirSegmentValue(resource, field);
+    const contextPath = rooted ? String(resource.resourceType) : '';
+    if (!Array.isArray(value)) return [{ value, fullPath: path, contextPath, isArrayElement: false, arrayIndex: undefined }];
+    const result: ValidationTarget[] = [];
+    value.forEach((item, arrayIndex) => result.push({
+      value: item, fullPath: path + '[' + arrayIndex + ']', contextPath, isArrayElement: true, arrayIndex,
+    }));
+    return result;
+  }
+
   const parts = path.split('.');
   const startIndex = parts[0] === resource.resourceType ? 1 : 0;
-  let targets: TraversalTarget[] = [{
-    current: resource,
-    pathSoFar: [],
-    resourceTypePart: parts[0] === resource.resourceType ? parts[0] : ''
+  const root = startIndex === 1 ? parts[0] : '';
+  let targets: ValidationTarget[] = [{
+    value: resource, fullPath: '', contextPath: '', isArrayElement: false, arrayIndex: undefined,
   }];
 
   for (let i = startIndex; i < parts.length; i++) {
-    targets = resolveNextSegmentTargets(targets, parts[i], i < parts.length - 1);
+    targets = resolveNextSegmentTargets(targets, parts[i], i < parts.length - 1, i === startIndex);
   }
 
-  return targets.map(convertToValidationTarget);
+  if (root) {
+    for (const target of targets) {
+      target.fullPath = target.fullPath ? root + '.' + target.fullPath : root;
+      target.contextPath = target.contextPath ? root + '.' + target.contextPath : root;
+    }
+  }
+  return targets;
 }
 
 function resolveNextSegmentTargets(
-  targets: TraversalTarget[],
+  targets: ValidationTarget[],
   segment: string,
   hasRemainingPath: boolean,
-): TraversalTarget[] {
-  const newTargets: typeof targets = [];
-
+  first: boolean,
+): ValidationTarget[] {
+  const results: ValidationTarget[] = [];
   for (const target of targets) {
-    if (target.current === undefined || target.current === null) {
-      continue;
-    }
+    if (target.value === undefined || target.value === null) continue;
 
-    const nextValues = resolveSegmentTargets(target.current, segment, hasRemainingPath);
-    for (const next of nextValues) {
-      if (Array.isArray(next.value)) {
-        next.value.forEach((item, arrayIndex) => {
-          newTargets.push({
-            current: item,
-            pathSoFar: [...target.pathSoFar, `${next.pathSegment}[${arrayIndex}]`],
-            resourceTypePart: target.resourceTypePart
-          });
-        });
-        continue;
-      }
-
-      newTargets.push({
-        current: next.value,
-        pathSoFar: [...target.pathSoFar, next.pathSegment],
-        resourceTypePart: target.resourceTypePart
-      });
+    const next = resolveSegmentTarget(target.value, segment, hasRemainingPath);
+    const contextPath = target.fullPath;
+    const fullPath = first ? next.pathSegment : contextPath + '.' + next.pathSegment;
+    const match = next.pathSegment.includes('[') && /\[(\d+)\]/.exec(next.pathSegment);
+    const explicitIndex = match ? Number(match[1]) : undefined;
+    if (Array.isArray(next.value)) {
+      next.value.forEach((value, index) => results.push({
+        value, fullPath: fullPath + '[' + index + ']', contextPath,
+        isArrayElement: true, arrayIndex: explicitIndex ?? index,
+      }));
+    } else {
+      const arrayIndex = explicitIndex ?? target.arrayIndex;
+      results.push({ value: next.value, fullPath, contextPath, isArrayElement: arrayIndex !== undefined, arrayIndex });
     }
   }
-
-  return newTargets;
+  return results;
 }
 
-function resolveSegmentTargets(
+function resolveSegmentTarget(
   currentValue: unknown,
   segment: string,
   hasRemainingPath: boolean,
-): Array<{ value: unknown; pathSegment: string }> {
+): { value: unknown; pathSegment: string } {
   const indexedSegment = /^(.+)\[(\d+)\]$/.exec(segment);
   if (indexedSegment && isRecord(currentValue)) {
     const [, property, rawIndex] = indexedSegment;
     const collection = resolveFhirSegmentValue(currentValue, property);
     const index = Number(rawIndex);
-    return [{
+    return {
       value: Array.isArray(collection) ? collection[index] : undefined,
       pathSegment: `${property}[${index}]`,
-    }];
+    };
   }
 
   if (segment.endsWith('[x]') && isRecord(currentValue)) {
@@ -142,18 +154,18 @@ function resolveSegmentTargets(
       const sidecar = hasRemainingPath
         ? getPrimitiveSidecar(currentValue, directChoiceKey)
         : undefined;
-      return [{
+      return {
         value: sidecar ?? currentValue[directChoiceKey],
         pathSegment: directChoiceKey,
-      }];
+      };
     }
 
     const sidecarChoiceKey = findChoiceSidecarProperty(currentValue, baseName);
     if (sidecarChoiceKey) {
-      return [{
+      return {
         value: resolveFhirSegmentValue(currentValue, segment),
         pathSegment: sidecarChoiceKey.slice(1),
-      }];
+      };
     }
   }
 
@@ -163,10 +175,10 @@ function resolveSegmentTargets(
     isPrimitiveValueOrPrimitiveArray(currentValue[segment])
   ) {
     const sidecar = getPrimitiveSidecar(currentValue, segment);
-    if (sidecar !== undefined) return [{ value: sidecar, pathSegment: segment }];
+    if (sidecar !== undefined) return { value: sidecar, pathSegment: segment };
   }
 
-  return [{ value: resolveSegmentValue(currentValue, segment), pathSegment: segment }];
+  return { value: resolveSegmentValue(currentValue, segment), pathSegment: segment };
 }
 
 function isPrimitiveValueOrPrimitiveArray(value: unknown): boolean {
@@ -177,32 +189,6 @@ function isPrimitiveValueOrPrimitiveArray(value: unknown): boolean {
 
 function resolveSegmentValue(currentValue: unknown, segment: string): unknown {
   return resolveFhirSegmentValue(currentValue, segment);
-}
-
-function convertToValidationTarget(target: TraversalTarget): ValidationTarget {
-  const relativePath = target.pathSoFar.join('.');
-  const fullPath = target.resourceTypePart && relativePath
-    ? `${target.resourceTypePart}.${relativePath}`
-    : target.resourceTypePart || relativePath;
-  const contextPathParts = target.pathSoFar.slice(0, -1);
-  const contextRelativePath = contextPathParts.join('.');
-  const contextPath = target.resourceTypePart && contextRelativePath
-    ? `${target.resourceTypePart}.${contextRelativePath}`
-    : target.resourceTypePart || contextRelativePath;
-
-  return {
-    value: target.current,
-    fullPath,
-    contextPath: contextPath || target.resourceTypePart,
-    isArrayElement: target.pathSoFar.some(segment => /\[\d+\]/.test(segment)),
-    arrayIndex: getLastArrayIndex(target.pathSoFar)
-  };
-}
-
-interface TraversalTarget {
-  current: unknown;
-  pathSoFar: string[];
-  resourceTypePart: string;
 }
 
 function pathResolvesToArray(
@@ -242,14 +228,4 @@ function wasVisitedAtIndex(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function getLastArrayIndex(pathSegments: string[]): number | undefined {
-  for (let i = pathSegments.length - 1; i >= 0; i--) {
-    const match = pathSegments[i].match(/\[(\d+)\]/);
-    if (match) {
-      return parseInt(match[1], 10);
-    }
-  }
-  return undefined;
 }

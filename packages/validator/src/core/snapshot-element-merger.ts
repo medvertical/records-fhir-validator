@@ -1,4 +1,4 @@
-import { cloneSnapshotElements, copySnapshotTypeSource, copySnapshotTargetProfileSource, snapshotTypeProfileKey } from './snapshot-type-profile-authority.js';
+import { cloneSnapshotElements, copySnapshotTypeSource, copySnapshotTargetProfileSource, mergeTypeProfileRootConstraints, snapshotTypeProfileKey } from './snapshot-type-profile-authority.js';
 import type { ElementDefinition } from './structure-definition-types.js';
 
 export class SnapshotElementMerger {
@@ -61,9 +61,15 @@ export class SnapshotElementMerger {
   ): ElementDefinition[] {
     const mergedElements = cloneSnapshotElements(baseElements);
     const differentialIds = differentialElements.flatMap(element => (element.id ? [element.id] : []));
+    const diffBindingIds = new Set(
+      differentialElements
+        .filter(element => element.binding !== undefined)
+        .map(element => element.id ?? element.path)
+        .filter((id): id is string => Boolean(id)),
+    );
 
     for (let index = 0; index < mergedElements.length; index++)
-      this.expandTypeProfile(mergedElements, index, typeProfiles, differentialIds);
+      this.expandTypeProfile(mergedElements, index, typeProfiles, differentialIds, diffBindingIds);
 
     for (const diffElement of differentialElements) {
       if (!diffElement.path) continue;
@@ -82,35 +88,38 @@ export class SnapshotElementMerger {
       } else {
         mergedElements.splice(index, 0, { ...diffElement });
       }
-      this.expandTypeProfile(mergedElements, index, typeProfiles, differentialIds);
+      this.expandTypeProfile(mergedElements, index, typeProfiles, differentialIds, diffBindingIds);
     }
 
     return mergedElements;
   }
 
   /**
-   * An element constrained to a profiled type takes that profile's elements
-   * as its children once the differential walks into it, as the reference
-   * validator's snapshot generator does: KBV's practitioner identifier slices
-   * carry their LANR and DN codes in de.basisprofil's identifier profiles.
+   * An element constrained to a profiled type inherits root-level constraints
+   * from that type profile (maxLength, constraints, bindings) and takes that
+   * profile's child elements once the differential walks into it, as the
+   * reference validator's snapshot generator does.
    */
   private expandTypeProfile(
     elements: ElementDefinition[],
     index: number,
     typeProfiles: ReadonlyMap<string, ElementDefinition[]>,
     differentialIds: readonly string[],
+    diffBindingIds: ReadonlySet<string>,
   ): void {
     const element = elements[index];
     const profile = element.type?.length === 1 && element.type[0].profile?.length === 1 ? element.type[0].profile[0] : undefined;
     const profileKey = snapshotTypeProfileKey(element);
     const profileElements = profileKey ? typeProfiles.get(profileKey) ?? (profile ? typeProfiles.get(profile) : undefined) : undefined;
     const id = element.id ?? element.path;
-    if (!profileElements || profileElements.length < 2 || !id || !element.path || !element.path.includes('.')) return;
-    if (!differentialIds.some(candidate => candidate.startsWith(`${id}.`))) return;
-    if (elements.some(candidate => candidate.id?.startsWith(`${id}.`))) return;
+    if (!profileElements || profileElements.length === 0 || !id || !element.path || !element.path.includes('.')) return;
     const root = profileElements[0];
     const rootId = root.id ?? root.path;
     if (!rootId || !root.path) return;
+    mergeTypeProfileRootConstraints(element, root, profile, diffBindingIds.has(id));
+    if (profileElements.length < 2) return;
+    if (!differentialIds.some(candidate => candidate.startsWith(`${id}.`))) return;
+    if (elements.some(candidate => candidate.id?.startsWith(`${id}.`))) return;
     const children = cloneSnapshotElements(profileElements.slice(1)).flatMap(child => {
       if (!child.path?.startsWith(`${root.path}.`)) return [];
       const childId = child.id ?? child.path;
@@ -214,12 +223,17 @@ export class SnapshotElementMerger {
     if (diffElement.max !== undefined) merged.max = restrictMax(baseElement.max, diffElement.max);
     if (diffElement.type) merged.type = mergeTypes(baseElement.type, diffElement.type);
     if (diffElement.constraint) {
-      merged.constraint = [...(baseElement.constraint || []), ...diffElement.constraint];
+      const constraints = new Map(baseElement.constraint?.map(rule => [rule.key, rule]));
+      for (const rule of diffElement.constraint) {
+        if (rule?.key) constraints.set(rule.key, { ...constraints.get(rule.key), ...rule });
+      }
+      merged.constraint = [...constraints.values()];
     }
     if (diffElement.extension) {
       merged.extension = mergeExtensions(baseElement.extension, diffElement.extension);
     }
-    if (diffElement.binding) merged.binding = diffElement.binding;
+    if (diffElement.binding) merged.binding = { ...baseElement.binding, ...diffElement.binding };
+    if (diffElement.slicing) merged.slicing = { ...baseElement.slicing, ...diffElement.slicing };
 
     const propertiesToCopy = [
       'short', 'definition', 'comment', 'requirements',
@@ -227,7 +241,7 @@ export class SnapshotElementMerger {
       'mustHaveValue', 'valueAlternatives',
       'meaningWhenMissing', 'fixed', 'pattern',
       'example', 'minValue', 'maxValue', 'maxLength',
-      'condition', 'mapping', 'slicing',
+      'condition', 'mapping',
     ];
     for (const property of propertiesToCopy) {
       if (diffElement[property] !== undefined) merged[property] = diffElement[property];
@@ -301,7 +315,12 @@ function restrictMax(baseMax?: string, diffMax?: string): string {
   return Math.min(Number.parseInt(baseMax, 10), Number.parseInt(diffMax, 10)).toString();
 }
 
-type ElementType = { code: string; profile?: string[]; targetProfile?: string[] };
+type ElementType = {
+  code: string;
+  profile?: string[];
+  targetProfile?: string[];
+  _targetProfile?: Array<Record<string, unknown> | null>;
+};
 
 function mergeTypes(baseTypes?: ElementType[], diffTypes?: ElementType[]): ElementType[] {
   if (!baseTypes) return diffTypes || [];
@@ -313,6 +332,7 @@ function mergeTypes(baseTypes?: ElementType[], diffTypes?: ElementType[]): Eleme
       ...baseType,
       ...(diffType.profile ? { profile: diffType.profile } : {}),
       ...(diffType.targetProfile ? { targetProfile: diffType.targetProfile } : {}),
+      ...(diffType._targetProfile ? { _targetProfile: diffType._targetProfile } : {}),
     };
     copySnapshotTypeSource(diffType.profile ? diffType : baseType, mergedType);
     copySnapshotTargetProfileSource(diffType.targetProfile ? diffType : baseType, mergedType);

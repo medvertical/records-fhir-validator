@@ -108,6 +108,27 @@ const EXPRESSION_FIXES = new Map<string, string>([
 const R4_TIMING_OFFSET = "offset.empty() or (when.exists() and ((when in ('C' | 'CM' | 'CD' | 'CV')).not()))";
 const R4_RAS_2_FUNCTION_FORM = 'probability is decimal implies probability.as(decimal) <= 100';
 
+const FSH_SYSTEM_ALIAS_LITERALS: Record<string, string> = {
+  $loinc: "'http://loinc.org'",
+  $sct: "'http://snomed.info/sct'",
+  $dgai: "'http://dgai.de'",
+  '$ieee-11073': "'urn:iso:std:iso:11073:10101'",
+};
+
+/**
+ * MII ICU (2026.0.0 / 2027.0.0-ballot.rc1) published `mii-icu-loinc-sct-dgai-ieee11073`
+ * with unexpanded FSH aliases (`$loinc`, `$sct`, `$dgai`, `$ieee-11073`), which
+ * cause `fhirpath.js` to reject `$l` at lex time. Substitute outside string literals.
+ */
+function expandPublishedFshSystemAliases(expression: string): string {
+  return expression
+    .split(/('(?:[^'\\]|\\.)*'|`[^`]*`)/)
+    .map((segment, index) => (index % 2 === 1
+      ? segment
+      : segment.replace(/\$(?:loinc|sct|dgai|ieee-11073)(?![A-Za-z0-9_-])/g, alias => FSH_SYSTEM_ALIAS_LITERALS[alias] ?? alias)))
+    .join('');
+}
+
 function isR4Family(fhirVersion: FixerFhirVersion): boolean {
   return fhirVersion === 'R4' || fhirVersion === 'R4B';
 }
@@ -117,6 +138,9 @@ export function fixKnownInvariantExpression(
   key: string | undefined,
   fhirVersion: FixerFhirVersion,
 ): string {
+  if (key === 'mii-icu-loinc-sct-dgai-ieee11073') {
+    return expandPublishedFshSystemAliases(expression);
+  }
   if (key === 'opd-3') {
     if (fhirVersion === 'R5') {
       return "targetProfile.exists() implies (type = 'Reference' or type = 'canonical' or type.memberOf('http://hl7.org/fhir/ValueSet/all-resource-types'))";
