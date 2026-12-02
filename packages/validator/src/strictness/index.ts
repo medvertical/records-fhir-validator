@@ -28,4 +28,10 @@ export {
 
 export { applyBestPracticeSeverity } from './best-practice-severity.js';
 
+export {
+    governValidationIssues,
+    type IssueGovernanceOptions,
+    type IssueGovernanceResult,
+} from './issue-governance.js';
+
 export type { ValidationStrictness } from './strictness-filter.js';

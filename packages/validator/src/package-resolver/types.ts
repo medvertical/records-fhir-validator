@@ -12,6 +12,7 @@ export interface CanonicalCandidate {
   status?: 'active' | 'draft' | 'retired' | 'unknown';
   content?: string;
   hasExpansion?: boolean;
+  hasCompose?: boolean;
 }
 
 export interface LockFile {

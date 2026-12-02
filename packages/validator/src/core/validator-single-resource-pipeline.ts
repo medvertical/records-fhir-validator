@@ -1,4 +1,5 @@
 import { carryPatientNarrativeOrigins, reconcilePatientNarrativeIssues } from './patient-narrative-issue-reconciliation.js';
+import type { StructureDefinition } from './structure-definition-types.js';
 import type { ProfileCache } from '../cache/profile-cache.js';
 import { logger } from '../logger.js';
 import type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
@@ -55,6 +56,8 @@ export interface RecordsSingleResourceValidationInput {
 export interface RecordsSingleResourceValidationContext {
   /** Settings-driven severities, applied before the final deduplication. */
   governIssues?: (issues: ValidationIssue[]) => ValidationIssue[];
+  /** Set on recursive child passes so full governance runs once at the outer boundary. */
+  skipGovernance?: boolean;
   sdLoader: StructureDefinitionLoader;
   profileCache: ProfileCache;
   snapshotGenerator: SnapshotGenerator;
@@ -70,6 +73,7 @@ export interface RecordsSingleResourceValidationContext {
   questionnaireRegistry?: QuestionnaireContextRegistry;
   strictMode: boolean;
   validationPackPolicy?: ValidationPackPolicyConfig;
+  onStructureDef?: (sd: StructureDefinition | undefined) => void;
   createProfileConformance?(input: SingleResourceConformanceInput): SingleResourceProfileConformance;
   validateBundleEntriesIfNeeded(
     resource: FhirResource,
@@ -139,6 +143,7 @@ export async function executeRecordsResourceValidation(
       questionnaireRegistry: context.questionnaireRegistry,
     },
   );
+  context.onStructureDef?.(structureDef ?? undefined);
 
   if (!structureDef) {
     return [createValidationErrorIssue(
@@ -190,6 +195,41 @@ export async function executeRecordsResourceValidation(
       validateBundleEntriesIfNeeded: context.validateBundleEntriesIfNeeded,
     },
   );
+  return finalizeSingleResourceIssues({
+    resource,
+    declaredProfileUrl,
+    fhirVersion,
+    structureDef,
+    settings,
+    issues,
+    profileLoadIssue,
+    context,
+    startedAt,
+  });
+}
+
+async function finalizeSingleResourceIssues(params: {
+  resource: FhirResource;
+  declaredProfileUrl: string;
+  fhirVersion: 'R4' | 'R5' | 'R6';
+  structureDef: StructureDefinition;
+  settings: RecordsSingleResourceValidationInput['settings'];
+  issues: ValidationIssue[];
+  profileLoadIssue?: ValidationIssue;
+  context: RecordsSingleResourceValidationContext;
+  startedAt: number;
+}): Promise<ValidationIssue[]> {
+  const {
+    resource,
+    declaredProfileUrl,
+    fhirVersion,
+    structureDef,
+    settings,
+    profileLoadIssue,
+    context,
+    startedAt,
+  } = params;
+  let issues = params.issues;
   if (profileLoadIssue) issues.push(profileLoadIssue);
   issues.push(...await context.validateContainedResourcesIfNeeded(resource));
   issues.push(...await context.validateParametersResourcesIfNeeded(resource));
@@ -213,7 +253,23 @@ export async function executeRecordsResourceValidation(
     + `(${issues.length} issues - extensions, slicing, bindings, constraints checked)`,
   );
 
-  return annotateIssueCausalEvidence(issues, issueCausalBasis(resource, structureDef, fhirVersion, settings));
+  return carryPatientNarrativeOrigins(
+    [issues],
+    annotateIssueCausalEvidence(issues, issueCausalBasis(resource, structureDef, fhirVersion, settings)),
+  );
+}
+
+export function finalizeGovernedResourceIssues(
+  rawIssues: ValidationIssue[],
+  governedIssues: ValidationIssue[],
+  structureDef: StructureDefinition | undefined,
+  fhirVersion: 'R4' | 'R5' | 'R6',
+): ValidationIssue[] {
+  return dedupeResourceTreeIssues(reconcilePatientNarrativeIssues(
+    carryPatientNarrativeOrigins([rawIssues], governedIssues),
+    structureDef,
+    fhirVersion,
+  ));
 }
 
 async function collectMandatedProfileIssues(

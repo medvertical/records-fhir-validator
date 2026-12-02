@@ -105,6 +105,8 @@ export function extractOutgoingRefs(resource: Record<string, unknown>): string[]
       }
       if (record.compose) collectCanonicals(record.compose, depth + 1);
       if (record.include && Array.isArray(record.include)) collectCanonicals(record.include, depth + 1);
+      if (record.exclude && Array.isArray(record.exclude)) collectCanonicals(record.exclude, depth + 1);
+      if (record.extension && Array.isArray(record.extension)) collectCanonicals(record.extension, depth + 1);
       if (record.differential) collectCanonicals(record.differential, depth + 1);
       if (record.snapshot) collectCanonicals(record.snapshot, depth + 1);
     }

@@ -136,9 +136,12 @@ export async function loadSdSafe(
   sdLoader: StructureDefinitionLoader,
   url: string,
   fhirVersion: CrpFhirVersion,
+  referencingSd?: StructureDefinition,
 ): Promise<StructureDefinition | null> {
   try {
-    return await sdLoader.loadProfile(url, fhirVersion);
+    return referencingSd && sdLoader.loadReferencedProfile
+      ? await sdLoader.loadReferencedProfile(url, referencingSd, fhirVersion)
+      : await sdLoader.loadProfile(url, fhirVersion);
   } catch {
     return null;
   }

@@ -72,25 +72,25 @@ describe('local CodeSystem lifecycle evidence', () => {
   }> = [
     { name: 'active', properties: [{ code: 'status', valueCode: 'active' }], issueCodes: [] },
     { name: 'unmarked', properties: [], issueCodes: [] },
-    { name: 'retired', properties: [{ code: 'status', valueCode: 'retired' }], issueCodes: ['code-comment', 'code-retired'], inactive: true },
+    { name: 'retired', properties: [{ code: 'status', valueCode: 'retired' }], issueCodes: ['code-comment'], inactive: true },
     { name: 'explicitly inactive', properties: [{ code: 'inactive', valueBoolean: true }], issueCodes: ['code-comment'], inactive: true },
     { name: 'explicitly not inactive', properties: [{ code: 'inactive', valueBoolean: false }], issueCodes: [] },
     { name: 'deprecated status', properties: [{ code: 'status', valueCode: 'deprecated' }], issueCodes: ['code-deprecated'] },
     { name: 'legacy deprecated flag', properties: [{ code: 'deprecated', valueBoolean: true }], issueCodes: ['code-deprecated'] },
     { name: 'inactive status', properties: [{ code: 'status', valueCode: 'inactive' }], issueCodes: ['code-comment'], inactive: true },
     { name: 'string inactive status', properties: [{ code: 'status', valueString: 'inactive' }], issueCodes: ['code-comment'], inactive: true },
-    { name: 'string retired status', properties: [{ code: 'status', valueString: 'retired' }], issueCodes: ['code-comment', 'code-retired'], inactive: true },
+    { name: 'string retired status', properties: [{ code: 'status', valueString: 'retired' }], issueCodes: ['code-comment'], inactive: true },
     { name: 'code inactive true', properties: [{ code: 'inactive', valueCode: 'true' }], issueCodes: ['code-comment'], inactive: true },
     { name: 'code inactive false', properties: [{ code: 'inactive', valueCode: 'false' }], issueCodes: [] },
     { name: 'string inactive flag is unsupported', properties: [{ code: 'inactive', valueString: 'true' }], issueCodes: [] },
     { name: 'active before explicit true', properties: [{ code: 'status', valueCode: 'active' }, { code: 'inactive', valueBoolean: true }], issueCodes: [] },
     { name: 'explicit false before retired', properties: [{ code: 'inactive', valueBoolean: false }, { code: 'status', valueCode: 'retired' }], issueCodes: [] },
-    { name: 'retired before explicit false', properties: [{ code: 'status', valueCode: 'retired' }, { code: 'inactive', valueBoolean: false }], issueCodes: ['code-comment', 'code-retired'], inactive: true },
+    { name: 'retired before explicit false', properties: [{ code: 'status', valueCode: 'retired' }, { code: 'inactive', valueBoolean: false }], issueCodes: ['code-comment'], inactive: true },
     { name: 'code false before inactive', properties: [{ code: 'inactive', valueCode: 'false' }, { code: 'status', valueCode: 'inactive' }], issueCodes: [] },
     { name: 'empty status before later true and retired', properties: [{ code: 'status', valueCode: '' }, { code: 'inactive', valueBoolean: true }, { code: 'status', valueCode: 'retired' }], issueCodes: [] },
     { name: 'empty string status before later true', properties: [{ code: 'status', valueString: '' }, { code: 'inactive', valueBoolean: true }], issueCodes: [] },
     { name: 'inactive before a later retired status', properties: [{ code: 'status', valueCode: 'inactive' }, { code: 'status', valueCode: 'retired' }], issueCodes: ['code-comment'], inactive: true },
-    { name: 'unknown property before retired', properties: [{ code: 'unknown', valueBoolean: false }, { code: 'status', valueCode: 'retired' }], issueCodes: ['code-comment', 'code-retired'], inactive: true },
+    { name: 'unknown property before retired', properties: [{ code: 'unknown', valueBoolean: false }, { code: 'status', valueCode: 'retired' }], issueCodes: ['code-comment'], inactive: true },
   ];
 
   function conceptSystem(properties: CodeSystemConceptProperty[]): CodeSystem {
@@ -115,18 +115,21 @@ describe('local CodeSystem lifecycle evidence', () => {
     );
 
     expect(result).toMatchObject({ valid: false, reason: 'display-mismatch', display: 'Member' });
-    expect(result?.issues?.map(issue => issue.code)).toEqual(['invalid-display', 'code-comment', 'code-retired']);
+    expect(result?.issues?.map(issue => issue.code)).toEqual(['invalid-display', 'code-comment']);
     expect(result?.inactive).toBe(true);
   });
 
-  it('records the first property that derived inactivity separately from retired status', async () => {
+  it('consolidates inactive and retired status into a single retired-and-inactive warning', async () => {
     const result = await validateCodeInLocalCodeSystem(depsHolding(conceptSystem([
       { code: 'inactive', valueBoolean: true }, { code: 'status', valueCode: 'retired' },
     ])), 'member', system);
 
     expect(result?.issues).toEqual([
-      expect.objectContaining({ code: 'code-comment', expression: ['property[0].valueBoolean'] }),
-      expect.objectContaining({ code: 'code-retired', expression: ['property[1].valueCode'] }),
+      expect.objectContaining({
+        code: 'code-comment',
+        message: "The concept 'member' has a status of retired and inactive and its use should be reviewed",
+        expression: ['property[1].valueCode'],
+      }),
     ]);
   });
 
@@ -141,13 +144,13 @@ describe('local CodeSystem lifecycle evidence', () => {
     expect(result?.issues?.map(issue => issue.code)).toEqual(['code-comment']);
   });
 
-  it('preserves independently declared inactive and retired evidence', async () => {
+  it('preserves consolidated retired and inactive evidence', async () => {
     const result = await validateCodeInLocalCodeSystem(depsHolding(conceptSystem([
       { code: 'inactive', valueBoolean: true }, { code: 'status', valueCode: 'retired' },
     ])), 'member', system);
 
     expect(result?.valid).toBe(true);
     expect(result?.inactive).toBe(true);
-    expect(result?.issues?.map(issue => issue.code)).toEqual(['code-comment', 'code-retired']);
+    expect(result?.issues?.map(issue => issue.code)).toEqual(['code-comment']);
   });
 });

@@ -85,17 +85,14 @@ export async function validateStructuralSnapshot(params: StructuralSnapshotParam
   const issues: ValidationIssue[] = [];
   const loadDefinition = deps.loadStructureDefinition;
   const present = instanceElementPaths(resource);
+  const loadContentReference = deps.loadReferencedProfile
+    ? (url: string) => deps.loadReferencedProfile!(url, structureDef, fhirVersion)
+    : loadDefinition ? (url: string) => loadDefinition(url, fhirVersion) : undefined;
   const snapshotElements = expandContentReferenceElements(
-    structureDef.snapshot?.element ?? [],
-    deps.contentReferenceElementsCache,
-    present,
-    loadDefinition
-      ? await loadContentReferenceSources(structureDef, url => loadDefinition(url, fhirVersion))
-      : undefined,
+    structureDef.snapshot?.element ?? [], deps.contentReferenceElementsCache, present,
+    loadContentReference ? await loadContentReferenceSources(structureDef, loadContentReference) : undefined,
   );
-  const resourceType = typeof resource.resourceType === 'string'
-    ? resource.resourceType
-    : 'Unknown';
+  const resourceType = typeof resource.resourceType === 'string' ? resource.resourceType : 'Unknown';
   const usePresenceIndex = getValueAtPath === standardGetValueAtPath;
 
   for (const elementDef of snapshotElements) {
@@ -103,10 +100,7 @@ export async function validateStructuralSnapshot(params: StructuralSnapshotParam
     if (shouldSkipSnapshotElement(elementDef, resourceType)) continue;
     if (usePresenceIndex && shouldSkipAbsentPlainElement(elementDef, resourceType, present)) continue;
 
-    issues.push(...await validateSnapshotElement({
-      ...params,
-      elementDef,
-    }));
+    issues.push(...await validateSnapshotElement({ ...params, elementDef }));
   }
 
   if (loadDefinition) {
@@ -123,9 +117,11 @@ export async function validateStructuralSnapshot(params: StructuralSnapshotParam
   const targetProfileTypeResolver = deps.loadReferencedProfile
     ? await prepareTargetProfileTypes(structureDef, fhirVersion, deps.loadReferencedProfile)
     : undefined;
-  if (!targetProfileTypeResolver && loadDefinition) {
+  if (!targetProfileTypeResolver && (deps.loadReferencedProfile || loadDefinition)) {
     await Promise.all(deps.referenceTargetValidator.untypedTargetProfiles(structureDef)
-      .map(url => loadDefinition(url, fhirVersion).catch(() => null)));
+      .map(url => (deps.loadReferencedProfile
+        ? deps.loadReferencedProfile(url, structureDef, fhirVersion)
+        : loadDefinition!(url, fhirVersion)).catch(() => null)));
   }
   issues.push(...deps.referenceTargetValidator.validate(resource, structureDef, resolveReference, targetProfileTypeResolver));
 

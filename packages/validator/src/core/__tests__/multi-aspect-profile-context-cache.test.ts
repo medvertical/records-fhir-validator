@@ -5,7 +5,7 @@ import { createValidationErrorIssue, createValidationInfoIssue } from '../core-v
 import { recordProfilePackageProvenance } from '../../package/canonical-pin-provenance.js';
 import type { MultiAspectDeps } from '../multi-aspect-dependencies.js';
 import type { ValidateOneFn } from '../multi-aspect-types.js';
-import { ProfileConformanceReuse, observeFHIRPathConformanceInputs } from '../profile-conformance-reuse.js';
+import { ProfileConformanceReuse, observeFHIRPathConformanceInputs, observeLiveConformanceInput } from '../profile-conformance-reuse.js';
 import { createValidationDependencySnapshot, withProfileReferenceInventorySnapshot } from '../../validation-dependency-snapshot.js';
 import { recordNumberSource } from '../../input/number-source.js';
 
@@ -198,5 +198,50 @@ describe('profile conformance under a captured dependency basis', () => {
     });
     expect(validateOne).toHaveBeenCalledTimes(4);
     expect(onIncomplete).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses complete verdicts under an immutable terminology snapshot while isolating snapshot hash changes and live inputs', async () => {
+    let snapshotSha256 = 'a'.repeat(64);
+    const owner = {};
+    const loader = {
+      loadProfile: vi.fn(async () => packageProfile),
+      getDependencyCaptureScope: () => owner,
+      getProfileResolutionContext: () => ({ terminologySnapshotSha256: snapshotSha256 }),
+    } as unknown as MultiAspectDeps['sdLoader'];
+    const validateOne = vi.fn<ValidateOneFn>()
+      .mockResolvedValueOnce(report())
+      .mockResolvedValueOnce(report([failed()]))
+      .mockImplementationOnce(async () => { observeLiveConformanceInput(); return report(); })
+      .mockResolvedValue(report());
+    const stop = vi.fn();
+    const patient = resource();
+    const reuse = new ProfileConformanceReuse();
+    await createValidationDependencySnapshot().run(async () => {
+      const check = createProfileConformanceCheck({
+        ...scope(validateOne),
+        sdLoader: loader,
+        reuse,
+        throwIfStopped: stop,
+      })!;
+      await expect(check(patient, profileUrl)).resolves.toBe(true);
+      await expect(check(patient, profileUrl)).resolves.toBe(true);
+      expect(validateOne).toHaveBeenCalledTimes(1);
+
+      // Stop check still fires on reused hits.
+      stop.mockImplementationOnce(() => { throw new Error('stopped'); });
+      await expect(check(patient, profileUrl)).rejects.toThrow('stopped');
+
+      // Changing the terminology snapshot hash must re-evaluate.
+      snapshotSha256 = 'b'.repeat(64);
+      await expect(check(patient, profileUrl)).resolves.toBe(false);
+      await expect(check(patient, profileUrl)).resolves.toBe(false);
+      expect(validateOne).toHaveBeenCalledTimes(2);
+
+      // Live terminology/external input observed during evaluation must not be cached.
+      snapshotSha256 = 'c'.repeat(64);
+      await expect(check(patient, profileUrl)).resolves.toBe(true);
+      await expect(check(patient, profileUrl)).resolves.toBe(true);
+      expect(validateOne).toHaveBeenCalledTimes(4);
+    });
   });
 });

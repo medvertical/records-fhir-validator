@@ -3,20 +3,26 @@ import type { ValidationIssue } from '@records-fhir/validation-types';
 import {
   checkExtensionContextUsage,
   type ExtensionUsageSite,
+  type ExtensionVersionRestriction,
   type NormalizedExtensionContext,
 } from './extension-context-matching.js';
 import { isAbsoluteExtensionUrl } from './extension-structure-rules.js';
+import type { FhirReleaseFamily } from './version-specific-use.js';
 
 export interface ExtensionContextCheckInput {
   url: string;
   path: string;
   site: ExtensionUsageSite;
   resourceType: string;
-  fhirVersion: 'R4' | 'R5' | 'R6';
+  fhirVersion: FhirReleaseFamily;
   getDeclaredContexts: (
     url: string,
-    fhirVersion: 'R4' | 'R5' | 'R6',
+    fhirVersion: FhirReleaseFamily,
   ) => Promise<NormalizedExtensionContext[] | null>;
+  getVersionRestriction?: (
+    url: string,
+    fhirVersion: FhirReleaseFamily,
+  ) => Promise<ExtensionVersionRestriction | null>;
   /** Names of the element the extension sits on; null when they cannot be resolved. */
   resolveLogicalPaths?: (site: ExtensionUsageSite) => Promise<readonly string[] | null>;
 }
@@ -32,6 +38,18 @@ export async function validateExtensionContextUsage(
   input: ExtensionContextCheckInput,
 ): Promise<ValidationIssue[]> {
   if (!isAbsoluteExtensionUrl(input.url) || input.url.includes('|')) return [];
+
+  const restriction = await input.getVersionRestriction?.(input.url, input.fhirVersion) ?? null;
+  if (restriction) {
+    const boundRole = restriction.kind === 'too-late' ? 'latest' : 'earliest';
+    return [createValidationIssue({
+      code: 'business-rule-violation',
+      path: input.path,
+      resourceType: input.resourceType,
+      customMessage: `The definition of the extension '${input.url}' specifies that the ${boundRole} version it can be used with is ${restriction.bound}, but this context of use is version ${restriction.current}`,
+      details: { url: input.url, kind: restriction.kind, bound: restriction.bound, current: restriction.current },
+    })];
+  }
 
   const declared = await input.getDeclaredContexts(input.url, input.fhirVersion);
   const crossVersion = declared ? null : crossVersionElementContext(input.url);

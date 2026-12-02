@@ -107,7 +107,7 @@ export async function validateInstanceContentReferenceProfiles(
   const snapshotGenerator = snapshotGeneratorOverride
     ?? (sdLoader ? getOrCreateSharedSnapshotGenerator(sdLoader) : undefined);
   const resolveProfile = async (url: string) => loadAndExpandProfile(
-    url, structureDef, fhirVersion, loadProfile, snapshotGenerator, snapshotCache,
+    url, structureDef, fhirVersion, loadProfile, snapshotGenerator, snapshotCache, sdLoader,
   );
 
   for (const elementDef of crpElements) {
@@ -265,7 +265,7 @@ async function checkReferenceTarget(
   }
   const targetSd = stripVersion(parsed.profileUrl) === stripVersion(selfSd.url)
     ? selfSd
-    : await loadSdSafe(sdLoader, parsed.profileUrl, fhirVersion);
+    : await loadSdSafe(sdLoader, parsed.profileUrl, fhirVersion, selfSd);
   if (!targetSd) {
     return crpIssues.missingProfile(parsed.raw, parsed.profileUrl, elementPath, sourceLabel, issuePath, resourceType);
   }
@@ -287,12 +287,17 @@ async function loadAndExpandProfile(
   loadProfile: (url: string, version: CrpFhirVersion) => Promise<StructureDefinition | null>,
   snapshotGenerator: SnapshotGenerator | undefined,
   cache: Map<string, { sd: StructureDefinition; elements: ElementDefinition[] } | null>,
+  sdLoader?: StructureDefinitionLoader,
 ): Promise<{ sd: StructureDefinition; elements: ElementDefinition[] } | null> {
-  const key = stripVersion(url);
+  const key = url;
   if (cache.has(key)) return cache.get(key) ?? null;
-  const sd = key === stripVersion(currentSd.url)
+  const isSameSelf = stripVersion(url) === stripVersion(currentSd.url)
+    && (!url.includes('|') || url.slice(url.indexOf('|') + 1) === currentSd.version);
+  const sd = isSameSelf
     ? currentSd
-    : await loadProfile(url, fhirVersion).catch(() => null);
+    : await (sdLoader?.loadReferencedProfile
+      ? sdLoader.loadReferencedProfile(url, currentSd, fhirVersion)
+      : loadProfile(url, fhirVersion)).catch(() => null);
   if (!sd) {
     cache.set(key, null);
     return null;

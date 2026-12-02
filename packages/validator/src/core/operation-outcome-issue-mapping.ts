@@ -287,12 +287,12 @@ const PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
   // Java reports a non-URI urn:ietf:rfc:3986 identifier value as `code-invalid`.
   ['identifier-uri-value-not-absolute', 'code-invalid'],
 
-  // String lexical lints — Java emits its whitespace-padding, all-whitespace
-  // and illegal-XML-character diagnostics as `invalid` (see params-ws and
-  // unicode-control-chars-json baselines).
+  // String & markdown lexical lints — Java emits these as `invalid`
+  // (params-ws, unicode-control-chars-json, bad-markdown baselines).
   ['string-whitespace-padding', 'invalid'],
   ['string-whitespace-only', 'invalid'],
   ['string-illegal-xml-chars', 'invalid'],
+  ['markdown-embedded-html', 'invalid'],
 
   // Canonical resource name-as-identifier invariants (mea-0, cnl-0, …)
   ['canonical-resource-invariant-', 'invariant'],

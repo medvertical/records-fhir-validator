@@ -91,4 +91,26 @@ describe('validateExtensionContextUsage', () => {
     })]);
     expect(await check('AuditEvent.agent.network')).toEqual([]);
   });
+
+  it('reports root-level version-specific-use restriction violations', async () => {
+    const issues = await validateExtensionContextUsage({
+      url: 'http://hl7.org/fhir/test/StructureDefinition/version-range',
+      path: 'Patient.extension[0]',
+      site: { resourceType: 'Patient', elementPath: 'Patient', attachment: 'resource-root' },
+      resourceType: 'Patient',
+      fhirVersion: 'R5',
+      getDeclaredContexts: async () => [{ type: 'element', expression: 'Patient' }],
+      getVersionRestriction: async () => ({
+        kind: 'too-late',
+        bound: 'R4B (v4.3)',
+        current: 'R5 (v5.0.0)',
+      }),
+    });
+
+    expect(issues).toEqual([expect.objectContaining({
+      code: 'business-rule-violation',
+      severity: 'error',
+      message: expect.stringContaining('latest version it can be used with is R4B (v4.3), but this context of use is version R5 (v5.0.0)'),
+    })]);
+  });
 });

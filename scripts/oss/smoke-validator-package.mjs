@@ -97,9 +97,13 @@ try {
   await run('npm', [
     'install',
     '--ignore-scripts',
+    '--prefer-offline=false',
     typesTarball,
     validatorTarball,
-  ], { cwd: packageDir });
+  ], {
+    cwd: packageDir,
+    env: { npm_config_prefer_offline: 'false' },
+  });
 
   await run('npm', ['audit', '--omit=dev', '--audit-level=moderate'], { cwd: packageDir });
 

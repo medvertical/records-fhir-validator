@@ -1,4 +1,4 @@
-import { promises as fs } from 'node:fs';
+import { promises as fs, watch, type FSWatcher } from 'node:fs';
 import path from 'node:path';
 import { packageFileSignature } from '../package/package-file-read-authority.js';
 import { isBatchProfileMetadataCacheActive } from '../validation-dependency-snapshot.js';
@@ -10,24 +10,26 @@ export type FallbackInventory = { status: 'read'; boundary: string; profiles: Pr
   | { status: 'unavailable'; cause: string };
 interface FileStamp { filename: string; signature: string }
 interface CatalogEntry { inventory: Extract<FallbackInventory, { status: 'read' }>; directorySignature: string;
-  files: FileStamp[]; bytes: number }
+  files: FileStamp[]; bytes: number; watcher?: FSWatcher; watchFailed?: boolean; dirty?: boolean }
 
 const MAX_CATALOG_BYTES = 32 * 1024 * 1024;
 const MAX_CATALOG_ENTRIES = 128;
+const LARGE_DIRECTORY_WATCH_THRESHOLD = 64;
 const catalog = new Map<string, CatalogEntry>();
 let catalogBytes = 0;
 let catalogGeneration = 0;
 
 export function clearProfileReferenceFallbackCatalog(): void {
   catalogGeneration++;
+  for (const entry of catalog.values()) {
+    entry.watcher?.close();
+    entry.watcher = undefined;
+  }
   catalog.clear(); catalogBytes = 0;
 }
 
 /** Reuse a complete scan only while every scanned file still names the same physical bytes. */
 export async function readFallbackInventory(directory: string): Promise<FallbackInventory> {
-  // Callback-bearing runs already bound inventories to their per-batch metadata scope.
-  // Rechecking every file across that path costs more than the direct scan on cold Bulk runs.
-  if (isBatchProfileMetadataCacheActive()) return scanUncached(directory);
   const generation = catalogGeneration;
   const key = path.resolve(directory);
   const existing = catalog.get(key);
@@ -36,6 +38,9 @@ export async function readFallbackInventory(directory: string): Promise<Fallback
     return existing.inventory;
   }
   if (existing && catalog.get(key) === existing) discard(key);
+  // Callback-bearing runs already bound inventories to their per-batch metadata scope.
+  // Rechecking every file across that path costs more than the direct scan on cold Bulk runs.
+  if (isBatchProfileMetadataCacheActive()) return scanUncached(directory);
   const scanned = await scan(directory);
   if (scanned.status === 'read' && generation === catalogGeneration) retain(key, scanned);
   return scanned.inventory;
@@ -91,18 +96,16 @@ async function scan(directory: string): Promise<{ status: 'read'; inventory: Ext
 }
 
 async function matchesCatalog(directory: string, entry: CatalogEntry): Promise<boolean> {
+  if (entry.dirty) return false;
   try {
     const boundary = await fs.realpath(directory);
     if (boundary !== entry.inventory.boundary || await readDirectorySignature(boundary) !== entry.directorySignature) return false;
+    if (entry.watcher && !entry.watchFailed && !entry.dirty) return true;
     const filenames = await listCandidateFiles(directory);
     if (filenames.length !== entry.files.length) return false;
     for (let offset = 0; offset < filenames.length; offset += 64) {
       const chunk = filenames.slice(offset, offset + 64);
-      const signatures = await Promise.all(chunk.map(async filename => {
-        const file = await fs.realpath(path.join(directory, filename));
-        const stats = await fs.stat(file, { bigint: true });
-        return stats.isFile() ? packageFileSignature(file, stats) : null;
-      }));
+      const signatures = await Promise.all(chunk.map(filename => readFileSignature(directory, boundary, filename)));
       for (const [position, filename] of chunk.entries()) {
         const stored = entry.files[offset + position];
         if (stored.filename !== filename || stored.signature !== signatures[position]) return false;
@@ -111,6 +114,17 @@ async function matchesCatalog(directory: string, entry: CatalogEntry): Promise<b
     return await readDirectorySignature(boundary) === entry.directorySignature
       && await fs.realpath(directory) === boundary;
   } catch { return false; }
+}
+
+async function readFileSignature(directory: string, boundary: string, filename: string): Promise<string | null> {
+  const candidate = path.join(directory, filename);
+  const lstats = await fs.lstat(candidate, { bigint: true });
+  if (!lstats.isSymbolicLink()) {
+    return lstats.isFile() ? packageFileSignature(path.join(boundary, filename), lstats) : null;
+  }
+  const file = await fs.realpath(candidate);
+  const stats = await fs.stat(file, { bigint: true });
+  return stats.isFile() ? packageFileSignature(file, stats) : null;
 }
 
 async function readDirectorySignature(directory: string): Promise<string> {
@@ -133,14 +147,37 @@ function retain(key: string, scanned: Extract<Awaited<ReturnType<typeof scan>>, 
     if (oldest === undefined) break;
     discard(oldest);
   }
-  catalog.set(key, { inventory: scanned.inventory, directorySignature: scanned.directorySignature,
-    files: scanned.files, bytes });
+  const entry: CatalogEntry = { inventory: scanned.inventory, directorySignature: scanned.directorySignature,
+    files: scanned.files, bytes };
+  if (scanned.files.length > LARGE_DIRECTORY_WATCH_THRESHOLD) attachWatcher(entry);
+  catalog.set(key, entry);
   catalogBytes += bytes;
+}
+
+function attachWatcher(entry: CatalogEntry): void {
+  try {
+    const watcher = watch(entry.inventory.boundary, { persistent: false }, () => {
+      entry.dirty = true;
+      watcher.close();
+      entry.watcher = undefined;
+    });
+    watcher.on('error', () => {
+      entry.dirty = true;
+      entry.watchFailed = true;
+      watcher.close();
+      entry.watcher = undefined;
+    });
+    entry.watcher = watcher;
+  } catch {
+    entry.watchFailed = true;
+  }
 }
 
 function discard(key: string): void {
   const previous = catalog.get(key);
   if (!previous) return;
+  previous.watcher?.close();
+  previous.watcher = undefined;
   catalog.delete(key);
   catalogBytes -= previous.bytes;
 }

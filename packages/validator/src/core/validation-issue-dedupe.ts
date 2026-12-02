@@ -1,4 +1,4 @@
-import { patientNarrativeDedupeKey } from './patient-narrative-issue-reconciliation.js';
+import { carryPatientNarrativeOrigins, patientNarrativeDedupeKey } from './patient-narrative-issue-reconciliation.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { normalizeIssuePathForDedupe } from './validation-issue-dedupe-constraints.js';
 import { collectDedupeContext } from './validation-issue-dedupe-context.js';
@@ -158,10 +158,10 @@ export function dedupeResourceTreeIssues(issues: ValidationIssue[]): ValidationI
       .filter(issue => issue.code === 'tx-codesystem-url-not-absolute')
       .map(normalizeResourceTreePath),
   );
-  return exact.filter(issue =>
+  return carryPatientNarrativeOrigins([issues], exact.filter(issue =>
     issue.code !== 'structural-invalid-uri' ||
     !specificCanonicalPaths.has(normalizeResourceTreePath(issue))
-  );
+  ));
 }
 
 export interface DedupeSuppressionTrace {

@@ -17,7 +17,12 @@
  * here.
  */
 
-export { CircuitBreaker } from './circuit-breaker.js';
+export {
+    CircuitBreaker,
+    CircuitBreakerManager,
+    getCircuitBreakerManager,
+    resetCircuitBreakerManager,
+} from './circuit-breaker.js';
 export type {
     CircuitState,
     CircuitBreakerConfig,
@@ -37,3 +42,17 @@ export {
     getTypeDescription,
     getNormalizedTypeList,
 } from './fhir-type-mapper.js';
+
+export {
+    createTerminologyProviderHost,
+    getConfiguredTerminologyProvider,
+} from './terminology-provider.js';
+export type {
+    TerminologyProvider,
+    TerminologyProviderExpansionResult,
+    TerminologyProviderExpandValueSetRequest,
+    TerminologyProviderSubsumesRequest,
+    TerminologyProviderValidateCodeInCodeSystemRequest,
+    TerminologyProviderValidateCodeRequest,
+    TerminologyResolutionWithProviderConfig,
+} from './terminology-provider.js';

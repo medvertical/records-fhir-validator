@@ -80,6 +80,15 @@ export {
   setTerminologyHttpTransport,
   type TerminologyHttpTransport,
 } from './validators/terminology-http-transport.js';
+export type {
+  TerminologyProvider,
+  TerminologyProviderExpansionResult,
+  TerminologyProviderExpandValueSetRequest,
+  TerminologyProviderSubsumesRequest,
+  TerminologyProviderValidateCodeInCodeSystemRequest,
+  TerminologyProviderValidateCodeRequest,
+  TerminologyResolutionWithProviderConfig,
+} from './terminology/terminology-provider.js';
 export {
   getCustomRulesSource,
   getProfileSource,

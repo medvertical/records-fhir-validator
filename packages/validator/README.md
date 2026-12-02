@@ -696,6 +696,26 @@ Most consumers should import from the package root:
 import { getRecordsValidatorClass, ValueSetValidator } from '@records-fhir/validator';
 ```
 
+Host applications embedding the validator with custom profile stores, in-process terminology adapters, or custom HTTP transports should import from the host subpath:
+
+```ts
+import {
+  setProfileSource,
+  withTerminologyApiHost,
+  withMarkdownValidationPolicy,
+  setTerminologyHttpTransport,
+  type ProfileSource,
+  type TerminologyApiHost,
+  type TerminologyProvider,
+} from '@records-fhir/validator/host';
+```
+
+Deterministic canonical and package version resolution helpers are exported on the package-resolver subpath:
+
+```ts
+import { pinCanonicals, treeShake, generateLockFile } from '@records-fhir/validator/package-resolver';
+```
+
 Repository quality and conformance tooling can use the explicit conformance subpath:
 
 ```ts
@@ -710,22 +730,104 @@ import { checkFhirpathSandbox } from '@records-fhir/validator/validators/fhirpat
 
 Deep imports that are not listed in `exports` are internal and can change without notice.
 
+## Version and Terminology Architecture
+
+### Definition and FHIR release model (`R4` | `R4B` | `R5` | `R6`)
+
+Unlike the HL7 Java reference validator (`org.hl7.fhir.validation`), `@records-fhir/validator` does **not** up-convert conformance definitions through a `VersionConvertor` layer into a single internal R5 meta-model, and it does not support legacy DSTU2/STU3 (`1.0`/`1.4`/`3.0`) releases. Instead, it validates directly against JSON `StructureDefinition` snapshots per release family:
+
+- **R4 (`4.0.1`)** — native `hl7.fhir.r4.core#4.0.1` definitions and `fhirpath/fhir-context/r4` model.
+- **R4B (`4.3.0`)** — isolated `hl7.fhir.r4b.core#4.3.0` package and profile-cache scope (`resolveFhirReleaseContext('R4B')`), routed through the `r4b-maintenance-adapter` (`r4` FHIRPath model).
+- **R5 (`5.0.0`)** — native `hl7.fhir.r5.core#5.0.0` definitions and `fhirpath/fhir-context/r5` model.
+- **R6 (`6.0.0-ballot4`)** — native `hl7.fhir.r6.core#6.0.0-ballot4` definitions, falling back to the `r5` `fhirpath.js` model context until upstream `fhirpath.js` ships an `r6` model.
+
+Cross-version and business-version mechanics in definitions:
+
+- **Release-scoped core canonicals:** versioned core URLs (`http://hl7.org/fhir/4.0/StructureDefinition/...` vs `/5.0/...`) are normalized and filtered to the active release family so cross-release extension definitions do not leak across passes.
+- **`version-specific-use` extension:** `startFhirVersion` and `endFhirVersion` ranges on `ElementDefinition.type._targetProfile` and `SearchParameter._base` are evaluated at `major.minor` granularity (`4.0`, `4.3`, `5.0`, `6.0`).
+- **Cross-version (XVer) extensions:** URLs matching `http://hl7.org/fhir/<release>/StructureDefinition/extension-<Type>.<path>` and modifier-path tables from `hl7.fhir.xver-extensions#0.1.0` are recognized; full inner cross-version element synthesis/conversion for XVer extension payloads is not implemented yet.
+- **Canonical business versions (`url|version`):** unversioned canonical references resolve deterministically using the 4-stage candidate ranking finalized at FHIR Camp 2025 (`active` status → `hl7.terminology` → `hl7.fhir.*.core` → highest semver/date/integer/alpha version), with explicit `pin`, `replace`, and `skip` overrides (`@records-fhir/validator/package-resolver`) plus R5/R6 partial canonical version matching (`|1.0` → `1.0.x`).
+
+### Terminology client protocol and edition handling
+
+- **Release routing and cross-release protection:** entries in `settings.terminologyServers` declare supported `fhirVersions`, `preferredSystems`, and `snomedEditions`, and the router selects an eligible server for the active release, falling back across configured servers when one reports `value-set-not-found`. When a server omits explicit `fhirVersions` or `snomedEditions` (for example via `--tx-server`), the client probes `GET /metadata` and `GET /metadata?mode=terminology` once per server scope (cached) to discover its FHIR release and SNOMED editions. When an `R5`/`R6` validation sends an inline `ValueSet` to an `R4` server, harmless R5 metadata (`versionAlgorithm[x]`, `copyrightLabel`, `approvalDate`, `lastReviewDate`) is stripped on a copy before `POST`, while R5-only `compose` constructs (`compose.property`, `child-of`/`descendent-leaf` filters) return `outcome: 'unverified'` (`reason: 'release-incompatible-valueset'`) deterministically.
+- **Wire operations:** uses `GET /ValueSet/$validate-code` (`url`, `valueSetVersion`, `system`, `systemVersion`, `inferSystem`), falling back to `POST /ValueSet/$validate-code` with `Parameters` (`valueSet` plus contained `ValueSet` definitions lifted into `tx-resource` parameters) when the server does not know the canonical URL, alongside `GET /CodeSystem/$validate-code` and `GET /ValueSet/$expand`.
+- **CodeSystem and ValueSet versions:** splits `url|version` into `valueSetVersion` / `systemVersion` (or `version`), honors request-scoped `defaultCodeSystemVersions` for edition pinning, validates `Coding.version` against `ValueSet.compose.include[].version` (including versionless-include active-version warnings on local/core systems), verifies that any `version` returned in `Parameters` matches the requested CodeSystem version (treating version mismatches as unverified/failure rather than valid), inspects `http://hl7.org/fhir/tools/CodeSystem/tx-issue-type`, and keeps unrouted SNOMED national extensions `unverified` rather than false-invalid.
+
 ## Standalone vs. Records Integration
 
 Standalone use does not require a database, Records API server, or Java. Host
 applications can provide optional integration hooks for profile resolution,
-custom business rules, and logging.
+terminology execution, custom business rules, and logging.
 
 Records uses the same validator as its default engine, but the Records
 application code is not required to embed this package.
 
 ## Embedder Boundaries
 
-The package does not import Records server modules, database code, Express handlers, or application settings. Embedders can provide optional integration points:
+The package does not import Records server modules, database code, Express handlers, or application settings. Embedders can provide optional integration points via `@records-fhir/validator/host`:
 
-- `setProfileSource()` for database-backed or remote profile resolution.
+- `setProfileSource()` for database-backed, package-scoped, or in-memory profile and canonical resource resolution (`ProfileSource`).
+- `configureTerminologyResolution({ provider })` or `new RecordsValidator({ terminologyProvider })` (with `TerminologyProvider` exported from `@records-fhir/validator` and `@records-fhir/validator/host`) to plug in an in-process terminology engine using named request objects (`validateCode`, `validateCodeInCodeSystem`, `expandValueSet`, `subsumes`) without HTTP transport; instance-configured providers are preserved across `applySettings()`.
+- `withTerminologyApiHost()` for low-level routing of `TerminologyApiHost` calls across worker/AsyncLocalStorage boundaries.
+- `withMarkdownValidationPolicy({ allowHtml })` to scope strict HTML-in-markdown enforcement (`FHIR-38714`) across async validation calls.
+- `setTerminologyHttpTransport()` to intercept or replace the underlying HTTP `get`/`post` transport used by `TerminologyApiClient`.
 - `setCustomRulesSource()` for user-defined business rules.
 - `setEngineLogger()` for host logging.
+
+```ts
+import { recordsValidator, type TerminologyProvider } from '@records-fhir/validator';
+
+const provider: TerminologyProvider = {
+  async validateCode({ code, system, valueSetUrl }) {
+    const ok = await myTerminologyEngine.checkMembership(code, system, valueSetUrl);
+    return { accepted: ok, outcome: ok ? 'valid' : 'invalid' };
+  },
+  async validateCodeInCodeSystem({ code, system, display }) {
+    return myTerminologyEngine.checkCodeSystem(code, system, display);
+  },
+  async expandValueSet({ valueSetUrl }) {
+    return myTerminologyEngine.expand(valueSetUrl);
+  },
+  async subsumes({ system, codeA, codeB }) {
+    return myTerminologyEngine.subsumes(system, codeA, codeB);
+  },
+};
+
+await recordsValidator.configureTerminologyResolution({
+  strategy: 'local-first',
+  provider,
+});
+```
+
+```ts
+import { recordsValidator } from '@records-fhir/validator';
+import {
+  setProfileSource,
+  withTerminologyApiHost,
+  type TerminologyApiHost,
+} from '@records-fhir/validator/host';
+
+setProfileSource({
+  async findByUrl(url, fhirVersion) {
+    return myDefinitionStore.getStructureDefinition(url, fhirVersion) ?? null;
+  },
+});
+
+const txHost: TerminologyApiHost = {
+  execute(request) {
+    // Delegate $validate-code / $expand / $subsumes to your own JS terminology client or engine
+    return myTerminologyAdapter.dispatch(request);
+  },
+};
+
+const issues = await withTerminologyApiHost(txHost, () =>
+  recordsValidator.validateRequest({
+    resource: { resourceType: 'Patient', id: 'example', gender: 'female' },
+    fhirVersion: 'R4',
+  }),
+);
+```
 
 Without host integrations, the validator runs standalone with its default profile
 source and no-op custom-rule hooks. Standalone use does not imply offline use:
@@ -748,9 +850,10 @@ metadata that downstream applications can store or display.
 
 The package is not a claim of universal FHIR ecosystem coverage. The XML and
 NDJSON adapters do not change the JSON parity headline. CDA, HL7 v2, CDS Hooks,
-SHC, DSIG, JSON5 harnesses, legacy STU3/DSTU versions, logical models, and
-site-level MII certification remain outside the current headline support scope
-unless called out by a dedicated conformance lane.
+SHC, DSIG, JSON5, matchetype, FML (`.fml`), and NDJSON (`.ndjson`) harnesses,
+legacy STU3/DSTU versions, logical models, and site-level MII certification
+remain outside the current headline support scope unless called out by a
+dedicated conformance lane.
 
 ## Published 0.8.0 release — 6 October 2026
 

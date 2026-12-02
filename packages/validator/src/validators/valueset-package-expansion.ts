@@ -5,10 +5,16 @@ import type {
     ValueSetComposeInclude,
 } from './valueset-types.js';
 import { logger } from '../logger.js';
-import { applyConceptFilter, extractCodesFromCodeSystem } from './valueset-concept-utils.js';
+import {
+    applyConceptFilter,
+    extractCodesFromCodeSystem,
+    findConceptInCodeSystem,
+    isConceptInactive,
+} from './valueset-concept-utils.js';
 import type { FhirVersion } from './valueset-package-utils.js';
 import { terminologyTargetMetadata } from '../utils/sensitive-logging-metadata.js';
 import { v2YesNoAlternateSystem } from './v2-special-concepts.js';
+import { withParentValueSet } from './valueset-package-closure-pin.js';
 
 export interface ValueSetConceptFilter {
     system: string;
@@ -30,6 +36,7 @@ interface ValueSetExpansionResolver {
 interface ValueSetExpansionEntry {
     system?: string;
     code?: string;
+    inactive?: boolean;
     contains?: ValueSetExpansionEntry[];
 }
 
@@ -41,6 +48,7 @@ export async function collectCodesFromValueSet(
     visited: Set<string>,
     depth: number,
     preferredFhirMajor?: string,
+    excludeInactiveFromParent?: boolean,
 ): Promise<string[]> {
     if (depth >= MAX_COMPOSITION_DEPTH) {
         logger.warn('[ValueSetPackageLoader] Composition depth limit reached', {
@@ -58,16 +66,22 @@ export async function collectCodesFromValueSet(
     }
     if (valueSet.url) visited.add(valueSet.url);
 
+    const excludeInactive = valueSet.compose?.inactive === false || excludeInactiveFromParent === true;
     const accumulator = new Set<string>();
-    flattenExpansion(valueSet.expansion?.contains, preferredFhirMajor).forEach(code => accumulator.add(code));
+    flattenExpansion(valueSet.expansion?.contains, preferredFhirMajor, excludeInactive)
+        .forEach(code => accumulator.add(code));
 
     for (const include of valueSet.compose?.include ?? []) {
-        const included = await resolveIncludeOrExclude(include, resolver, new Set(visited), depth, preferredFhirMajor);
+        const included = await resolveIncludeOrExclude(
+            include, resolver, new Set(visited), depth, preferredFhirMajor, excludeInactive,
+        );
         included.forEach(code => accumulator.add(code));
     }
 
     for (const exclude of valueSet.compose?.exclude ?? []) {
-        const excluded = await resolveIncludeOrExclude(exclude, resolver, new Set(visited), depth, preferredFhirMajor);
+        const excluded = await resolveIncludeOrExclude(
+            exclude, resolver, new Set(visited), depth, preferredFhirMajor, false,
+        );
         excluded.forEach(code => accumulator.delete(code));
     }
 
@@ -212,11 +226,12 @@ function isEnumerableCodeSystem(codeSystem: CodeSystem | null): boolean {
 function flattenExpansion(
     contains: NonNullable<ValueSet['expansion']>['contains'] | undefined,
     preferredFhirMajor?: string,
+    excludeInactive = false,
 ): string[] {
     const codes: string[] = [];
     const visit = (entries: ValueSetExpansionEntry[]): void => {
         for (const entry of entries) {
-            if (entry.code) {
+            if (entry.code && !(excludeInactive && entry.inactive === true)) {
                 if (entry.system) {
                     codes.push(`${entry.system}|${entry.code}`);
                     const alternate = v2YesNoAlternateSystem(entry.system, entry.code, preferredFhirMajor);
@@ -238,6 +253,7 @@ async function resolveIncludeOrExclude(
     visited: Set<string>,
     depth: number,
     preferredFhirMajor?: string,
+    excludeInactive = false,
 ): Promise<string[]> {
     const constraints: Set<string>[] = [];
     // Some IGs embed a version in the include's system ("http://...|4.0.1").
@@ -246,33 +262,41 @@ async function resolveIncludeOrExclude(
     const [system, pipedSystemVersion] = (entry.system ?? '').split('|');
     const requestedVersion = entry.version ?? pipedSystemVersion;
 
+    const hasConcepts = Boolean(entry.concept?.length);
+    const hasFilters = 'filter' in entry && Array.isArray(entry.filter) && entry.filter.length > 0;
+    const hasValueSets = Boolean(entry.valueSet?.length);
+    const needsCodeSystem = Boolean(system)
+        && ((!hasConcepts && !hasFilters && !hasValueSets) || hasFilters || (hasConcepts && excludeInactive));
+    const loadedCodeSystem = needsCodeSystem
+        ? await resolver.loadCodeSystem(system, preferredFhirMajor, requestedVersion)
+        : null;
+
     if (entry.concept?.length) {
-        constraints.push(new Set(entry.concept.filter(concept => concept.code)
+        constraints.push(new Set(entry.concept
+            .filter(concept => {
+                if (!concept.code) return false;
+                if (!excludeInactive || !loadedCodeSystem) return true;
+                const csConcept = findConceptInCodeSystem(loadedCodeSystem.concept, concept.code);
+                return !csConcept || !isConceptInactive(csConcept, loadedCodeSystem);
+            })
             .map(concept => system ? `${system}|${concept.code}` : concept.code)));
     }
 
     for (const vsUrl of entry.valueSet ?? []) {
         const nested = await resolver.loadValueSetResource(vsUrl, fhirVersionForMajor(preferredFhirMajor));
         if (nested) {
-            const nestedCodes = await collectCodesFromValueSet(
-                nested,
-                resolver,
-                new Set(visited),
-                depth + 1,
-                preferredFhirMajor,
-            );
+            const nestedCodes = await withParentValueSet(nested, () => collectCodesFromValueSet(
+                nested, resolver, new Set(visited), depth + 1, preferredFhirMajor, excludeInactive,
+            ));
             constraints.push(membershipKeys(nestedCodes));
         } else constraints.push(new Set());
     }
 
-    const hasConcepts = Boolean(entry.concept?.length);
-    const hasFilters = 'filter' in entry && Array.isArray(entry.filter) && entry.filter.length > 0;
-    const hasValueSets = Boolean(entry.valueSet?.length);
-
     if (system && !hasConcepts && !hasFilters && !hasValueSets) {
-        const codeSystem = await resolver.loadCodeSystem(system, preferredFhirMajor, requestedVersion);
-        if (codeSystem) {
-            constraints.push(new Set(extractCodesFromCodeSystem(codeSystem).map(code => `${system}|${code}`)));
+        if (loadedCodeSystem) {
+            constraints.push(new Set(
+                extractCodesFromCodeSystem(loadedCodeSystem, { excludeInactive }).map(code => `${system}|${code}`),
+            ));
         } else {
             logger.warn(
                 '[ValueSetPackageLoader] CodeSystem not found',
@@ -282,10 +306,14 @@ async function resolveIncludeOrExclude(
     }
 
     if (system && hasFilters) {
-        const codeSystem = await resolver.loadCodeSystem(system, preferredFhirMajor, requestedVersion);
-        if (codeSystem) {
+        if (loadedCodeSystem) {
             for (const filter of (entry as ValueSetComposeInclude).filter ?? []) {
-                constraints.push(new Set(applyConceptFilter(codeSystem, filter).map(code => `${system}|${code}`)));
+                const matched = applyConceptFilter(loadedCodeSystem, filter).filter(code => {
+                    if (!excludeInactive) return true;
+                    const csConcept = findConceptInCodeSystem(loadedCodeSystem.concept, code);
+                    return !csConcept || !isConceptInactive(csConcept, loadedCodeSystem);
+                });
+                constraints.push(new Set(matched.map(code => `${system}|${code}`)));
             }
         } else constraints.push(new Set());
     }

@@ -31,6 +31,7 @@ import {
 } from './valueset-package-expansion.js';
 import { normalizeKnownCodeSystemCanonical } from './code-system-canonical-aliases.js';
 import { isCodeSystemForRequestedRelease, majorFhirVersion } from './valueset-code-system-rules.js';
+import { withParentValueSet, withValueSetClosurePin } from './valueset-package-closure-pin.js';
 
 export type { ValueSetConceptFilter };
 
@@ -50,16 +51,20 @@ export class ValueSetPackageLoader {
 
     async loadCodeSystemForValueSet(valueSet: ValueSet | undefined, system: string,
         fhirVersion?: FhirVersion, requestedVersion?: string): Promise<CodeSystem | null> {
-        return this.cache.sourceContexts.run(fhirVersion, async () =>
-            this.loadCodeSystem(system, await this.preferredFhirMajor(fhirVersion, valueSet), requestedVersion));
+        return this.cache.sourceContexts.run(fhirVersion, async () => {
+            const preferredMajor = await this.preferredFhirMajor(fhirVersion, valueSet);
+            return withValueSetClosurePin(this.packageResources, valueSet, system.split('|')[0], fhirVersion, requestedVersion,
+                version => this.loadCodeSystem(system, preferredMajor, version));
+        });
     }
 
     async loadLocalTerminologyAuthority(system: string, fhirVersion?: FhirVersion,
         requestedVersion?: string, valueSet?: ValueSet): Promise<LocalTerminologyAuthority | null> {
         return this.cache.sourceContexts.run(fhirVersion, async () => {
             const preferredMajor = await this.preferredFhirMajor(fhirVersion, valueSet);
-            return resolveLocalTerminologyAuthority(this.cache, system, fhirVersion, requestedVersion, preferredMajor,
-                (canonical, version) => this.loadCodeSystemOutcome(canonical, preferredMajor, version));
+            return withValueSetClosurePin(this.packageResources, valueSet, system.split('|')[0], fhirVersion, requestedVersion,
+                version => resolveLocalTerminologyAuthority(this.cache, system, fhirVersion, version, preferredMajor,
+                    (canonical, v) => this.loadCodeSystemOutcome(canonical, preferredMajor, v)));
         });
     }
 
@@ -118,11 +123,7 @@ export class ValueSetPackageLoader {
             if (!lastSegment) { this.cache.setValueSetFile(cacheKey, null); return null; }
             const preferredMajor = await this.preferredFhirMajor(fhirVersion);
             const bestMatch = await this.packageResources.findResource<ValueSet>(
-                canonical,
-                [`ValueSet-${lastSegment}.json`, `${lastSegment}.json`],
-                'ValueSet',
-                preferredMajor,
-                requestedVersion,
+                canonical, [`ValueSet-${lastSegment}.json`, `${lastSegment}.json`], 'ValueSet', preferredMajor, requestedVersion,
             );
             if (bestMatch) {
                 this.cache.setValueSetFile(cacheKey, bestMatch);
@@ -164,7 +165,8 @@ export class ValueSetPackageLoader {
         const valueSet = await this.loadValueSetResource(valueSetUrl, fhirVersion);
         if (!valueSet) return [];
 
-        return collectIncludeConceptFilters(valueSet, this, new Set(), 0, await this.preferredFhirMajor(fhirVersion, valueSet));
+        return withParentValueSet(valueSet, async () =>
+            collectIncludeConceptFilters(valueSet, this, new Set(), 0, await this.preferredFhirMajor(fhirVersion, valueSet)));
         });
     }
 
@@ -179,7 +181,8 @@ export class ValueSetPackageLoader {
         const valueSet = await this.loadValueSetResource(valueSetUrl, fhirVersion);
         if (!valueSet) return [];
 
-        return collectUnenumerableSystemIncludes(valueSet, this, new Set(), 0, await this.preferredFhirMajor(fhirVersion, valueSet));
+        return withParentValueSet(valueSet, async () =>
+            collectUnenumerableSystemIncludes(valueSet, this, new Set(), 0, await this.preferredFhirMajor(fhirVersion, valueSet)));
         });
     }
 
@@ -209,7 +212,8 @@ export class ValueSetPackageLoader {
         const valueSet = await this.loadValueSetResource(valueSetUrl, fhirVersion);
         if (!valueSet) return null;
 
-        const systems = await collectComposeSystems(valueSet, this, new Set(), 0, await this.preferredFhirMajor(fhirVersion, valueSet));
+        const systems = await withParentValueSet(valueSet, async () =>
+            collectComposeSystems(valueSet, this, new Set(), 0, await this.preferredFhirMajor(fhirVersion, valueSet)));
         return systems ? Array.from(systems) : null;
         });
     }
@@ -224,6 +228,12 @@ export class ValueSetPackageLoader {
 
     /** Keeps failed definition selection distinct from a successful scoped miss. */
     async loadCodeSystemOutcome(systemUrl: string, preferredFhirMajor?: string, requestedVersion?: string): Promise<CodeSystemLookup> {
+        const effectiveVersion = this.contextFhirVersion(majorFhirVersion(preferredFhirMajor));
+        return withValueSetClosurePin(this.packageResources, undefined, systemUrl.split('|')[0], effectiveVersion, requestedVersion,
+            resolvedVersion => this.loadCodeSystemOutcomeScoped(systemUrl, preferredFhirMajor, resolvedVersion));
+    }
+
+    private async loadCodeSystemOutcomeScoped(systemUrl: string, preferredFhirMajor?: string, requestedVersion?: string): Promise<CodeSystemLookup> {
         return this.cache.sourceContexts.run(majorFhirVersion(preferredFhirMajor), () => captureValidationDependency('terminology', 'loadCodeSystem', [systemUrl, preferredFhirMajor, requestedVersion, this.cache.contextKey('')], async () => {
             const cacheKey = versionedCacheKey(systemUrl, requestedVersion,
                 this.contextFhirVersion(majorFhirVersion(preferredFhirMajor)));
@@ -239,12 +249,7 @@ export class ValueSetPackageLoader {
             const pending = this.pendingCodeSystemLoads.get(this.cache.contextKey(cacheKey));
             if (pending) return pending;
 
-            const load = this.loadCodeSystemUncached(
-                systemUrl,
-                cacheKey,
-                preferredFhirMajor,
-                requestedVersion,
-            );
+            const load = this.loadCodeSystemUncached(systemUrl, cacheKey, preferredFhirMajor, requestedVersion);
             this.pendingCodeSystemLoads.set(this.cache.contextKey(cacheKey), load);
             try {
                 return await load;
@@ -270,11 +275,8 @@ export class ValueSetPackageLoader {
             return { codeSystem: null, blocked: false };
         }
         const args: Parameters<ValueSetPackageResourceAccess['findResource']> = [
-            canonical,
-            [`CodeSystem-${lastSegment}.json`, `${lastSegment}.json`],
-            'CodeSystem',
-            preferredFhirMajor,
-            requestedVersion,
+            canonical, [`CodeSystem-${lastSegment}.json`, `${lastSegment}.json`],
+            'CodeSystem', preferredFhirMajor, requestedVersion,
         ];
         const outcome = this.packageResources.findResourceWithStatus
             ? await this.packageResources.findResourceWithStatus<CodeSystem>(...args)
@@ -306,16 +308,21 @@ export class ValueSetPackageLoader {
 
     /** Extract codes from a ValueSet (expansion, compose include/exclude, filters, nested ValueSets). */
     async extractCodesFromValueSet(valueSet: ValueSet, fhirVersion?: FhirVersion): Promise<string[]> {
-        return this.cache.sourceContexts.run(fhirVersion, async () => {
+        return this.cache.sourceContexts.run(fhirVersion, () => withParentValueSet(valueSet, async () => {
             const codes = await collectCodesFromValueSet(valueSet, this, new Set<string>(), 0, await this.preferredFhirMajor(fhirVersion, valueSet));
             logger.debug(`[ValueSetPackageLoader] extractCodesFromValueSet returning ${codes.length} codes`);
             return codes;
-        });
+        }));
     }
 
     async loadValueSetResource(valueSetUrl: string, fhirVersion?: FhirVersion): Promise<ValueSet | null> {
-        return this.cache.sourceContexts.run(fhirVersion, () => captureValidationDependency('terminology', 'loadValueSetResource', [valueSetUrl, fhirVersion, this.cache.contextKey('')], async () => {
-            const [canonical, requestedVersion] = valueSetUrl.split('|');
+        const [canonical, requestedVersion] = valueSetUrl.split('|');
+        return withValueSetClosurePin(this.packageResources, undefined, canonical, this.contextFhirVersion(fhirVersion), requestedVersion,
+            resolvedVersion => this.loadValueSetResourceScoped(canonical, resolvedVersion, fhirVersion));
+    }
+
+    private async loadValueSetResourceScoped(canonical: string, requestedVersion: string | undefined, fhirVersion?: FhirVersion): Promise<ValueSet | null> {
+        return this.cache.sourceContexts.run(fhirVersion, () => captureValidationDependency('terminology', 'loadValueSetResource', [requestedVersion ? `${canonical}|${requestedVersion}` : canonical, fhirVersion, this.cache.contextKey('')], async () => {
             const cacheKey = versionedCacheKey(canonical, requestedVersion, this.contextFhirVersion(fhirVersion));
             if (this.cache.hasValueSetFile(cacheKey)) return this.cache.getValueSetFile(cacheKey) ?? null;
             const lastSegment = canonical.split('/').pop();

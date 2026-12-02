@@ -35,10 +35,6 @@ export class ProfileSlicingValidation {
 
   constructor(private readonly slicingValidator: SlicingValidator) {}
 
-  setMustSupportSeverity(severity: 'warning' | 'information'): void {
-    this.slicingValidator.setMustSupportSeverity(severity);
-  }
-
   async validate(input: ProfileSlicingValidationInput): Promise<ValidationIssue[]> {
     return withSlicingMustSupportSeverity(input.mustSupportSeverity, () =>
       withSlicingPreparation(async () => {

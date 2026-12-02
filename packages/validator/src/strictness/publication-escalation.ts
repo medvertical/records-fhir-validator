@@ -31,7 +31,12 @@ export function isForPublication(settings: unknown): boolean {
 }
 
 function isBestPracticeIssue(issue: ValidationIssue): boolean {
-  return typeof issue.code === 'string' && issue.code.startsWith('best-practice');
+  const details = issue.details && typeof issue.details === 'object' && !Array.isArray(issue.details)
+    ? issue.details as Record<string, unknown>
+    : undefined;
+  return (typeof issue.code === 'string' && issue.code.startsWith('best-practice'))
+    || details?.bestPractice === true
+    || (Array.isArray(issue.tags) && issue.tags.includes('best-practice'));
 }
 
 function escalatedSeverity(issue: ValidationIssue): ValidationSeverity | undefined {

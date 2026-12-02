@@ -106,6 +106,7 @@ export async function validateCodeAgainstRemoteValueSet(
         code: input.code,
         codeSystemVersion: input.codeSystemVersion,
         config: requestConfig,
+        fhirVersion: context.cache?.sourceContexts?.context?.()?.fhirVersion,
         override: input.override,
         requestConfigBuilder: context.requestConfigBuilder,
         operationCache: context.operationCache,

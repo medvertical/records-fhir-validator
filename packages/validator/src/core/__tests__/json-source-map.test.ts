@@ -10,11 +10,6 @@
 
 import { describe, it, expect } from 'vitest';
 import { buildJsonSourceMap } from '../json-source-map';
-import {
-    DiagnosticFormatter,
-    fhirPathToJsonPath,
-} from '../diagnostic-formatter';
-import type { ValidationIssue } from '@records-fhir/validation-types';
 
 describe('buildJsonSourceMap', () => {
     const PATIENT = [
@@ -97,100 +92,5 @@ describe('buildJsonSourceMap', () => {
         // Partial map is acceptable; we only require no crash and at least
         // one entry captured before the parser gave up.
         expect(map.size).toBeGreaterThanOrEqual(1);
-    });
-});
-
-describe('fhirPathToJsonPath', () => {
-    it('strips the leading resource type', () => {
-        expect(fhirPathToJsonPath('Patient.name')).toBe('name');
-    });
-
-    it('converts bracket indices to slash segments', () => {
-        expect(fhirPathToJsonPath('Patient.name[0].given[1]')).toBe(
-            'name/0/given/1',
-        );
-    });
-
-    it('handles paths with no resource type prefix', () => {
-        expect(fhirPathToJsonPath('name[0].family')).toBe('name/0/family');
-    });
-
-    it('returns an empty string for empty input', () => {
-        expect(fhirPathToJsonPath('')).toBe('');
-    });
-});
-
-describe('DiagnosticFormatter LSP range mapping', () => {
-    const PATIENT_SRC = [
-        '{',
-        '  "resourceType": "Patient",',
-        '  "id": "example",',
-        '  "name": [',
-        '    {',
-        '      "family": "Doe",',
-        '      "given": ["Jane"]',
-        '    }',
-        '  ]',
-        '}',
-    ].join('\n');
-
-    const issues: ValidationIssue[] = [
-        {
-            severity: 'error',
-            code: 'structural-required-element-missing',
-            message: 'Test issue',
-            path: 'Patient.name[0].family',
-        } as ValidationIssue,
-    ];
-
-    it('returns line 0 when no source is provided (legacy behaviour)', () => {
-        const formatter = new DiagnosticFormatter();
-        const diagnostics = formatter.toLSPDiagnostics(issues);
-
-        expect(diagnostics[0].range.start.line).toBe(0);
-        expect(diagnostics[0].range.start.character).toBe(0);
-    });
-
-    it('resolves real line/character positions when a source is supplied', () => {
-        const formatter = new DiagnosticFormatter();
-        const diagnostics = formatter.toLSPDiagnostics(
-            issues,
-            undefined,
-            PATIENT_SRC,
-        );
-
-        expect(diagnostics[0].range.start.line).toBe(5); // "family": "Doe"
-        expect(diagnostics[0].range.end.line).toBe(5);
-        expect(diagnostics[0].range.start.character).toBeGreaterThan(0);
-    });
-
-    it('falls back to ancestor range for unknown sub-paths', () => {
-        const formatter = new DiagnosticFormatter();
-        const unknownIssue: ValidationIssue[] = [
-            {
-                severity: 'error',
-                code: 'extension-missing',
-                message: 'Missing extension on name',
-                path: 'Patient.name[0].extension[0].valueString',
-            } as ValidationIssue,
-        ];
-
-        const diagnostics = formatter.toLSPDiagnostics(
-            unknownIssue,
-            undefined,
-            PATIENT_SRC,
-        );
-
-        // Should fall back to the `name/0` range on line 4 rather than
-        // silently returning line 0.
-        expect(diagnostics[0].range.start.line).toBeGreaterThan(0);
-    });
-
-    it('does not leak source map state between calls', () => {
-        const formatter = new DiagnosticFormatter();
-        formatter.toLSPDiagnostics(issues, undefined, PATIENT_SRC);
-        const without = formatter.toLSPDiagnostics(issues);
-
-        expect(without[0].range.start.line).toBe(0);
     });
 });

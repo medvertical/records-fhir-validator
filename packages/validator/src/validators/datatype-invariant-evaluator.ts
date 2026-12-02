@@ -20,12 +20,21 @@ import type {
   Constraint,
   StructureDefinition,
 } from '../core/structure-definition-types.js';
-import { isRecord } from '../core/fhir-resource.js';
 import { createValidationIssue } from '../issues/index.js';
 import { logger } from '../logger.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { classifyConstraintResult } from './constraint-result-policy.js';
+import {
+  buildPathSegmentSpecs,
+  isNarrativeDivHtmlCheckViolated,
+  isOwnedByNarrativeValidator,
+  resolveConstraintTargets,
+  type ConstraintTarget,
+  type PathSegmentSpec,
+} from './datatype-invariant-targets.js';
 import { rewriteCollectionTypeOperators } from './fhirpath-as-operator-rewrite.js';
+import { createBoundaryFunction, htmlChecksFunction } from './fhirpath-custom-functions.js';
+import { isHtmlChecksExpression } from './fhirpath-html-checks.js';
 import { InvariantRegistry } from './invariant-registry.js';
 import { RANGE_BOUND_CONSTRAINT_KEYS } from './range-bound-invariants.js';
 import { sensitiveValueMetadata } from '../utils/sensitive-logging-metadata.js';
@@ -58,32 +67,12 @@ const DATATYPE_CONSTRAINT_OWNERS: Record<string, string> = {
   ),
 };
 
-/**
- * FHIRPath features fhirpath.js cannot evaluate (probe-verified): keeping
- * them would either throw on every element or silently mis-evaluate.
- * Skipped with this documented list instead.
- */
-const UNSUPPORTED_EXPRESSION_FEATURES: readonly string[] = [
-  // txt-1 / txt-2 — fhirpath.js throws "Not implemented: htmlChecks".
-  'htmlChecks(',
-  // fhirpath.js boundary functions reject Quantity input ("Expected a
-  // Decimal, Date, DateTime, or Time"); rng-2 / ratrng-2 reach their
-  // substitute through DATATYPE_CONSTRAINT_OWNERS before this list.
-  'lowBoundary(',
-  'highBoundary(',
-];
-
 interface DatatypeConstraintPlanEntry {
   /** Snapshot element path the constraint is declared on, e.g. `Timing.repeat`. */
   elementPath: string;
   /** Path segments below the datatype root; empty for root constraints. */
-  relativeSegments: string[];
+  relativeSegments: PathSegmentSpec[];
   constraint: Constraint;
-}
-
-interface ConstraintTarget {
-  value: unknown;
-  path: string;
 }
 
 interface DatatypeInvariantInput {
@@ -100,7 +89,25 @@ type CompiledExpression = (
   options: Record<string, unknown>,
 ) => unknown;
 
+type DatatypeInvocationTable = NonNullable<
+  NonNullable<Parameters<typeof fhirpath.compile>[2]>['userInvocationTable']
+>;
+
 const MAX_COMPILED_EXPRESSIONS = 256;
+
+const INVOCATION_TABLES: Record<FhirVersion, DatatypeInvocationTable> = {
+  R4: buildDatatypeInvocationTable('R4'),
+  R5: buildDatatypeInvocationTable('R5'),
+  R6: buildDatatypeInvocationTable('R6'),
+};
+
+function buildDatatypeInvocationTable(fhirVersion: FhirVersion): DatatypeInvocationTable {
+  return {
+    htmlChecks: htmlChecksFunction,
+    lowBoundary: createBoundaryFunction('lowBoundary', fhirVersion),
+    highBoundary: createBoundaryFunction('highBoundary', fhirVersion),
+  };
+}
 
 export class DatatypeInvariantEvaluator {
   private readonly planCache = new WeakMap<StructureDefinition, DatatypeConstraintPlanEntry[]>();
@@ -115,8 +122,9 @@ export class DatatypeInvariantEvaluator {
 
     const issues: ValidationIssue[] = [];
     for (const entry of plan) {
+      if (isOwnedByNarrativeValidator(entry.constraint.key, input.basePath)) continue;
       for (const target of resolveConstraintTargets(input.value, input.basePath, entry.relativeSegments)) {
-        if (this.isViolated(entry, target.value, input.fhirVersion)) {
+        if (this.isViolated(entry, target, input.fhirVersion)) {
           issues.push(buildDatatypeInvariantIssue(entry.constraint, target.path, input));
         }
       }
@@ -134,13 +142,21 @@ export class DatatypeInvariantEvaluator {
 
   private isViolated(
     entry: DatatypeConstraintPlanEntry,
-    contextValue: unknown,
+    target: ConstraintTarget,
     fhirVersion: FhirVersion,
   ): boolean {
-    const compiled = this.getCompiled(entry, fhirVersion);
+    if (isHtmlChecksExpression(entry.constraint.expression) && entry.elementPath === 'Narrative.div') {
+      return isNarrativeDivHtmlCheckViolated(entry.constraint.key, target.value);
+    }
+
+    const effectiveBase = target.resolvedBase ?? entry.elementPath;
+    const compiled = this.getCompiled(entry, effectiveBase, fhirVersion);
     if (!compiled) return false;
     try {
-      const result = compiled(contextValue, {}, { traceFn: () => {} });
+      const result = compiled(target.value, {}, {
+        traceFn: () => {},
+        userInvocationTable: INVOCATION_TABLES[fhirVersion],
+      });
       // Non-boolean results mean the expression did not evaluate as an
       // invariant; treat as unevaluated rather than emitting per-element noise.
       return classifyConstraintResult(result).status === 'failed';
@@ -149,7 +165,7 @@ export class DatatypeInvariantEvaluator {
         '[DatatypeInvariant] Evaluation failed',
         {
           ...validationFailureMetadata(error),
-          ...sensitiveValueMetadata(entry.constraint.key, entry.elementPath),
+          ...sensitiveValueMetadata(entry.constraint.key, effectiveBase),
         },
       );
       return false;
@@ -158,28 +174,37 @@ export class DatatypeInvariantEvaluator {
 
   private getCompiled(
     entry: DatatypeConstraintPlanEntry,
+    effectiveBase: string,
     fhirVersion: FhirVersion,
   ): CompiledExpression | null {
     const expression = entry.constraint.expression ?? '';
-    const key = `${fhirVersion}|${entry.elementPath}|${expression}`;
+    const key = `${fhirVersion}|${effectiveBase}|${expression}`;
     const cached = this.compiledExpressions.get(key);
     if (cached !== undefined) return cached;
 
     let compiled: CompiledExpression | null = null;
     try {
+      const rewritten = rewriteCollectionTypeOperators(expression);
+      const compileInput = effectiveBase.includes('[x]')
+        ? rewritten
+        : { base: effectiveBase, expression: rewritten };
       // `base` types the context (e.g. Range.low as Quantity) so operators
       // like `low <= high` use FHIR Quantity semantics instead of raw JS.
       compiled = fhirpath.compile(
-        { base: entry.elementPath, expression: rewriteCollectionTypeOperators(expression) },
+        compileInput,
         getFhirPathModel(fhirVersion),
-        { async: false },
+        {
+          async: false,
+          preciseMath: true,
+          userInvocationTable: INVOCATION_TABLES[fhirVersion],
+        },
       ) as CompiledExpression;
     } catch (error) {
       logger.debug(
         '[DatatypeInvariant] Compile failed',
         {
           ...validationFailureMetadata(error),
-          ...sensitiveValueMetadata(entry.constraint.key, entry.elementPath),
+          ...sensitiveValueMetadata(entry.constraint.key, effectiveBase),
         },
       );
     }
@@ -193,15 +218,25 @@ function collectEvaluableConstraints(structureDef: StructureDefinition): Datatyp
   const rootPath = elements[0]?.path;
   if (!rootPath || rootPath.includes('.')) return [];
 
+  const choiceTypesByPath = new Map<string, string[]>();
+  for (const element of elements) {
+    if (!element.path?.endsWith('[x]')) continue;
+    const types = (element.type ?? [])
+      .map(typeEntry => typeEntry.code)
+      .filter((code): code is string => typeof code === 'string' && code.length > 0);
+    if (types.length > 0) {
+      choiceTypesByPath.set(element.path, types);
+    }
+  }
+
   const plan: DatatypeConstraintPlanEntry[] = [];
   for (const element of elements) {
     if (!element.constraint?.length) continue;
     if (element.path !== rootPath && !element.path.startsWith(`${rootPath}.`)) continue;
-    const relativeSegments = element.path === rootPath
+    const rawSegments = element.path === rootPath
       ? []
       : element.path.slice(rootPath.length + 1).split('.');
-    // Choice landing points would need per-type context resolution.
-    if (relativeSegments.some(segment => segment.includes('[x]'))) continue;
+    const relativeSegments = buildPathSegmentSpecs(rootPath, rawSegments, choiceTypesByPath);
 
     for (const constraint of element.constraint) {
       if (isEvaluableConstraint(constraint)) {
@@ -219,35 +254,7 @@ function isEvaluableConstraint(constraint: Constraint): boolean {
   if (DATATYPE_CONSTRAINT_OWNERS[constraint.key]) return false;
   // Covers ele-1 / ext-1 / ref-1 — each has a dedicated JS reporter.
   if (InvariantRegistry.isSpecialised(constraint.key)) return false;
-  return !UNSUPPORTED_EXPRESSION_FEATURES.some(feature => constraint.expression!.includes(feature));
-}
-
-function resolveConstraintTargets(
-  value: Record<string, unknown>,
-  basePath: string,
-  segments: string[],
-): ConstraintTarget[] {
-  let targets: ConstraintTarget[] = [{ value, path: basePath }];
-  for (const segment of segments) {
-    const next: ConstraintTarget[] = [];
-    for (const target of targets) {
-      if (!isRecord(target.value)) continue;
-      const child = target.value[segment];
-      if (child === undefined || child === null) continue;
-      if (Array.isArray(child)) {
-        child.forEach((item, index) => {
-          if (item !== undefined && item !== null) {
-            next.push({ value: item, path: `${target.path}.${segment}[${index}]` });
-          }
-        });
-      } else {
-        next.push({ value: child, path: `${target.path}.${segment}` });
-      }
-    }
-    targets = next;
-    if (targets.length === 0) break;
-  }
-  return targets;
+  return true;
 }
 
 function buildDatatypeInvariantIssue(

@@ -55,7 +55,7 @@ describe('TwoPhaseTerminologyExpansion', () => {
     });
 
     await expect(expansion.lookup('456', 'http://snomed.info/sct', 'http://example.test/filtered')).resolves.toMatchObject({
-      status: 'miss',
+      status: 'unknown',
       coverage: 'partial',
       source: 'none',
     });
@@ -144,5 +144,44 @@ describe('TwoPhaseTerminologyExpansion', () => {
       expansion: { contains: [{ code: 'A' }] },
     });
     await third;
+  });
+
+  it('avoids collisions across delimiter characters, bare lookups, and canonical/v2 aliases', async () => {
+    const expansion = createExpansion({
+      'http://example.test/vs-edge': {
+        resourceType: 'ValueSet',
+        url: 'http://example.test/vs-edge',
+        status: 'active',
+        expansion: {
+          total: 3,
+          contains: [
+            { system: 'http://example.test/cs', code: 'A|B' },
+            { system: 'http://example.test/cs', code: 'a\u0000b' },
+            { system: 'http://terminology.hl7.org/CodeSystem/v2-0136', code: 'Y' },
+          ],
+        },
+      },
+    });
+
+    await expect(expansion.lookup('A|B', 'http://example.test/cs', 'http://example.test/vs-edge')).resolves.toMatchObject({
+      status: 'hit',
+      coverage: 'complete',
+    });
+    await expect(expansion.lookup('B', 'http://example.test/cs|A', 'http://example.test/vs-edge')).resolves.toMatchObject({
+      status: 'miss',
+      coverage: 'complete',
+    });
+    await expect(expansion.lookup('b', 'http://example.test/cs\u0000a', 'http://example.test/vs-edge')).resolves.toMatchObject({
+      status: 'miss',
+      coverage: 'complete',
+    });
+    await expect(expansion.lookup('A|B', undefined, 'http://example.test/vs-edge')).resolves.toMatchObject({
+      status: 'hit',
+      coverage: 'complete',
+    });
+    await expect(expansion.lookup('Y', 'http://terminology.hl7.org/CodeSystem/v2-0532', 'http://example.test/vs-edge', 'R4')).resolves.toMatchObject({
+      status: 'hit',
+      coverage: 'complete',
+    });
   });
 });

@@ -1,5 +1,6 @@
 import { logger } from '../logger.js';
-import type { TerminologyResolutionConfig, ValueSetValidator } from '../validators/valueset-validator.js';
+import type { ValueSetValidator } from '../validators/valueset-validator.js';
+import type { TerminologyResolutionWithProviderConfig } from '../terminology/terminology-provider.js';
 import type { StructuralExecutor, TerminologyExecutor } from './executors/index.js';
 import { terminologyTargetMetadata } from '../utils/sensitive-logging-metadata.js';
 
@@ -10,7 +11,7 @@ export class ValidatorTerminologyAdministration {
     private readonly valueSetValidator: ValueSetValidator,
   ) {}
 
-  configure(config: TerminologyResolutionConfig): void {
+  configure(config: Partial<TerminologyResolutionWithProviderConfig>): void {
     this.terminologyExecutor.configureResolution(config);
     this.structuralExecutor.configureTerminologyResolution(config);
     this.valueSetValidator.setResolutionConfig(config);

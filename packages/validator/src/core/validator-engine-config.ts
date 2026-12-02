@@ -5,6 +5,7 @@ import type { PackageDependencyAlias } from '../package/package-dependency-alias
 import type { ProfileSupplement } from './profile-supplement.js';
 import type { ValidationCanonicalAliases } from './validation-canonical-alias-context.js';
 import type { ValidationPackPolicyConfig } from '../validation-pack/validation-pack-policy.js';
+import type { TerminologyProvider, TerminologyResolutionWithProviderConfig } from '../terminology/terminology-provider.js';
 
 export interface RecordsValidatorConfig {
   packageCachePath?: string;
@@ -47,6 +48,10 @@ export interface RecordsValidatorConfig {
   canonicalAliases?: ValidationCanonicalAliases;
   /** Optional compiled validation pack policy (ignored CS/VS, extension/profile policies, transforms). */
   validationPackPolicy?: ValidationPackPolicyConfig;
+  /** Custom TerminologyProvider adapter for code validation and expansion. */
+  terminologyProvider?: TerminologyProvider;
+  /** Initial terminology resolution configuration (server URL, servers, provider, timeout). */
+  terminologyResolution?: Partial<TerminologyResolutionWithProviderConfig>;
 }
 
 const DEFAULT_PROFILE_CACHE_MAX_ENTRIES = 192;
@@ -84,6 +89,8 @@ export function resolveRecordsValidatorConfig(config: RecordsValidatorConfig): R
     profileSupplements: config.profileSupplements,
     canonicalAliases: config.canonicalAliases,
     validationPackPolicy: config.validationPackPolicy,
+    terminologyProvider: config.terminologyProvider,
+    terminologyResolution: config.terminologyResolution,
     bundledProfilesPath: config.bundledProfilesPath !== undefined
       ? config.bundledProfilesPath
       : process.env.RECORDS_BUNDLED_PROFILES_PATH,

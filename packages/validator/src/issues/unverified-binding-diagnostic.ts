@@ -19,6 +19,7 @@ export type RemoteValueSetUnverifiedReason =
     | 'no-server'
     | 'circuit-open'
     | 'value-set-not-found'
+    | 'release-incompatible-valueset'
     | 'server-failure';
 
 export interface TerminologyServerAttempt {

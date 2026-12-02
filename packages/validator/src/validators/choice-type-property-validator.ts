@@ -144,13 +144,6 @@ export function validateChoiceTypeProperties(
       // Unsuffixed `base: value` usage where the SD has `base[x]`. This is
       // strictly malformed FHIR — no profile can make `value` (unsuffixed)
       // a valid property name.
-      //
-      // Note: we deliberately DO NOT flag "wrong suffix" cases (e.g.
-      // `valueInteger` where the slot allows Quantity|CodeableConcept).
-      // Those are handled by the existing `structural-type-mismatch`
-      // detection — firing both would regress profile-restricted tests
-      // like `bb-obs-value-is-not-quantity-or-string` that already score
-      // cleanly on the type-mismatch signal alone.
       if (baseMatch && !isUniversalPrimitive(slot.baseName)) {
         issues.push(createValidationIssue({
           code: 'structural-unknown-element',
@@ -162,15 +155,88 @@ export function validateChoiceTypeProperties(
           severityOverride: 'error',
           details: { baseName: slot.baseName, allowed: slot.allowedSuffixes },
         }));
+      }
 
-        // The structural snapshot cardinality pass already emits the required
-        // value[x] minimum error. This pass owns only the malformed
-        // unsuffixed-property diagnostic.
+      // Wrong choice-type suffix (e.g. `valueInteger` where `value[x]` allows
+      // CodeableConcept|boolean|Quantity|Range|Reference). On a base resource
+      // SD, emit the unrecognized-property error (profile restrictions on a
+      // derived SD stay with `structural-type-mismatch`). When the slot is
+      // required (`min >= 1`) and no valid variant is present, emit `min=1`.
+      const isBaseDefinition = sd?.derivation !== 'constraint';
+      const allowedKeys = new Set(slot.allowedSuffixes.map(s => `${slot.baseName}${s}`));
+      const invalidVariants = populatedChoiceVariants.filter(v => !allowedKeys.has(v));
+      const validVariants = populatedChoiceVariants.filter(v => allowedKeys.has(v));
+      if (isBaseDefinition) {
+        for (const variant of invalidVariants) {
+          issues.push(createValidationIssue({
+            code: 'structural-unknown-element',
+            path: `${instancePath}.${variant}`,
+            resourceType,
+            customMessage:
+              `Unrecognized property '${variant}' at ${instancePath}. The StructureDefinition declares '${slot.baseName}[x]'; ` +
+              `allowed: ${slot.allowedSuffixes.map(s => slot.baseName + s).join(', ')}.`,
+            severityOverride: 'error',
+            details: { baseName: slot.baseName, variant, allowed: slot.allowedSuffixes },
+          }));
+        }
+        if (invalidVariants.length > 0 && slot.min > 0 && validVariants.length === 0) {
+          issues.push(createValidationIssue({
+            code: 'structural-cardinality-min',
+            path: `${instancePath}.${slot.baseName}[x]`,
+            resourceType,
+            customMessage: `${slot.fullPath}: minimum required = ${slot.min}, but only found 0`,
+            severityOverride: 'error',
+            details: { baseName: slot.baseName, min: slot.min, found: 0 },
+          }));
+        }
       }
     }
   }
 
   return issues;
+}
+
+/**
+ * Drop earlier `structural-type-mismatch` and `structural-unknown-element`
+ * warnings on paths already diagnosed by `validateChoiceTypeProperties` as
+ * invalid choice-type suffixes, avoiding duplicate diagnostics.
+ */
+export function mergeChoiceTypeIssues(
+  existingIssues: ValidationIssue[],
+  choiceIssues: ValidationIssue[],
+): ValidationIssue[] {
+  if (choiceIssues.length === 0) return existingIssues;
+  const invalidChoicePaths = new Set<string>();
+  const invalidChoiceSlotPaths = new Set<string>();
+  for (const issue of choiceIssues) {
+    if (
+      issue.code === 'structural-unknown-element' &&
+      typeof issue.details === 'object' &&
+      issue.details !== null &&
+      'variant' in issue.details &&
+      issue.path
+    ) {
+      invalidChoicePaths.add(issue.path);
+      const dot = issue.path.lastIndexOf('.');
+      const baseName = typeof issue.details.baseName === 'string' ? issue.details.baseName : '';
+      if (dot > 0 && baseName) {
+        invalidChoiceSlotPaths.add(`${issue.path.slice(0, dot)}.${baseName}[x]`);
+      }
+    }
+  }
+  if (invalidChoicePaths.size === 0) return [...existingIssues, ...choiceIssues];
+  const filtered = existingIssues.filter(issue => {
+    const path = issue.path ?? '';
+    if (issue.code === 'structural-unknown-element' && issue.severity === 'warning' && invalidChoicePaths.has(path)) {
+      return false;
+    }
+    if ((issue.code === 'structural-type-mismatch' || issue.code === 'structural-primitive-type-mismatch')
+      && (invalidChoicePaths.has(path) || invalidChoiceSlotPaths.has(path))) {
+      return false;
+    }
+    return true;
+  });
+  return [...filtered, ...choiceIssues];
 }
 
 function collectPopulatedChoiceVariants(

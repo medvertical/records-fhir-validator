@@ -10,7 +10,7 @@
     "url": "https://github.com/medvertical/records-fhir-validator.git"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.0.0"
   },
   "workspaces": [
     "packages/validation-types",

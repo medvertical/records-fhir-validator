@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { PreparedProfileDefinitions, copyPreparedProfileDefinition, prepareFileProfileDefinition,
-  preparedProfileDefinitionKey, preparedProfileBasis, leasePreparedProfileDefinition } from '../prepared-profile-definitions.js';
+  preparedProfileDefinitionKey, preparedProfileBasis, leasePreparedProfileDefinition,
+  sealPreparedProfileDefinition } from '../prepared-profile-definitions.js';
 import { recordProfilePackageProvenance, lookupProfilePackageProvenance } from '../../package/canonical-pin-provenance.js';
 import { recordElementTypeProfileSource, elementTypeProfileSource } from '../../package/element-profile-reference-provenance.js';
 import { recordNumberSource } from '../../input/number-source.js';
@@ -103,5 +104,35 @@ describe('owned profile definitions', () => {
     expect(preparedProfileBasis(prepared)).toBeUndefined();
     definitions.clear();
     expect(definitions.prepare(profile())).not.toBe(prepared);
+  });
+
+  it('seals prepared definitions without deep cloning and enforces deep-freeze immutability', () => {
+    const template = prepareFileProfileDefinition(profile());
+    expect(sealPreparedProfileDefinition(template)).toBe(template);
+
+    const copied = copyPreparedProfileDefinition(template);
+    expect(Object.isFrozen(copied)).toBe(false);
+    const sealed = sealPreparedProfileDefinition(copied);
+    expect(Object.isFrozen(sealed)).toBe(true);
+    expect(Object.isFrozen(sealed.snapshot)).toBe(true);
+    expect(Object.isFrozen(sealed.snapshot!.element)).toBe(true);
+    expect(Object.isFrozen(sealed.snapshot!.element[1])).toBe(true);
+    expect(sealed.snapshot!.element[1]).toBe(template.snapshot!.element[1]);
+    expect(() => {
+      (sealed.snapshot!.element[1] as { min?: number }).min = 99;
+    }).toThrow(TypeError);
+
+    const noTypeRefs: StructureDefinition = {
+      resourceType: 'StructureDefinition',
+      url: 'https://example.test/Plain',
+      version: '1',
+      type: 'Patient',
+      snapshot: { element: [{ id: 'Patient', path: 'Patient', min: 0, max: '*' }] },
+    };
+    const plainTemplate = prepareFileProfileDefinition(noTypeRefs);
+    const plainCopy = copyPreparedProfileDefinition(plainTemplate);
+    expect(plainCopy).not.toBe(plainTemplate);
+    expect(plainCopy.snapshot).toBe(plainTemplate.snapshot);
+    expect(Object.isFrozen(plainCopy.snapshot!.element[0])).toBe(true);
   });
 });

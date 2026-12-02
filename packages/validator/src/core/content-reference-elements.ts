@@ -87,6 +87,8 @@ export async function loadContentReferenceSources(
  * points are always expanded; deeper ones only where `instancePaths` shows
  * the instance at hand reaches them.
  */
+const MAX_CONTENT_REFERENCE_DEPTH = 12;
+
 export function expandContentReferenceElements(
   elements: ElementDefinition[],
   cache: ContentReferenceElementsCache = new ContentReferenceElementsCache(),
@@ -96,30 +98,37 @@ export function expandContentReferenceElements(
   const variant = sources ? 'sourced' : 'local';
   let snapshotLevel = cache.get(elements, variant);
   if (!snapshotLevel) {
-    snapshotLevel = expand(elements, sources);
-    cache.set(elements, variant, snapshotLevel);
+    const result = expandWithMeta(elements, sources);
+    snapshotLevel = result.expanded;
+    if (!sources || !result.hasUnresolvedForeign) {
+      cache.set(elements, variant, snapshotLevel);
+    }
   }
   const reachesDeeper = instancePaths !== undefined && snapshotLevel.some((element, index) =>
     index >= elements.length && element.contentReference !== undefined && instancePaths.has(element.path));
-  return reachesDeeper ? expand(elements, sources, instancePaths) : snapshotLevel;
+  return reachesDeeper ? expandWithMeta(elements, sources, instancePaths).expanded : snapshotLevel;
 }
 
-function expand(
+function expandWithMeta(
   elements: ElementDefinition[],
   sources?: ContentReferenceSources,
   instancePaths?: ReadonlySet<string>,
-): ElementDefinition[] {
+): { expanded: ElementDefinition[]; hasUnresolvedForeign: boolean } {
   const expanded: ElementDefinition[] = [...elements];
   const seen = new Set(elements.map(element => element.id ?? element.path));
-  const recursionPoints = [...elements];
+  const recursionPoints: Array<{ element: ElementDefinition; depth: number }> = elements.map(element => ({ element, depth: 0 }));
+  let hasUnresolvedForeign = false;
 
   for (let index = 0; index < recursionPoints.length; index += 1) {
-    const element = recursionPoints[index];
+    const { element, depth } = recursionPoints[index];
+    if (depth >= MAX_CONTENT_REFERENCE_DEPTH) continue;
     const reference = parseContentReference(element);
     if (!reference || reference.path === element.path || isSliceScoped(element)) continue;
-    const foreign = reference.url && !sameCanonical(reference.url, sources?.ownUrl)
-      ? sources?.elementsOf(reference.url)
-      : undefined;
+    let foreign: ElementDefinition[] | undefined;
+    if (reference.url && !sameCanonical(reference.url, sources?.ownUrl)) {
+      foreign = sources?.elementsOf(reference.url);
+      if (foreign === undefined) hasUnresolvedForeign = true;
+    }
 
     const referenceChildPrefix = `${reference.path}.`;
     for (const referenceChild of foreign ?? elements) {
@@ -143,10 +152,12 @@ function expand(
       }
       expanded.push(copy);
       seen.add(key);
-      if (copy.contentReference && instancePaths?.has(path)) recursionPoints.push(copy);
+      if (copy.contentReference && instancePaths?.has(path)) {
+        recursionPoints.push({ element: copy, depth: depth + 1 });
+      }
     }
   }
-  return expanded;
+  return { expanded, hasUnresolvedForeign };
 }
 
 function isSliceScoped(element: ElementDefinition): boolean {

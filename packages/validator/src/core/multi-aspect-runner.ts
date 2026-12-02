@@ -1,9 +1,8 @@
 import { carryPatientNarrativeOrigins } from './patient-narrative-issue-reconciliation.js';
-import { applyAdvisorRules, type AdvisorRule } from '../advisor/index.js';
+import type { AdvisorRule } from '../advisor/index.js';
 import {
-  applyBestPracticeSeverity,
-  applyPublicationEscalation,
   applyStrictnessByIssueAspect,
+  governValidationIssues,
 } from '../strictness/index.js';
 import type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
 import { BatchValidationAbortedError } from './batch-validator.js';
@@ -11,10 +10,7 @@ import { withIssuesSchemaVersion } from './issue-schema-version.js';
 import { attachAppliedProfile } from './multi-aspect-contained-validation.js';
 import type { AspectResult } from './multi-aspect-types.js';
 import { createValidationErrorIssue } from './validation-utils.js';
-import {
-  applyValidationPackIssuePolicies,
-  type ValidationPackPolicyConfig,
-} from '../validation-pack/validation-pack-policy.js';
+import type { ValidationPackPolicyConfig } from '../validation-pack/validation-pack-policy.js';
 
 interface MultiAspectRunnerOptions {
   advisorRules: AdvisorRule[];
@@ -53,25 +49,19 @@ export function createMultiAspectRunner(options: MultiAspectRunnerOptions) {
       const returned = await validate();
       const validated = returned.map(issue => attachAppliedProfile(issue, profileUrl));
       const attributed = attributeIssues ? attributeIssues(validated, name) : validated;
-      const rawIssues = applyBestPracticeSeverity(attributed, bestPracticeSeverity).map(issue => ({
-        ...issue,
-        rawSeverity: issue.rawSeverity ?? issue.severity,
-        rawMessage: issue.rawMessage ?? issue.message,
-      }));
       throwIfStopped();
-      const afterStrictness = applyStrictnessByIssueAspect(rawIssues, strictness, aspectSeverityFor, name);
-      const packGoverned = applyValidationPackIssuePolicies(afterStrictness, validationPackPolicy);
-      const governed = applyAdvisorRules(packGoverned.resultIssues, advisorRules);
-      const suppressedByPack = packGoverned.evidenceIssues.filter(issue => issue.disposition === 'suppressed');
+      const governed = governValidationIssues(attributed, {
+        advisorRules,
+        aspectSeverityFor,
+        bestPracticeSeverity,
+        fallbackAspect: name,
+        forPublication,
+        strictness,
+        validationPackPolicy,
+      });
       throwIfStopped();
-      const issues = withIssuesSchemaVersion(
-        applyPublicationEscalation(governed.resultIssues, forPublication),
-        fhirVersion,
-      );
-      const evidenceIssues = withIssuesSchemaVersion(
-        applyPublicationEscalation([...suppressedByPack, ...governed.evidenceIssues], forPublication),
-        fhirVersion,
-      );
+      const issues = withIssuesSchemaVersion(governed.resultIssues, fhirVersion);
+      const evidenceIssues = withIssuesSchemaVersion(governed.evidenceIssues, fhirVersion);
       throwIfStopped();
       carryPatientNarrativeOrigins([returned], issues);
       collectedAspects.push({

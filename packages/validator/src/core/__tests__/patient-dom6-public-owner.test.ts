@@ -132,7 +132,9 @@ describe('real public dom-6 owner beside present Narrative with no div', () => {
         if (!active) {
           const rawSingle = failures(observations.find(row => row.phase === 'single')?.issues ?? [])[0];
           const rawBatch = failures(observations.find(row => row.phase === 'batch')?.issues ?? [])[0];
-          expect.soft(failures(single)[0], 'single harderror publication').toMatchObject({ severity: 'error', aspect: 'structural' });
+          expect.soft(failures(single)[0], 'single harderror publication').toMatchObject({
+            severity: mode.cap === 'info' ? 'info' : 'error', aspect: 'structural',
+          });
           expect.soft(failures(publishedBatch)[0], 'batch configured publication severity').toMatchObject({
             severity: mode.cap === 'info' ? 'info' : 'error', aspect: 'structural', rawSeverity: 'error',
           });

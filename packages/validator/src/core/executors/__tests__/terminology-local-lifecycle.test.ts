@@ -53,19 +53,18 @@ describe('TerminologyExecutor local lifecycle propagation', () => {
     expect(result?.valid).toBe(true);
     expect(result?.inactive).toBe(true);
     expect(issues).toEqual([expect.objectContaining({
-      code: 'terminology-code-inactive', severity: 'warning', path: codingPath,
+      code: 'terminology-code-inactive',
+      severity: 'warning',
+      path: codingPath,
+      message: "The concept 'member' has a status of retired and inactive and its use should be reviewed",
       details: expect.objectContaining({
         terminologySource: 'local-code-system', lifecyclePolicy: 'fhir-validator-6.9.11-properties',
         conceptPropertyPaths: ['property[0].valueCode'],
       }),
-    }), expect.objectContaining({
-      code: 'terminology-code-retired', severity: 'warning', path: codingPath,
-      message: "The concept 'member' has a status of retired and its use should be reviewed",
-      details: expect.objectContaining({ conceptStatus: 'retired', terminologySource: 'local-code-system' }),
     })]);
   });
 
-  it('publishes two distinct lifecycle business-rule warnings with Records identity and paths', async () => {
+  it('publishes consolidated retired+inactive business-rule warning with Records identity and paths', async () => {
     const issues = await execute(valuesHolding([{ code: 'status', valueCode: 'retired' }]));
     const provenance = JSON.parse(JSON.stringify(issues.map(issue => issue.details)));
     const outcome = toOperationOutcome(issues);
@@ -73,14 +72,12 @@ describe('TerminologyExecutor local lifecycle propagation', () => {
 
     expect(outcome.issue).toEqual([
       expect.objectContaining({ severity: 'warning', code: 'business-rule', location: [codingPath],
-        diagnostics: "The concept 'member' has a status of inactive and its use should be reviewed" }),
-      expect.objectContaining({ severity: 'warning', code: 'business-rule', location: [codingPath],
-        diagnostics: "The concept 'member' has a status of retired and its use should be reviewed" }),
+        diagnostics: "The concept 'member' has a status of retired and inactive and its use should be reviewed" }),
     ]);
     expect(recovered.map(issue => [issue.id, issue.code, issue.path])).toEqual(
       issues.map(issue => [issue.id, issue.code, issue.path]),
     );
-    expect(new Set(recovered.map(issue => issue.id)).size).toBe(2);
+    expect(new Set(recovered.map(issue => issue.id)).size).toBe(1);
     expect(issues.map(issue => issue.details)).toEqual(provenance);
     expect(issues.every(issue => typeof issue.details === 'object'
       && issue.details?.lifecyclePolicy === 'fhir-validator-6.9.11-properties')).toBe(true);
@@ -135,7 +132,7 @@ describe('TerminologyExecutor local lifecycle propagation', () => {
     const issues = await execute(valuesHolding([
       { code: 'status', valueCode: 'retired' }, { code: 'inactive', valueBoolean: false },
     ]));
-    expect(issues.map(issue => issue.code)).toEqual(['terminology-code-inactive', 'terminology-code-retired']);
+    expect(issues.map(issue => issue.code)).toEqual(['terminology-code-inactive']);
   });
 
   it('publishes lifecycle and display findings independently', async () => {
@@ -144,10 +141,10 @@ describe('TerminologyExecutor local lifecycle propagation', () => {
     ]), 'Wrong');
 
     expect(issues.map(issue => issue.code).sort()).toEqual([
-      'terminology-code-inactive', 'terminology-code-retired', 'terminology-display-mismatch',
+      'terminology-code-inactive', 'terminology-display-mismatch',
     ].sort());
     expect(issues.find(issue => issue.code === 'terminology-code-inactive')?.message)
-      .toBe("The concept 'member' has a status of inactive and its use should be reviewed");
+      .toBe("The concept 'member' has a status of retired and inactive and its use should be reviewed");
     expect(issues.some(issue => issue.code === 'terminology-code-invalid')).toBe(false);
   });
 
@@ -174,12 +171,12 @@ describe('TerminologyExecutor local lifecycle propagation', () => {
 
     expect(bindingIssues).toContainEqual(expect.objectContaining({ code: 'terminology-binding-extensible', severity: 'warning' }));
     expect(combinedIssues.map(issue => issue.code).sort()).toEqual([
-      'terminology-binding-extensible', 'terminology-code-inactive', 'terminology-code-retired',
+      'terminology-binding-extensible', 'terminology-code-inactive',
     ].sort());
-    expect(combinedIssues).toContainEqual(expect.objectContaining({ code: 'terminology-code-retired', severity: 'warning', path: codingPath }));
+    expect(combinedIssues).toContainEqual(expect.objectContaining({ code: 'terminology-code-inactive', severity: 'warning', path: codingPath }));
     expect(combinedIssues.some(issue => issue.code === 'terminology-code-invalid')).toBe(false);
     expect(toOperationOutcome(combinedIssues).issue.map(issue => issue.code).sort()).toEqual([
-      'business-rule', 'business-rule', 'code-invalid',
+      'business-rule', 'code-invalid',
     ].sort());
   });
 });

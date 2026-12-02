@@ -1,6 +1,7 @@
 import type { ElementDefinition, StructureDefinition } from '../core/structure-definition-types.js';
 import type { ReferenceResolver } from './slice-types.js';
 import type { ProfileConformanceCheck } from './sd-fhirpath-profile-conformance.js';
+import type { FhirReleaseFamily } from './version-specific-use.js';
 
 export interface ExtensionValidationContext {
   resource: unknown;
@@ -8,6 +9,7 @@ export interface ExtensionValidationContext {
   profileSD: StructureDefinition;
   strictMode: boolean;
   fhirVersion: 'R4' | 'R5' | 'R6';
+  selectedRelease?: FhirReleaseFamily;
   profileUrl: string;
   getValueAtPath: (resource: unknown, path: string) => unknown;
   referenceResolver?: ReferenceResolver | null;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   checkExtensionContextUsage,
+  checkExtensionVersionRestriction,
   extractExtensionContexts,
   type ExtensionUsageSite,
   type NormalizedExtensionContext,
@@ -213,5 +214,48 @@ describe('checkExtensionContextUsage — fhirpath and extension contexts', () =>
       [element('CodeSystem'), { type: 'unknown', expression: '' }],
       rootSite('Patient'),
     )).toBe('indeterminate');
+  });
+
+  it('filters context entries and checks root-level version-specific-use ranges', () => {
+    const versionSpecificExt = {
+      url: 'http://hl7.org/fhir/StructureDefinition/version-specific-use',
+      extension: [
+        { url: 'startFhirVersion', valueCode: '4.0' },
+        { url: 'endFhirVersion', valueCode: '4.3' },
+      ],
+    };
+    const baseDef = {
+      resourceType: 'StructureDefinition',
+      url: 'https://acme.test/StructureDefinition/version-range',
+    };
+    const rootRestrictedSd = {
+      ...baseDef,
+      extension: [versionSpecificExt],
+      context: [{ type: 'element', expression: 'Patient' }],
+    } as unknown as StructureDefinition;
+
+    expect(checkExtensionVersionRestriction(rootRestrictedSd, 'R4')).toBeNull();
+    expect(checkExtensionVersionRestriction(rootRestrictedSd, 'R4B')).toBeNull();
+    expect(checkExtensionVersionRestriction(rootRestrictedSd, 'R5')).toEqual({
+      kind: 'too-late',
+      bound: 'R4B (v4.3)',
+      current: 'R5 (v5.0.0)',
+    });
+
+    const contextRestrictedSd = {
+      ...baseDef,
+      context: [
+        { type: 'element', expression: 'Patient', extension: [versionSpecificExt] },
+        { type: 'element', expression: 'CodeSystem.property' },
+      ],
+    } as unknown as StructureDefinition;
+
+    expect(extractExtensionContexts(contextRestrictedSd, 'R4')).toEqual([
+      { type: 'element', expression: 'Patient' },
+      { type: 'element', expression: 'CodeSystem.property' },
+    ]);
+    expect(extractExtensionContexts(contextRestrictedSd, 'R5')).toEqual([
+      { type: 'element', expression: 'CodeSystem.property' },
+    ]);
   });
 });

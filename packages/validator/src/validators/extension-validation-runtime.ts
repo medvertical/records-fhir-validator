@@ -22,6 +22,7 @@ import { ExtensionUrlResolver } from './extension-url-resolver.js';
 import {
   filterDefinitionContextForFhirVersion,
 } from './extension-version-filter.js';
+import type { FhirReleaseFamily } from './version-specific-use.js';
 
 const MAX_NESTED_EXTENSION_DEPTH = 5;
 const EXTENSION_PROFILE_CACHE_SIZE = 512;
@@ -74,9 +75,16 @@ export class ExtensionValidationRuntime {
     const issues: ValidationIssue[] = [];
 
     try {
+      const effectiveRelease: FhirReleaseFamily = context.selectedRelease
+        ?? (context.fhirVersion === 'R4' && this.instanceValidationDependencies.sdLoader?.getSelectedCorePackage?.() === 'hl7.fhir.r4b.core'
+          ? 'R4B'
+          : context.fhirVersion);
+      const effectiveContext = effectiveRelease !== context.selectedRelease
+        ? { ...context, selectedRelease: effectiveRelease }
+        : context;
       const definitionContext = filterDefinitionContextForFhirVersion(
         extractExtensionDefinitions(profileSD),
-        context.fhirVersion,
+        effectiveContext.fhirVersion,
       );
       const knownUrls = new Set<string>(definitionContext.byUrl.keys());
       const visited = new Set<string>();
@@ -86,12 +94,12 @@ export class ExtensionValidationRuntime {
       await walkResourceExtensions(
         resource,
         resourceTypeOf(resource, 'Resource'),
-        context,
+        effectiveContext,
         knownUrls,
         visited,
         issues,
         this.resourceWalkOptions(
-          { context, knownUrls, profiles: [profileSD], incomplete: false },
+          { context: effectiveContext, knownUrls, profiles: [profileSD], incomplete: false },
           issues,
           unownedDefinitions,
         ),
@@ -100,14 +108,14 @@ export class ExtensionValidationRuntime {
       issues.push(...await validateProfileScopedExtensionInstances({
         resource,
         definitionContext,
-        context,
+        context: effectiveContext,
         validateInstance: (extension, definition, extensionType, elementPath) =>
           validateExtensionInstance(this.instanceValidationDependencies, {
             extensionValue: extension,
             definition,
             extensionType,
             elementPath,
-            context,
+            context: effectiveContext,
             skipUniversalChecks: true,
           }),
       }));
@@ -124,12 +132,31 @@ export class ExtensionValidationRuntime {
   ): ExtensionResourceWalkOptions {
     const sources = scope.profiles.length ? scope.profiles : scope.incomplete ? [] : [undefined];
     const owners = new Map<string, StructureDefinition | undefined>();
-    const loadUnownedDefinition = async (url: string, family: 'R4' | 'R5' | 'R6'): Promise<StructureDefinition | null> => {
+    const loadUnownedDefinition = async (url: string, family: FhirReleaseFamily): Promise<StructureDefinition | null> => {
       const key = `${family}|${url}`;
       if (unownedDefinitions.has(key)) return unownedDefinitions.get(key) ?? null;
       const definition = await this.urlResolver.loadDefinition(url, family);
       unownedDefinitions.set(key, definition);
       return definition;
+    };
+    const resolveContextDefinition = async (url: string, family: FhirReleaseFamily): Promise<StructureDefinition | null> => {
+      if (!scope.knownUrls.has(url)) {
+        try { return await loadUnownedDefinition(url, family); }
+        catch (error: unknown) { rethrowUnavailableProfile(error); return null; }
+      }
+      if (owners.has(url)) {
+        try { return await this.urlResolver.loadDefinition(url, family, owners.get(url)); }
+        catch (error: unknown) { rethrowUnavailableProfile(error); return null; }
+      }
+      for (const source of sources) {
+        let definition: StructureDefinition | null;
+        try { definition = await this.urlResolver.loadDefinition(url, family, source); }
+        catch (error: unknown) { rethrowUnavailableProfile(error); continue; }
+        if (!definition) continue;
+        owners.set(url, source);
+        return definition;
+      }
+      return null;
     };
     return {
       maxNestedExtensionDepth: MAX_NESTED_EXTENSION_DEPTH,
@@ -146,29 +173,15 @@ export class ExtensionValidationRuntime {
         catch (error: unknown) { rethrowUnavailableProfile(error); resolution = 'undetermined'; }
         return resolution === 'unresolvable' && scope.incomplete ? 'undetermined' : resolution;
       },
-      getDeclaredContexts: async (url, family) => {
-        if (!scope.knownUrls.has(url)) {
-          let definition: StructureDefinition | null;
-          try { definition = await loadUnownedDefinition(url, family); }
-          catch (error: unknown) { rethrowUnavailableProfile(error); return null; }
-          return this.urlResolver.getDeclaredContextsForDefinition(definition, family);
-        }
-        if (owners.has(url)) return this.urlResolver.getDeclaredContexts(url, family, owners.get(url));
-        for (const source of sources) {
-          let definition: StructureDefinition | null;
-          try { definition = await this.urlResolver.loadDefinition(url, family, source); }
-          catch (error: unknown) { rethrowUnavailableProfile(error); continue; }
-          if (!definition) continue;
-          owners.set(url, source);
-          return this.urlResolver.getDeclaredContextsForDefinition(definition, family);
-        }
-        return null;
-      },
+      getDeclaredContexts: async (url, family) =>
+        this.urlResolver.getDeclaredContextsForDefinition(await resolveContextDefinition(url, family), family),
+      getVersionRestriction: async (url, family) =>
+        this.urlResolver.getVersionRestrictionForDefinition(await resolveContextDefinition(url, family), family),
       resolveLogicalPaths: site => this.logicalPaths.resolve(site, scope.context.fhirVersion),
       validateAgainstDefinition: async (extension, url, path) => {
         if (!sources.length) return [];
         const context = scope.context;
-        const definitionKey = `${context.fhirVersion}|${url}`;
+        const definitionKey = `${context.selectedRelease ?? context.fhirVersion}|${url}`;
         const hasPreloaded = unownedDefinitions.has(definitionKey);
         const preloadedDefinition = hasPreloaded ? unownedDefinitions.get(definitionKey) ?? null : undefined;
         if (preloadedDefinition === null) return [];

@@ -58,7 +58,7 @@ export class ValueSetValidator {
   /** Retained as a private test seam for local CodeSystem regressions. */
   private get codeSystems() { return this.runtime.codeSystems; }
 
-  setResolutionConfig(config: Partial<TerminologyResolutionConfig>): void {
+  setResolutionConfig(config: Partial<import('../terminology/terminology-provider.js').TerminologyResolutionWithProviderConfig>): void {
     this.runtime.setResolutionConfig(config);
   }
 

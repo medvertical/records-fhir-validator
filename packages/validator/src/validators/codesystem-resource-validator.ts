@@ -1,14 +1,13 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/index.js';
 import {
-  HL7_CONCEPT_PROPERTY_NAMESPACE,
-  HL7_KNOWN_CONCEPT_PROPERTIES,
   codeSystemHasCode,
   countCodeSystemConcepts,
   getCachedCodeSystem,
   isAbsoluteUri,
   isHl7Url,
 } from './terminology-resource-utils.js';
+import { validateCodeSystemPropertyAndDesignationRules } from './codesystem-property-rules.js';
 import {
   validateCodeSystemClassifiedWith,
   validateCodeSystemExtraPropertyRules,
@@ -45,7 +44,11 @@ export function validateCodeSystemResource(
       'CodeSystem',
       hl7,
     ),
-    ...validateCodeSystemPropertyDeclarations(codeSystem, fhirVersion),
+    ...validateCodeSystemPropertyAndDesignationRules(
+      codeSystem,
+      walkConcepts(codeSystem.concept, 'CodeSystem.concept'),
+      fhirVersion,
+    ),
     ...validateCodeSystemExtraPropertyRules(codeSystem, cache, hl7),
     ...validateConceptPropertyValueCodes(codeSystem, 'CodeSystem.concept', cache),
   ];
@@ -193,60 +196,6 @@ function validateHl7ConceptDefinitions(
       `HL7 Defined CodeSystems should ensure that every concept has a definition`,
     severityOverride: 'warning',
   })];
-}
-
-function validateCodeSystemPropertyDeclarations(
-  codeSystem: FhirRecord,
-  fhirVersion: 'R4' | 'R5' | 'R6',
-): ValidationIssue[] {
-  if (!Array.isArray(codeSystem.property)) return [];
-  const issues: ValidationIssue[] = [];
-
-  for (let index = 0; index < codeSystem.property.length; index++) {
-    const property = toRecord(codeSystem.property[index]);
-    if (!property) continue;
-    const code = getString(property.code);
-    const uri = getString(property.uri);
-    const path = `CodeSystem.property[${index}]`;
-
-    if (code && !uri) {
-      issues.push(createValidationIssue({
-        code: 'tx-codesystem-property-no-uri',
-        path,
-        resourceType: 'CodeSystem',
-        customMessage:
-          `This property has only a code ('${code}') and not a URI, ` +
-          `so it has no clearly defined meaning in the terminology ecosystem`,
-        severityOverride: 'information',
-      }));
-    }
-
-    if (!uri?.startsWith(HL7_CONCEPT_PROPERTY_NAMESPACE)) continue;
-    const suffix = uri.slice(HL7_CONCEPT_PROPERTY_NAMESPACE.length);
-    if (HL7_KNOWN_CONCEPT_PROPERTIES.has(suffix)) continue;
-
-    if (fhirVersion !== 'R4') {
-      issues.push(createValidationIssue({
-        code: 'tx-codesystem-property-uri-unresolvable',
-        path,
-        resourceType: 'CodeSystem',
-        customMessage:
-          `The uri '${uri}' for the property '${code ?? suffix}' implies ` +
-          'a property exists in the referenced HL7 CodeSystem, but none was found',
-        severityOverride: 'warning',
-      }));
-    }
-    issues.push(createValidationIssue({
-      code: 'business-rule-cs-unknown-hl7-property',
-      path,
-      resourceType: 'CodeSystem',
-      customMessage:
-        `Unknown CodeSystem Property '${uri}'. ` +
-        `If you are creating your own property, do not create it in the HL7 namespace`,
-      severityOverride: 'error',
-    }));
-  }
-  return issues;
 }
 
 function validateConceptPropertyValueCodes(

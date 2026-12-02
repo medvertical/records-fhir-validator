@@ -1,6 +1,5 @@
-import { promises as fs } from 'node:fs';
+import fsSync, { promises as fs, type FSWatcher } from 'node:fs';
 import * as path from 'node:path';
-import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
 
 export interface PackageRef {
   name: string;
@@ -43,63 +42,168 @@ interface CachedCandidateEntry {
 
 interface CachedStoreManifests {
   storeSignature: string;
+  watchTarget: string;
   entries: CachedCandidateEntry[];
+  watcher: FSWatcher | null;
+  watcherDirty: boolean;
+  watchUnavailable: boolean;
 }
 
 const MAX_PACKAGE_INDEX_BYTES = 8 * 1024 * 1024;
 const STORE_MANIFEST_CACHE_LIMIT = 32;
-const storeManifestCache = new BoundedLruCache<string, CachedStoreManifests>(STORE_MANIFEST_CACHE_LIMIT);
+const WATCH_FAST_PATH_MIN_PACKAGES = 16;
+const SUPPORTS_NATIVE_RECURSIVE_WATCH = process.platform === 'darwin' || process.platform === 'win32';
+const storeManifestCache = new Map<string, CachedStoreManifests>();
+let storeManifestCacheGeneration = 0;
 
-/** Clears the stat-validated package.json manifest candidate cache. */
+/** Clears the stat-validated package.json manifest candidate cache and closes active watchers. */
 export function clearInstalledManifestCandidateCache(): void {
+  storeManifestCacheGeneration++;
+  for (const cached of storeManifestCache.values()) closeStoreWatcher(cached);
   storeManifestCache.clear();
+}
+
+function closeStoreWatcher(cached: CachedStoreManifests): void {
+  const watcher = cached.watcher;
+  cached.watcher = null;
+  if (!watcher) return;
+  try { watcher.close(); } catch { /* ignore already-closed watchers */ }
+}
+
+function getCachedStore(storeDir: string): CachedStoreManifests | undefined {
+  const cached = storeManifestCache.get(storeDir);
+  if (!cached) return undefined;
+  storeManifestCache.delete(storeDir);
+  storeManifestCache.set(storeDir, cached);
+  return cached;
+}
+
+function discardCachedStore(storeDir: string): void {
+  const existing = storeManifestCache.get(storeDir);
+  if (!existing) return;
+  storeManifestCache.delete(storeDir);
+  closeStoreWatcher(existing);
+}
+
+function retainCachedStore(storeDir: string, entry: CachedStoreManifests): void {
+  discardCachedStore(storeDir);
+  storeManifestCache.set(storeDir, entry);
+  while (storeManifestCache.size > STORE_MANIFEST_CACHE_LIMIT) {
+    const oldestKey = storeManifestCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    discardCachedStore(oldestKey);
+  }
+}
+
+function attachStoreWatcher(watchTarget: string, cached: CachedStoreManifests): void {
+  if (cached.entries.length <= WATCH_FAST_PATH_MIN_PACKAGES || cached.watchUnavailable) return;
+  closeStoreWatcher(cached);
+  try {
+    const options = SUPPORTS_NATIVE_RECURSIVE_WATCH ? { persistent: false, recursive: true } : { persistent: false };
+    const invalidate = (unavailable: boolean): void => {
+      cached.watcherDirty = true;
+      if (unavailable) cached.watchUnavailable = true;
+      if (cached.watcher === watcher) closeStoreWatcher(cached);
+    };
+    const watcher = fsSync.watch(watchTarget, options, () => invalidate(false));
+    watcher.on('error', () => invalidate(true));
+    cached.watcher = watcher;
+    cached.watcherDirty = false;
+  } catch {
+    cached.watcher = null;
+    cached.watcherDirty = true;
+    cached.watchUnavailable = true;
+  }
+}
+
+async function readStoreDirectorySignature(storeDir: string): Promise<string | null> {
+  try {
+    const stats = await fs.stat(storeDir, { bigint: true });
+    return stats.isDirectory() ? `${stats.dev}:${stats.ino}:${stats.mtimeNs}:${stats.ctimeNs}` : null;
+  } catch { return null; }
 }
 
 /** Required-resolution metadata is checked from actual files; unreadable copies retain their precedence. */
 export async function readInstalledManifestCandidates(storeDirs: readonly string[]): Promise<PackageManifestCandidate[]> {
   const candidates: PackageManifestCandidate[] = [];
+  const generation = storeManifestCacheGeneration;
   for (const [storeRank, storeDir] of storeDirs.entries()) {
     let storeSignature: string;
     try {
       const stats = await fs.stat(storeDir, { bigint: true });
-      if (!stats.isDirectory()) {
-        await fs.readdir(storeDir);
-        continue;
-      }
+      if (!stats.isDirectory()) { discardCachedStore(storeDir); await fs.readdir(storeDir); continue; }
       storeSignature = `${stats.dev}:${stats.ino}:${stats.mtimeNs}:${stats.ctimeNs}`;
     } catch (error: unknown) {
+      discardCachedStore(storeDir);
       if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') continue;
       throw error;
     }
 
-    const cached = storeManifestCache.get(storeDir);
+    const cached = getCachedStore(storeDir);
     if (cached && cached.storeSignature === storeSignature) {
+      if (cached.watcher !== null && !cached.watcherDirty) {
+        for (const item of cached.entries) candidates.push(materializeCandidate(item.candidate, storeRank));
+        continue;
+      }
       const validated = await revalidateCachedStore(cached);
       if (validated) {
+        if (generation === storeManifestCacheGeneration && storeManifestCache.get(storeDir) === cached) {
+          cached.entries = validated;
+          if (cached.watcherDirty && !cached.watchUnavailable && validated.length > WATCH_FAST_PATH_MIN_PACKAGES) {
+            const currentSignature = await readStoreDirectorySignature(storeDir);
+            if (generation === storeManifestCacheGeneration && storeManifestCache.get(storeDir) === cached) {
+              if (currentSignature === storeSignature) attachStoreWatcher(cached.watchTarget, cached);
+              else discardCachedStore(storeDir);
+            }
+          }
+        }
         for (const item of validated) candidates.push(materializeCandidate(item.candidate, storeRank));
         continue;
       }
+      discardCachedStore(storeDir);
     }
 
     let entries: string[];
     try { entries = (await fs.readdir(storeDir)).sort(); }
     catch (error: unknown) {
+      discardCachedStore(storeDir);
       if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') continue;
       throw error;
     }
     const cachedEntries: CachedCandidateEntry[] = [];
     for (let offset = 0; offset < entries.length; offset += 8) {
-      const chunk = await Promise.all(entries.slice(offset, offset + 8).map(entry =>
-        readCandidateRecord(storeDir, entry)));
+      const chunk = await Promise.all(entries.slice(offset, offset + 8).map(entry => readCandidateRecord(storeDir, entry)));
       for (const record of chunk) {
         if (!record) continue;
         cachedEntries.push(record);
         candidates.push(materializeCandidate(record.candidate, storeRank));
       }
     }
-    storeManifestCache.set(storeDir, { storeSignature, entries: cachedEntries });
+    if (generation === storeManifestCacheGeneration) {
+      await cacheScannedStore(storeDir, storeSignature, cachedEntries, generation);
+    }
   }
   return candidates;
+}
+
+async function cacheScannedStore(
+  storeDir: string, storeSignature: string, entries: CachedCandidateEntry[], generation: number,
+): Promise<void> {
+  let watchTarget = storeDir;
+  let finalSignature: string | null = storeSignature;
+  if (entries.length > WATCH_FAST_PATH_MIN_PACKAGES) {
+    try { watchTarget = await fs.realpath(storeDir); } catch { watchTarget = storeDir; }
+    finalSignature = await readStoreDirectorySignature(storeDir);
+  }
+  if (generation !== storeManifestCacheGeneration || finalSignature !== storeSignature) {
+    discardCachedStore(storeDir);
+    return;
+  }
+  const record: CachedStoreManifests = {
+    storeSignature, watchTarget, entries, watcher: null, watcherDirty: false, watchUnavailable: false,
+  };
+  attachStoreWatcher(watchTarget, record);
+  retainCachedStore(storeDir, record);
 }
 
 async function revalidateCachedStore(cached: CachedStoreManifests): Promise<CachedCandidateEntry[] | null> {
@@ -107,18 +211,17 @@ async function revalidateCachedStore(cached: CachedStoreManifests): Promise<Cach
   for (let offset = 0; offset < cached.entries.length; offset += 16) {
     const chunk = cached.entries.slice(offset, offset + 16);
     const results = await Promise.all(chunk.map(async item => {
-      const [packageDirSignature, manifestSignature, rootDirSignature] = await Promise.all([
+      const [packageDirSignature, manifestSignature] = await Promise.all([
         safeStatSignature(item.packageDirectory, true),
         safeStatSignature(item.manifestPath, false),
-        item.isSubdirPackage ? Promise.resolve(item.rootDirSignature) : safeStatSignature(item.rootDirectory, true),
       ]);
+      const rootDirSignature = item.isSubdirPackage ? item.rootDirSignature : packageDirSignature;
       if (packageDirSignature === item.packageDirSignature
         && manifestSignature === item.manifestSignature
         && rootDirSignature === item.rootDirSignature) {
         return item;
       }
-      const refreshed = await readCandidateRecord(path.dirname(item.rootDirectory), item.entry);
-      return refreshed ?? null;
+      return await readCandidateRecord(path.dirname(item.rootDirectory), item.entry) ?? null;
     }));
     for (let idx = 0; idx < results.length; idx++) {
       const item = results[idx];
@@ -126,7 +229,6 @@ async function revalidateCachedStore(cached: CachedStoreManifests): Promise<Cach
       updated[offset + idx] = item;
     }
   }
-  cached.entries = updated;
   return updated;
 }
 

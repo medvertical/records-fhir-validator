@@ -2,6 +2,7 @@ import { providerCodeMembership, providerFilterMembership, supportsProviderFilte
 import { normalizeKnownCodeSystemCanonical } from './code-system-canonical-aliases.js';
 import { createConceptFilterEvaluator, hasUnknownTerminologyModifiers, supportsLocalFilter, type ConceptMembership } from './valueset-concept-filter-membership.js';
 import { codeSystemCodesEquivalent, isAssertableCodeSystem } from './valueset-code-system-rules.js';
+import { findConceptInCodeSystem, isConceptInactive } from './valueset-concept-utils.js';
 import { assessLocalCodeSystemAuthority } from './local-code-system-authority.js';
 import { finiteTerminologyAuthorityFailure } from './finite-terminology-authority.js';
 import { qualifiedExpansionMembership } from './qualified-expansion-membership.js';
@@ -149,10 +150,17 @@ async function matchesValueSet(context: ResolutionContext, url: string, edition:
   if (included === false) return false;
   const excluded = union(await Promise.all((vs.compose.exclude ?? []).map(entry => matchesEntry(context, vs, entry, edition, next))));
   if (excluded === true) return false;
-  if (included === true && excluded === false) return true;
   const authority = context.graph.entries.filter(owner => owner.vs === vs)
     .map(owner => context.graph.selections.get(owner.entry))
-    .find(selected => selected?.kind === 'code-system' && selected.codeSystem.version === edition);
+    .find(selected => selected?.kind === 'code-system' && (!edition || selected.codeSystem.version === edition));
+  const inactiveAuthority = authority ?? context.graph.entries
+    .map(owner => context.graph.selections.get(owner.entry))
+    .find(selected => selected?.kind === 'code-system' && (!edition || selected.codeSystem.version === edition));
+  if (vs.compose.inactive === false && inactiveAuthority?.kind === 'code-system') {
+    const concept = findConceptInCodeSystem(inactiveAuthority.codeSystem.concept, context.code);
+    if (concept && isConceptInactive(concept, inactiveAuthority.codeSystem)) return false;
+  }
+  if (included === true && excluded === false) return true;
   return authority?.kind === 'code-system'
     ? qualifiedExpansionMembership(vs, authority.codeSystem, context.code, edition) : null;
 }

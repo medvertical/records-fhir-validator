@@ -8,6 +8,43 @@ import { type FhirVersion, versionedExpansionCacheKey } from './valueset-expansi
 import { terminologyTargetMetadata } from '../utils/sensitive-logging-metadata.js';
 import { canDelegateValueSetExpansion } from './valueset-delegation-policy.js';
 import { getTerminologyServerScope } from './terminology-server-scope.js';
+import { hasTerminologyApiHost } from './terminology-api-host-dispatch.js';
+import { getConfiguredTerminologyProvider } from '../terminology/terminology-provider.js';
+import { getCachedTerminologyServerCapabilities } from './terminology-server-capabilities-probe.js';
+
+function mergeProbedCapabilities(server: TerminologyServerDescriptor): TerminologyServerDescriptor {
+  const probed = getCachedTerminologyServerCapabilities(server.url, server.authConfig);
+  if (!probed) return server;
+  const needsFhirVersions = !server.fhirVersions || server.fhirVersions.length === 0;
+  const needsSnomedEditions = server.snomedEditions === undefined;
+  const needsCapabilities = server.capabilities === undefined && probed.notableSystems.length > 0;
+  if (!needsFhirVersions && !needsSnomedEditions && !needsCapabilities) return server;
+  return {
+    ...server,
+    fhirVersions: needsFhirVersions && probed.fhirVersions.length > 0 ? probed.fhirVersions : server.fhirVersions,
+    snomedEditions: needsSnomedEditions ? probed.snomedEditions : server.snomedEditions,
+    capabilities: server.capabilities ?? (probed.notableSystems.length > 0
+      ? { notableSystems: probed.notableSystems, supportsValidateCode: probed.supportsValidateCode, supportsExpansion: probed.supportsExpansion }
+      : undefined),
+  };
+}
+
+function getEffectiveServers(config: TerminologyResolutionConfig): TerminologyServerDescriptor[] {
+  const servers = (config.servers ?? []).map(mergeProbedCapabilities);
+  if (config.serverUrl && !servers.some(server => server.url === config.serverUrl)) {
+    const probed = getCachedTerminologyServerCapabilities(config.serverUrl, config.auth);
+    if (probed) {
+      servers.push(mergeProbedCapabilities({
+        id: 'default-probed-server',
+        url: config.serverUrl,
+        enabled: true,
+        fhirVersions: [],
+        authConfig: config.auth,
+      }));
+    }
+  }
+  return servers;
+}
 
 export function resolveTerminologyServerForSystem(
   config: TerminologyResolutionConfig,
@@ -16,8 +53,8 @@ export function resolveTerminologyServerForSystem(
   fhirVersion?: FhirVersion,
 ): TerminologyServerOverride | undefined {
   if (!system) return undefined;
-  const servers = config.servers;
-  if (!servers || servers.length === 0) return undefined;
+  const servers = getEffectiveServers(config);
+  if (servers.length === 0) return undefined;
 
   const canonicalSystem = system.split('|')[0];
   const requestedSnomedEdition = canonicalSystem === 'http://snomed.info/sct'
@@ -34,7 +71,8 @@ export function resolveTerminologyServerForSystem(
     : servers.find(s =>
         isTerminologyServerEligible(s, fhirVersion)
         && s.preferredSystems
-        && s.preferredSystems.includes(canonicalSystem));
+        && s.preferredSystems.includes(canonicalSystem))
+      ?? findCapabilityMatchedServer(servers, canonicalSystem, fhirVersion);
   const match = scopedMatch ?? (requestedSnomedEdition
     ? undefined
     : findGenericReleaseFallback(config, fhirVersion));
@@ -62,21 +100,62 @@ export function isSnomedEditionRouteMissing(
     && override?.authoritativeSnomedEdition !== true;
 }
 
+function isBfarmSystemUri(canonicalSystem: string): boolean {
+  const normalized = canonicalSystem.toLowerCase();
+  return normalized.includes('/bfarm/') || normalized.includes('terminologien.bfarm.de');
+}
+
+function serverSupportsTerminologyOps(server: TerminologyServerDescriptor): boolean {
+  const caps = server.capabilities;
+  if (!caps) return true;
+  if (caps.supportsValidateCode === false && caps.supportsExpansion === false) return false;
+  return true;
+}
+
+function findCapabilityMatchedServer(
+  servers: TerminologyServerDescriptor[],
+  canonicalSystem: string,
+  fhirVersion?: FhirVersion,
+): TerminologyServerDescriptor | undefined {
+  const bfarmSystem = isBfarmSystemUri(canonicalSystem);
+  return servers.find(server => {
+    if (!isTerminologyServerEligible(server, fhirVersion) || !serverSupportsTerminologyOps(server)) {
+      return false;
+    }
+    const caps = server.capabilities;
+    if (!caps) return false;
+    if (caps.notableSystems?.includes(canonicalSystem)) return true;
+    return bfarmSystem && (caps.bfarmSystemCount ?? 0) > 0;
+  });
+}
+
 function findGenericReleaseFallback(
   config: TerminologyResolutionConfig,
   fhirVersion?: FhirVersion,
 ): TerminologyServerDescriptor | undefined {
   if (!fhirVersion) return undefined;
-  const servers = config.servers ?? [];
+  const servers = getEffectiveServers(config);
   const defaultDescriptor = config.serverUrl
     ? servers.find(server => server.url === config.serverUrl)
     : undefined;
   if (config.serverUrl && (!defaultDescriptor || isTerminologyServerEligible(defaultDescriptor, fhirVersion))) {
     return undefined;
   }
-  return servers.find(server =>
+  const exactMatch = servers.find(server =>
     isTerminologyServerEligible(server, fhirVersion)
-    && (server.preferredSystems?.length ?? 0) === 0);
+    && serverSupportsTerminologyOps(server)
+    && (server.preferredSystems?.length ?? 0) === 0)
+    ?? servers.find(server =>
+      isTerminologyServerEligible(server, fhirVersion)
+      && (server.preferredSystems?.length ?? 0) === 0);
+  if (exactMatch) return exactMatch;
+  if (fhirVersion === 'R5' || fhirVersion === 'R6') {
+    return servers.find(server =>
+      isTerminologyServerEligible(server, 'R4')
+      && serverSupportsTerminologyOps(server)
+      && (server.preferredSystems?.length ?? 0) === 0);
+  }
+  return undefined;
 }
 
 /**
@@ -103,7 +182,7 @@ export function listFallbackTerminologyServers(
   const requestedEdition = system?.split('|')[0] === 'http://snomed.info/sct'
     ? extractSnomedEditionIdentifier(codeSystemVersion)
     : undefined;
-  return (config.servers ?? [])
+  return getEffectiveServers(config)
     .filter(server => isTerminologyServerEligible(server, fhirVersion) && Boolean(server.url))
     .filter(server => !skippedUrls.has(server.url))
     .filter(server => !requestedEdition || server.snomedEditions?.some(edition =>
@@ -136,13 +215,15 @@ export function hasTerminologyServer(
   override?: { url: string },
   fhirVersion?: FhirVersion,
 ): boolean {
+  if (hasTerminologyApiHost() || getConfiguredTerminologyProvider(config)) return true;
   const serverUrl = override?.url ?? config.serverUrl;
   if (!serverUrl) return Boolean(findGenericReleaseFallback(config, fhirVersion));
   if (!fhirVersion) return true;
 
-  const descriptor = config.servers?.find(server => server.url === serverUrl);
+  const descriptor = getEffectiveServers(config).find(server => server.url === serverUrl);
   if (!descriptor || isTerminologyServerEligible(descriptor, fhirVersion)) return true;
-  return !override && Boolean(findGenericReleaseFallback(config, fhirVersion));
+  if (!override && findGenericReleaseFallback(config, fhirVersion)) return true;
+  return (fhirVersion === 'R5' || fhirVersion === 'R6') && isTerminologyServerEligible(descriptor, 'R4');
 }
 
 export function getScopedExpansionCacheKey(
@@ -151,9 +232,12 @@ export function getScopedExpansionCacheKey(
   fhirVersion?: FhirVersion,
 ): string {
   const baseKey = versionedExpansionCacheKey(valueSetUrl, fhirVersion);
-  const defaultServerScope = config.serverUrl
-    ? getTerminologyServerScope(config.serverUrl, config.auth)
-    : 'no-server';
+  const provider = getConfiguredTerminologyProvider(config);
+  const defaultServerScope = provider
+    ? `provider:${provider.id ?? 'custom'}`
+    : config.serverUrl
+      ? getTerminologyServerScope(config.serverUrl, config.auth)
+      : 'no-server';
   const serverScope = [
     config.strategy,
     defaultServerScope,
@@ -165,6 +249,8 @@ export function getScopedExpansionCacheKey(
       [...(server.fhirVersions ?? [])].sort().join(','),
       [...(server.preferredSystems ?? [])].sort().join(','),
       [...(server.snomedEditions ?? [])].sort().join(','),
+      [...(server.capabilities?.notableSystems ?? [])].sort().join(','),
+      String(server.capabilities?.bfarmSystemCount ?? ''),
     ].join(':')),
   ].join('|');
 

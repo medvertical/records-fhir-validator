@@ -95,6 +95,7 @@ function matchProfileValue(
       if (referencedMeta) {
         const profiles = toProfileArray(referencedMeta.profile);
         if (profiles.some(profile => profileListContains(requiredProfiles, profile))) return true;
+        if (declaredProfileAncestryContains(referenced, requiredProfiles)) return true;
       }
     } catch (error: unknown) {
       logger.debug(
@@ -173,7 +174,13 @@ export function profileListContains(profiles: string[], requestedProfile: string
 }
 
 function profilesMatch(left: string, right: string): boolean {
-  return left === right || stripCanonicalVersion(left) === stripCanonicalVersion(right);
+  if (left === right) return true;
+  const leftPipe = left.indexOf('|');
+  const rightPipe = right.indexOf('|');
+  if (leftPipe !== -1 && rightPipe !== -1) {
+    return false;
+  }
+  return stripCanonicalVersion(left) === stripCanonicalVersion(right);
 }
 
 function isPrimitiveValue(value: unknown): boolean {

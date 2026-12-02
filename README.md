@@ -15,9 +15,8 @@ GitHub Action, or Node.js SDK. The SDK also supports authentication and multiple
 [![CI](https://github.com/medvertical/records-fhir-validator/actions/workflows/ci.yml/badge.svg)](https://github.com/medvertical/records-fhir-validator/actions/workflows/ci.yml)
 [![FHIR](https://img.shields.io/badge/FHIR-R4%20%7C%20R4B%20%7C%20R5%20%7C%20R6-blue)](#fhir-version-support)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](./LICENSE)
-[![HL7 JSON archived](https://img.shields.io/badge/HL7%20JSON%20archived-533%2F533-brightgreen)](#validation-evidence)
-[![MII scope archived](https://img.shields.io/badge/MII%202026%20archived-231%2F231-brightgreen)](#mii-2026-reference-scope)
-[![FHIR Schema archived](https://img.shields.io/badge/FHIR%20Schema%20archived-0%20Records--only-brightgreen)](#fhir-schema-dual-path-scope)
+[![R4 acceptance](https://img.shields.io/badge/R4%20acceptance-530%2F530-brightgreen)](#current-candidate-release-acceptance)
+[![MII clean](https://img.shields.io/badge/MII%20clean-442%2F442-brightgreen)](#current-candidate-release-acceptance)
 
 ## Quick Start
 
@@ -38,9 +37,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: medvertical/records-fhir-validator@v0.11.1
+      - uses: medvertical/records-fhir-validator@v0.12.0
         with:
-          validator-version: '0.11.1'
+          validator-version: '0.12.0'
           paths: |
             examples/**/*.json
             test/fixtures/**/*.json
@@ -51,9 +50,9 @@ jobs:
 The same two pins apply when validating against a specific profile:
 
 ```yaml
-- uses: medvertical/records-fhir-validator@v0.11.1
+- uses: medvertical/records-fhir-validator@v0.12.0
   with:
-    validator-version: '0.11.1'
+    validator-version: '0.12.0'
     paths: resources/**/*.json
     profile-url: http://hl7.org/fhir/StructureDefinition/Patient
     fhir-version: R4
@@ -69,7 +68,7 @@ Action pinning (always pair a fixed Action ref with an exact `validator-version`
 | Goal | Pin in `uses:` | Notes |
 |---|---|---|
 | Latest stable in current major | `medvertical/records-fhir-validator@v0` | Floating tag, force-moved on stable releases only |
-| Exact released version | `medvertical/records-fhir-validator@v0.11.1` | Immutable consumer tag |
+| Exact released version | `medvertical/records-fhir-validator@v0.12.0` | Immutable consumer tag |
 | Fixed Action source | `medvertical/records-fhir-validator@<commit-sha>` | Full commit SHA; npm version still needs its own pin |
 
 The floating major tag is an explicit opt-in to Action updates. These two pins
@@ -104,7 +103,7 @@ within the dependency's existing range.
 ```
 
 ```sh
-npm install @records-fhir/validator@0.11.1 @records-fhir/validation-types@0.2.6
+npm install @records-fhir/validator@0.12.0 @records-fhir/validation-types@0.2.7
 ```
 
 Run the CLI against one file or a folder:
@@ -205,8 +204,8 @@ includes `file`, `resourceType`, `profileUrl`, and `issues`. With
 
 ## What Is Included
 
-- `@records-fhir/validator` 0.11.1 - Apache-2.0 validation engine.
-- `@records-fhir/validation-types` 0.2.6 - Apache-2.0 validation-domain types.
+- `@records-fhir/validator` 0.12.0 - Apache-2.0 validation engine.
+- `@records-fhir/validation-types` 0.2.7 - Apache-2.0 validation-domain types.
 - Composite GitHub Action at repository root.
 - Standalone examples under `packages/validator/examples/`.
 - Boundary audit and smoke-test scripts.
@@ -246,10 +245,13 @@ Public workflow runs publish wall-clock timings, warm SDK throughput, and peak p
 
 ## FHIR Version Support
 
-The package supports public FHIR versions `R4`, `R4B`, `R5`, and `R6`.
-R4B keeps the `hl7.fhir.r4b.core#4.3.0` package identity through
-`resolveFhirReleaseContext()`; validation and FHIRPath evaluation currently
-use the documented R4 maintenance adapter.
+The package supports public FHIR versions `R4`, `R4B`, `R5`, and `R6`. R4B keeps the `hl7.fhir.r4b.core#4.3.0` package identity through `resolveFhirReleaseContext()`; validation and FHIRPath evaluation currently use the documented R4 maintenance adapter.
+
+### Version and Terminology Architecture
+
+- **Definitions & FHIR releases:** Snapshot-native validation per release family (`R4`, isolated `R4B` `4.3.0` scope, `R5`, and `R6` on the `r5` `fhirpath.js` fallback) without a `VersionConvertor` up-conversion into an internal R5 model and without legacy DSTU2/STU3 support. Evaluates `version-specific-use`, filters versioned core canonicals per release, recognizes `hl7.fhir.xver-extensions` URLs/modifier tables (without inner XVer payload synthesis yet), and resolves unversioned `url|version` canonicals via the 4-stage FHIR Camp 2025 pinning rules (`@records-fhir/validator/package-resolver`).
+- **Terminology client:** No cross-release `ValueSet`/`Parameters` conversion on the wire; configured servers declare `fhirVersions`, `preferredSystems`, and `snomedEditions` for release-aware routing and fallback, and bare servers (e.g. `--tx-server`) are cached-probed via `GET /metadata` and `GET /metadata?mode=terminology` (`TerminologyCapabilities`). Uses `GET` `$validate-code`/`$expand` plus `POST /ValueSet/$validate-code` with `Parameters` and lifted `tx-resource` entries when a canonical URL is unknown, strips harmless R5 metadata on a copy (or returns deterministic `unverified` with `release-incompatible-valueset` for R5-only compose features) when sending R5/R6 inline `ValueSet`s to R4 servers, passes `valueSetVersion`/`systemVersion` and `defaultCodeSystemVersions`, verifies returned `Parameters` versions against requested editions, and keeps unrouted SNOMED national extensions `unverified`.
+- **Host embedding hooks:** Applications with their own definition loader or in-process terminology engine can pass a named-request `TerminologyProvider` via `configureTerminologyResolution({ provider })` or `new RecordsValidator({ terminologyProvider })`, or wire `setProfileSource()`, `withTerminologyApiHost()`, `withMarkdownValidationPolicy()`, or `setTerminologyHttpTransport()` via `@records-fhir/validator/host`. See [Version and Terminology Architecture](./packages/validator/README.md#version-and-terminology-architecture) and [Embedder Boundaries](./packages/validator/README.md#embedder-boundaries).
 
 ## Validation Evidence
 
@@ -260,8 +262,8 @@ The exporting package versions are listed above. They are not the measured versi
 
 ### Current candidate release acceptance
 
-Candidate validator 0.11.1; validation-types 0.2.6.
-Scoped R4 JSON acceptance was **571/571**. The raw criterion passed **568/571**, with 0 raw failures, 3 skips and 0 runtime errors. The 3 cases accepted by contract retain their Unknown verdicts.
+Candidate validator 0.12.0; validation-types 0.2.7.
+Scoped R4 JSON acceptance was **530/530**. The raw criterion passed **527/530**, with 0 raw failures, 3 skips and 0 runtime errors. The 3 cases accepted by contract retain their Unknown verdicts.
 MII clean precision: **442/442**, with **110 explicit exclusions**. This is clean-corpus precision, not reference parity or site certification.
 Export verification authenticates the selected artifacts, unchanged validation/measurement inputs and retained input archives. Consumer guidance and evidence-verification tooling are compared separately; the original full inventory and measurement epoch remain unchanged. This does not verify a built runtime or installed profile packages, replay validation, or create a fresh measurement.
 The mandatory release check recomputes the saved SDK outcomes and all separate reference contracts under an identical candidate content inventory. It retains the original measurement epoch and explicitly reports freshlyMeasured=false. Live R4 profile caches and imported terminology are not reloaded or claimed identical by the replay; Unknown membership remains unknown.
@@ -329,38 +331,13 @@ The selection records the oracle and available provenance for each historical la
 
 ## 0.8.0 Publication Record — 6 October 2026
 
-[Validator 0.8.0](https://www.npmjs.com/package/@records-fhir/validator/v/0.8.0)
-and [validation-types 0.1.13](https://www.npmjs.com/package/@records-fhir/validation-types/v/0.1.13)
-were published from monorepo source
-`25f74670af7bd54b82ce668094c4bb79ee1c76fa`. The
-[public release](https://github.com/medvertical/records-fhir-validator/releases/tag/validator-v0.8.0)
-and tags `validator-v0.8.0`, `v0.8.0`, and `v0`
-identify generated commit `2c6e342bd1828565b52c3c56833a4854f9edc2a7`.
+[Validator 0.8.0](https://www.npmjs.com/package/@records-fhir/validator/v/0.8.0) and [validation-types 0.1.13](https://www.npmjs.com/package/@records-fhir/validation-types/v/0.1.13) were published from monorepo source `25f74670af7bd54b82ce668094c4bb79ee1c76fa`. The [public release](https://github.com/medvertical/records-fhir-validator/releases/tag/validator-v0.8.0) and tags `validator-v0.8.0`, `v0.8.0`, and `v0` identify generated commit `2c6e342bd1828565b52c3c56833a4854f9edc2a7`.
 
-The offline R4 lane records **387/390 raw passes** at the unchanged 0.7
-threshold, with zero skips or runtime errors. **390/390 bounded acceptance**
-includes three independently checked contracts with three preserved Unknown
-boundaries. MII clean-corpus precision is **442/442 with 110 explicit exclusions**.
-The separate General R4 gate records **185/186**, with no exclusions and its
-original 99% threshold. These results do not establish universal HAPI/MII parity.
+The offline R4 lane records **387/390 raw passes** at the unchanged 0.7 threshold, with zero skips or runtime errors. **390/390 bounded acceptance** includes three independently checked contracts with three preserved Unknown boundaries. MII clean-corpus precision is **442/442 with 110 explicit exclusions**. The separate General R4 gate records **185/186**, with no exclusions and its original 99% threshold. These results do not establish universal HAPI/MII parity.
 
-The separate live lane records **385 passes, 2 failures and 3 national SNOMED
-skips**, with zero runtime errors. Offline acceptance contracts are not applied
-to those live comparisons. Seven isolated publication quality gates passed with
-zero network attempts using authenticated finite original package stores and
-disabled downloads. Earlier reports that allowed home-directory FHIR cache
-fallback retain that limitation; finite stores do not prove a complete
-terminology dependency graph.
+The separate live lane records **385 passes, 2 failures and 3 national SNOMED skips**, with zero runtime errors. Offline acceptance contracts are not applied to those live comparisons. Seven isolated publication quality gates passed with zero network attempts using authenticated finite original package stores and disabled downloads. Earlier reports that allowed home-directory FHIR cache fallback retain that limitation; finite stores do not prove a complete terminology dependency graph.
 
-As of this date, the initial [public CI](https://github.com/medvertical/records-fhir-validator/actions/runs/37430716971)
-failed **13 of 6,737 tests** because four original FHIR Core definitions were
-missing from the test setup. The repaired cold export passes
-**6,737/6,737 tests in 632 files without skips**, typecheck, build, packaged-consumer
-smoke and the boundary audit.
-Its targeted development-lock refresh records zero npm audit vulnerabilities.
-This local pass is separate from public CI on the actual development commit. The CI
-badge tracks the development branch. Immutable release tags retain the original
-published snapshot.
+As of this date, the initial [public CI](https://github.com/medvertical/records-fhir-validator/actions/runs/37430716971) failed **13 of 6,737 tests** because four original FHIR Core definitions were missing from the test setup. The repaired cold export passes **6,737/6,737 tests in 632 files without skips**, typecheck, build, packaged-consumer smoke and the boundary audit. Its targeted development-lock refresh records zero npm audit vulnerabilities. This local pass is separate from public CI on the actual development commit. The CI badge tracks the development branch. Immutable release tags retain the original published snapshot.
 
 ## Examples
 
@@ -395,7 +372,7 @@ Apache-2.0 for the validator packages unless a package-level notice states other
 
 ## Running the exported tests
 
-Repository development uses Node.js 20.19 or later in the current Node 20 LTS line and `npm@11.19.0`. CI installs the same npm version before resolving the workspaces.
+Repository development uses Node.js 22.12 or later in the current Node 22 LTS line and `npm@11.19.0`. CI installs the same npm version before resolving the workspaces.
 
 ```bash
 npm install --global npm@11.19.0
@@ -405,6 +382,6 @@ npm test
 
 These commands execute every portable package unit test against the workspace source.
 Test startup authenticates the included partial CC0 FHIR R4 Core fixtures and copies them into a fresh repository-owned test store. Tests use this store through `FHIR_PACKAGE_CACHE_PATH`, independently of the developer's FHIR cache. [tests/fixtures/fhir-packages/manifest.json](./tests/fixtures/fhir-packages/manifest.json) records the original files, hashes and scope. The fixture store is finite and used only by tests. No fixture downloads occur.
-The published SDK and CLI retain their declared Node.js 20.0 minimum.
+The published SDK and CLI retain their declared Node.js 22.0 minimum.
 The exact test scope is recorded in [tests/test-scope.json](./tests/test-scope.json).
 The explicitly listed integration tests remain in the Records monorepo's profile-contract lane, with their original assertions and fixture identities. They use profile, terminology or corpus inputs held in that repository. Portable controls cover Quantity bindings, filesystem lookup, issue anchors and expression cache behavior.

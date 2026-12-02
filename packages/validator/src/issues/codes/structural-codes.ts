@@ -127,6 +127,11 @@ export const StructuralCodes = {
         severity: 'warning',
         description: 'String value contains control characters that are illegal in the XML version of FHIR',
     },
+    'markdown-embedded-html': {
+        aspect: 'structural',
+        severity: 'warning',
+        description: 'Markdown value contains unescaped content that appears to be an embedded HTML tag',
+    },
     'structural-validation-error': {
         aspect: 'structural',
         severity: 'warning',

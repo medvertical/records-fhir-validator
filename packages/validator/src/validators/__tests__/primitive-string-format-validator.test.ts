@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { validatePrimitiveStringFormat } from '../primitive-string-format-validator';
+import { withMarkdownValidationPolicy } from '../markdown-embedded-html-rules';
 
 describe('validatePrimitiveStringFormat string whitespace lint', () => {
   it('warns when a string value has leading or trailing whitespace', () => {
@@ -78,5 +79,38 @@ describe('validatePrimitiveStringFormat dates', () => {
     ['2020-01-01T10:00:00Z', 'instant'],
   ])('accepts %s as a %s', (value, type) => {
     expect(validatePrimitiveStringFormat(value, type, 'Observation.x')).toBeNull();
+  });
+});
+
+describe('validatePrimitiveStringFormat markdown embedded HTML (FHIR-38714)', () => {
+  it('warns on unescaped HTML-like tags in markdown', () => {
+    expect(validatePrimitiveStringFormat('<resource type>\\<id>', 'markdown', 'Communication.note[0].text'))
+      .toMatchObject({
+        code: 'markdown-embedded-html',
+        severity: 'warning',
+        path: 'Communication.note[0].text',
+      });
+    expect(validatePrimitiveStringFormat('See <p>details</p>', 'markdown', 'Communication.note[0].text'))
+      .toMatchObject({ code: 'markdown-embedded-html', severity: 'warning' });
+  });
+
+  it('ignores tags inside inline code or fenced code blocks and autolinks', () => {
+    expect(validatePrimitiveStringFormat('Use `<tag>` inline', 'markdown', 'Communication.note[0].text')).toBeNull();
+    expect(validatePrimitiveStringFormat('```\n<div>ok</div>\n```', 'markdown', 'Communication.note[0].text')).toBeNull();
+    expect(validatePrimitiveStringFormat('See <https://example.org>', 'markdown', 'Communication.note[0].text')).toBeNull();
+    expect(validatePrimitiveStringFormat('x < y and y > z', 'markdown', 'Communication.note[0].text')).toBeNull();
+  });
+
+  it('upgrades embedded HTML in markdown to an error when allowHtml is false', () => {
+    const issue = withMarkdownValidationPolicy({ allowHtml: false }, () =>
+      validatePrimitiveStringFormat('<resource type>\\<id>', 'markdown', 'Communication.note[0].text'),
+    );
+    expect(issue).toMatchObject({
+      code: 'markdown-embedded-html',
+      severity: 'error',
+      path: 'Communication.note[0].text',
+    });
+    expect(validatePrimitiveStringFormat('<resource type>\\<id>', 'markdown', 'Communication.note[0].text'))
+      .toMatchObject({ code: 'markdown-embedded-html', severity: 'warning' });
   });
 });

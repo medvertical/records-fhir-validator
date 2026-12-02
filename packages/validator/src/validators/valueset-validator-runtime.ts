@@ -74,7 +74,7 @@ export class ValueSetValidatorRuntime {
     return this.state.bindingResolutionEvidence;
   }
 
-  setResolutionConfig(config: Partial<TerminologyResolutionConfig>): void {
+  setResolutionConfig(config: Partial<import('../terminology/terminology-provider.js').TerminologyResolutionWithProviderConfig>): void {
     const { config: resolutionConfig, changed } = this.state.updateResolutionConfig(config);
     if (!changed) return;
     this.apiClient.setConfig(resolutionConfig);

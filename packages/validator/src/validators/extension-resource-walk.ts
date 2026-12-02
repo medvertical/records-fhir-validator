@@ -1,5 +1,5 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
-import type { ExtensionUsageSite, NormalizedExtensionContext } from './extension-context-matching.js';
+import type { ExtensionUsageSite, ExtensionVersionRestriction, NormalizedExtensionContext } from './extension-context-matching.js';
 import type { ExtensionValidationContext } from './extension-types.js';
 import { ProfileReferenceUnavailableError, profileReferenceUnavailableIssue } from '../core/profile-reference-authority.js';
 import { KNOWN_FHIR_RESOURCE_TYPES } from '../reference/reference-resource-types.js';
@@ -7,18 +7,23 @@ import type { StructureDefinition } from '../core/structure-definition-types.js'
 import { isFhirResource } from '../core/fhir-resource.js';
 import { unprofiledResourceDefinition } from './extension-embedded-resource-scope.js';
 import { validateUniversalExtensionRules } from './extension-universal-rules.js';
+import type { FhirReleaseFamily } from './version-specific-use.js';
 
 export interface ExtensionResourceWalkOptions {
   resolveResourceScope?(resource: Record<string, unknown> & { resourceType: string }, path: string): Promise<ExtensionResourceWalkScope>;
   maxNestedExtensionDepth: number;
   resolveExtensionUrl(
     url: string,
-    fhirVersion: 'R4' | 'R5' | 'R6',
+    fhirVersion: FhirReleaseFamily,
   ): Promise<'resolvable' | 'unresolvable' | 'undetermined'>;
   getDeclaredContexts(
     url: string,
-    fhirVersion: 'R4' | 'R5' | 'R6',
+    fhirVersion: FhirReleaseFamily,
   ): Promise<NormalizedExtensionContext[] | null>;
+  getVersionRestriction?(
+    url: string,
+    fhirVersion: FhirReleaseFamily,
+  ): Promise<ExtensionVersionRestriction | null>;
   resolveLogicalPaths?(site: ExtensionUsageSite): Promise<readonly string[] | null>;
   validateAgainstDefinition?(
     extension: Record<string, unknown>,
@@ -125,6 +130,7 @@ export async function walkResourceExtensions(
           maxNestedExtensionDepth: scope.options.maxNestedExtensionDepth,
           resolveExtensionUrl: scope.options.resolveExtensionUrl,
           getDeclaredContexts: scope.options.getDeclaredContexts,
+          getVersionRestriction: scope.options.getVersionRestriction,
           resolveLogicalPaths: scope.options.resolveLogicalPaths,
           validateAgainstDefinition: scope.options.validateAgainstDefinition,
           site: attachmentSite,

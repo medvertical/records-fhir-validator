@@ -2,9 +2,11 @@ import { markValidationDependencyUnattested } from '../validation-dependency-sna
 import { observeLiveConformanceInput } from '../core/profile-conformance-reuse.js';
 import {
   dispatchTerminologyApi,
+  hasTerminologyApiHost,
   type RemoteValueSetExpansionWithProvenance,
   type TerminologyApiOperations,
 } from './terminology-api-host-dispatch.js';
+import { getConfiguredTerminologyProvider } from '../terminology/terminology-provider.js';
 /**
  * HTTP client facade for terminology server operations.
  */
@@ -103,7 +105,8 @@ export class TerminologyApiClient implements TerminologyApiOperations {
 
   async expandValueSetResource(valueSetUrl: string): Promise<ValueSet | null> {
     const config = this.runtime.getConfig();
-    if (config.strategy === 'local-only' || !config.serverUrl || config.serverDelegation?.expandValueSets === false) return null;
+    const hasHostOrProvider = hasTerminologyApiHost() || Boolean(getConfiguredTerminologyProvider(config));
+    if (config.strategy === 'local-only' || (!config.serverUrl && !hasHostOrProvider) || config.serverDelegation?.expandValueSets === false) return null;
     markValidationDependencyUnattested('Online terminology does not attest an immutable dataset for this comparison.');
     observeLiveConformanceInput();
     const delegated = dispatchTerminologyApi('expandValueSetResource', config, this.cache?.sourceContexts.context(), [valueSetUrl]);

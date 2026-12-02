@@ -1,9 +1,9 @@
-import { promises as fs } from 'node:fs';
+import { promises as fs, type BigIntStats } from 'node:fs';
 import path from 'node:path';
 import { captureValidationDependency, PROFILE_REFERENCE_FALLBACK_INVENTORY } from '../validation-dependency-snapshot.js';
 import { preparedMetadataKey } from '../validation-dependency-encoding.js';
 import { requirePreparedPackageCatalogVerification } from './package-catalog-preparation.js';
-import { readStablePackageFile } from '../package/package-file-read-authority.js';
+import { packageFileSignature, readStablePackageFile } from '../package/package-file-read-authority.js';
 import { readProfileFileResult } from './sd-loader-package-profile-reader.js';
 import { readFallbackInventory, type ProfileDescriptor } from './profile-reference-fallback-catalog.js';
 import { profileMatchesCanonical } from './sd-loader-profile-identity.js';
@@ -19,8 +19,29 @@ export type PackageReference = { status: 'found'; profile: StructureDefinition; 
   | { status: 'absent' } | { status: 'unavailable'; cause: string };
 interface ProfileIdentity { resourceType: 'StructureDefinition'; url: string; version?: string; fhirVersion?: unknown }
 interface IndexDeclaration { resourceType: string; url?: string; filename?: string; version?: string }
-type PackageIndex = { status: 'read'; files: IndexDeclaration[]; boundary: string } | { status: 'absent'; boundary: string }
-  | { status: 'unavailable'; cause: string };
+type ReadPackageIndex = { status: 'read'; files: IndexDeclaration[]; boundary: string };
+type AbsentPackageIndex = { status: 'absent'; boundary: string };
+type PackageIndex = ReadPackageIndex | AbsentPackageIndex | { status: 'unavailable'; cause: string };
+type DeclarationsByUrl = ReadonlyMap<string, readonly IndexDeclaration[]>;
+type ResolvedIndex = { index: PackageIndex; byUrl?: DeclarationsByUrl };
+type CachedIndexEntry =
+  | { status: 'read'; index: ReadPackageIndex; byUrl: DeclarationsByUrl; boundary: string;
+    directorySignature: string; fileSignature: string; bytes: number }
+  | { status: 'absent'; index: AbsentPackageIndex; boundary: string; directorySignature: string; bytes: number };
+
+const MAX_INDEX_FILE_BYTES = 8 * 1024 * 1024;
+const MAX_INDEX_CACHE_BYTES = 64 * 1024 * 1024;
+const MAX_INDEX_CACHE_ENTRIES = 256;
+const ABSENT_INDEX_CACHE_BYTES = 256;
+const indexCache = new Map<string, CachedIndexEntry>();
+const indexedDeclarationsByPackageIndex = new WeakMap<ReadPackageIndex, DeclarationsByUrl>();
+let indexCacheBytes = 0;
+let indexCacheGeneration = 0;
+
+export function clearProfileReferencePackageIndexCache(): void {
+  indexCacheGeneration++;
+  indexCache.clear(); indexCacheBytes = 0;
+}
 
 function capture<T>(operation: string, directory: string, read: () => Promise<T>, owner?: ProfileReferenceCaptureOwner) {
   return captureValidationDependency('profile', operation, path.resolve(directory), read, owner?.reuseScope, owner?.currentScope);
@@ -41,13 +62,17 @@ export async function readPackageReference(
   }
   const requested = parseProfileCanonical(canonical);
   if (!requested) return { status: 'unavailable', cause: 'identity-mismatch' };
-  const index = await capture('profile-reference-package-index', directory, () => readIndex(directory), owner);
+  let capturedByUrl: DeclarationsByUrl | undefined;
+  const index = await capture('profile-reference-package-index', directory, async () => {
+    const resolved = await readIndexEntry(directory);
+    capturedByUrl = resolved.byUrl;
+    return resolved.index;
+  }, owner);
   if (index.status === 'unavailable') return index;
   if ((expectedBoundary !== undefined && index.boundary !== expectedBoundary) || !(await matchesBoundary(directory, index.boundary))) {
     return { status: 'unavailable', cause: 'source-changed' };
   }
-  const declared = index.status === 'read' ? index.files.filter(item =>
-    item.resourceType === 'StructureDefinition' && item.url === requested.canonical) : [];
+  const declared = index.status === 'read' ? lookupDeclaredProfiles(index, requested.canonical, capturedByUrl) : [];
   const result = declared.length ? await readIndexedReference(directory, declared, canonical, family, index.boundary, identityOnly)
     : await readFallbackReference(directory, canonical, family, owner, index.boundary, identityOnly);
   if (result.status !== 'absent' || !examples) return result;
@@ -58,31 +83,156 @@ export async function readPackageReference(
   return nested.status === 'found' ? { ...nested, filename: path.join('example', nested.filename) } : nested;
 }
 
-async function readIndex(directory: string): Promise<PackageIndex> {
-  let boundary: string | undefined;
+function lookupDeclaredProfiles(
+  index: ReadPackageIndex, canonical: string, capturedByUrl?: DeclarationsByUrl,
+): readonly IndexDeclaration[] {
+  const byUrl = capturedByUrl ?? indexedDeclarationsByPackageIndex.get(index);
+  if (byUrl) return byUrl.get(canonical) ?? [];
+  return index.files.filter(item => item.resourceType === 'StructureDefinition' && item.url === canonical);
+}
+
+async function readIndexEntry(directory: string): Promise<ResolvedIndex> {
+  const generation = indexCacheGeneration;
+  const key = path.resolve(directory);
+  const existing = indexCache.get(key);
+  if (existing && await matchesCachedIndex(directory, existing) && generation === indexCacheGeneration) {
+    indexCache.delete(key); indexCache.set(key, existing);
+    return existing.status === 'read' ? { index: existing.index, byUrl: existing.byUrl } : { index: existing.index };
+  }
+  if (existing && indexCache.get(key) === existing) discardIndexCacheEntry(key);
+  return readAndCacheIndex(directory, key, generation);
+}
+
+async function readAndCacheIndex(directory: string, key: string, generation: number): Promise<ResolvedIndex> {
   try {
-    boundary = await fs.realpath(directory);
-    const read = await readStablePackageFile(directory, '.index.json', 8 * 1024 * 1024, boundary);
-    if (read.status === 'absent') return { status: 'absent', boundary: read.boundary };
-    if (read.status !== 'read') return { status: 'unavailable',
-      cause: read.cause === 'resource-too-large' ? 'index-unreadable' : read.cause };
-    const bytes = read.bytes;
-    const index: unknown = JSON.parse(bytes.toString('utf8'));
-    if (!isRecord(index) || !Array.isArray(index.files)) return { status: 'unavailable', cause: 'index-unreadable' };
-    const files: IndexDeclaration[] = [];
-    for (const item of index.files) {
-      if (!isRecord(item) || typeof item.resourceType !== 'string') return { status: 'unavailable', cause: 'index-unreadable' };
-      files.push({ resourceType: item.resourceType,
-        ...(typeof item.url === 'string' ? { url: item.url } : {}),
-        ...(typeof item.filename === 'string' && item.filename ? { filename: item.filename } : {}),
-        ...(typeof item.version === 'string' ? { version: item.version } : {}) });
+    const boundary = await fs.realpath(directory);
+    const ownerBefore = await readDirectoryStats(boundary);
+    const read = await readStablePackageFile(directory, '.index.json', MAX_INDEX_FILE_BYTES, boundary);
+    if (read.status === 'absent') {
+      const stability = await verifyDirectoryStability(directory, read.boundary, ownerBefore);
+      if (stability === 'changed') return { index: { status: 'unavailable', cause: 'source-changed' } };
+      const absentIndex: AbsentPackageIndex = Object.freeze({ status: 'absent', boundary: read.boundary });
+      if (stability === 'stable' && generation === indexCacheGeneration) {
+        retainIndexCacheEntry(key, { status: 'absent', index: absentIndex, boundary: read.boundary,
+          directorySignature: formatDirectorySignature(read.boundary, ownerBefore), bytes: ABSENT_INDEX_CACHE_BYTES });
+      }
+      return { index: absentIndex };
     }
-    return { status: 'read', files, boundary };
-  } catch { return { status: 'unavailable', cause: 'index-unreadable' }; }
+    if (read.status !== 'read') {
+      return { index: { status: 'unavailable', cause: read.cause === 'resource-too-large' ? 'index-unreadable' : read.cause } };
+    }
+    const parsed = parsePackageIndexBytes(read.bytes, read.boundary);
+    if (!parsed) return { index: { status: 'unavailable', cause: 'index-unreadable' } };
+    const stability = await verifyDirectoryStability(directory, read.boundary, ownerBefore);
+    if (stability === 'changed') return { index: { status: 'unavailable', cause: 'source-changed' } };
+    if (stability === 'stable' && generation === indexCacheGeneration) {
+      retainIndexCacheEntry(key, { status: 'read', index: parsed.index, byUrl: parsed.byUrl, boundary: read.boundary,
+        directorySignature: formatDirectorySignature(read.boundary, ownerBefore), fileSignature: read.signature,
+        bytes: Math.max(ABSENT_INDEX_CACHE_BYTES, read.bytes.length) });
+    }
+    return parsed;
+  } catch { return { index: { status: 'unavailable', cause: 'index-unreadable' } }; }
+}
+
+function parsePackageIndexBytes(bytes: Buffer, boundary: string): { index: ReadPackageIndex; byUrl: DeclarationsByUrl } | null {
+  const parsed: unknown = JSON.parse(bytes.toString('utf8'));
+  if (!isRecord(parsed) || !Array.isArray(parsed.files)) return null;
+  const files: IndexDeclaration[] = [];
+  const byUrl = new Map<string, IndexDeclaration[]>();
+  for (const item of parsed.files) {
+    if (!isRecord(item) || typeof item.resourceType !== 'string') return null;
+    const declaration: IndexDeclaration = Object.freeze({ resourceType: item.resourceType,
+      ...(typeof item.url === 'string' ? { url: item.url } : {}),
+      ...(typeof item.filename === 'string' && item.filename ? { filename: item.filename } : {}),
+      ...(typeof item.version === 'string' ? { version: item.version } : {}) });
+    files.push(declaration);
+    if (declaration.resourceType === 'StructureDefinition' && declaration.url !== undefined) {
+      const list = byUrl.get(declaration.url);
+      if (list) list.push(declaration);
+      else byUrl.set(declaration.url, [declaration]);
+    }
+  }
+  for (const list of byUrl.values()) Object.freeze(list);
+  Object.freeze(files);
+  const index: ReadPackageIndex = Object.freeze({ status: 'read', files, boundary });
+  indexedDeclarationsByPackageIndex.set(index, byUrl);
+  return { index, byUrl };
+}
+
+async function matchesCachedIndex(directory: string, entry: CachedIndexEntry): Promise<boolean> {
+  try {
+    const boundary = await fs.realpath(directory);
+    if (boundary !== entry.boundary) return false;
+    const candidate = path.join(boundary, '.index.json');
+    const [dirStats, leafMatches] = await Promise.all([
+      readDirectoryStats(boundary),
+      entry.status === 'absent' ? isAbsentLeaf(candidate) : matchesIndexFile(boundary, candidate, entry.fileSignature),
+    ]);
+    if (!leafMatches || formatDirectorySignature(boundary, dirStats) !== entry.directorySignature) return false;
+    const [currentBoundary, currentDirStats] = await Promise.all([fs.realpath(directory), readDirectoryStats(boundary)]);
+    return currentBoundary === boundary && formatDirectorySignature(boundary, currentDirStats) === entry.directorySignature;
+  } catch { return false; }
+}
+
+async function matchesIndexFile(boundary: string, candidate: string, expectedSignature: string): Promise<boolean> {
+  const linkStats = await fs.lstat(candidate, { bigint: true });
+  if (linkStats.isFile()) return packageFileSignature(candidate, linkStats) === expectedSignature;
+  if (!linkStats.isSymbolicLink()) return false;
+  const resolved = await fs.realpath(candidate);
+  if (!isWithinBoundary(boundary, resolved)) return false;
+  const targetStats = await fs.stat(resolved, { bigint: true });
+  return targetStats.isFile() && packageFileSignature(resolved, targetStats) === expectedSignature;
+}
+
+async function isAbsentLeaf(candidate: string): Promise<boolean> {
+  try { await fs.lstat(candidate); return false; }
+  catch (error: unknown) { if (isRecord(error) && error.code === 'ENOENT') return true; throw error; }
+}
+
+async function readDirectoryStats(directory: string): Promise<BigIntStats> {
+  const stats = await fs.stat(directory, { bigint: true });
+  if (!stats.isDirectory()) throw new Error('Package source is not a directory');
+  return stats;
+}
+
+function formatDirectorySignature(directory: string, stats: BigIntStats): string {
+  return `${directory}:${stats.dev}:${stats.ino}:${stats.mtimeNs}:${stats.ctimeNs}`;
+}
+
+async function verifyDirectoryStability(
+  directory: string, boundary: string, ownerBefore: BigIntStats,
+): Promise<'stable' | 'mtime-changed' | 'changed'> {
+  try {
+    const [currentBoundary, ownerAfter] = await Promise.all([fs.realpath(directory), readDirectoryStats(boundary)]);
+    if (currentBoundary !== boundary || ownerAfter.dev !== ownerBefore.dev || ownerAfter.ino !== ownerBefore.ino) return 'changed';
+    return ownerAfter.mtimeNs === ownerBefore.mtimeNs && ownerAfter.ctimeNs === ownerBefore.ctimeNs ? 'stable' : 'mtime-changed';
+  } catch { return 'changed'; }
+}
+
+function retainIndexCacheEntry(key: string, entry: CachedIndexEntry): void {
+  if (entry.bytes > MAX_INDEX_CACHE_BYTES) return;
+  discardIndexCacheEntry(key);
+  while (indexCacheBytes + entry.bytes > MAX_INDEX_CACHE_BYTES || indexCache.size >= MAX_INDEX_CACHE_ENTRIES) {
+    const oldest = indexCache.keys().next().value;
+    if (oldest === undefined) break;
+    discardIndexCacheEntry(oldest);
+  }
+  indexCache.set(key, entry); indexCacheBytes += entry.bytes;
+}
+
+function discardIndexCacheEntry(key: string): void {
+  const previous = indexCache.get(key);
+  if (!previous) return;
+  indexCache.delete(key); indexCacheBytes -= previous.bytes;
+}
+
+function isWithinBoundary(boundary: string, target: string): boolean {
+  const relative = path.relative(boundary, target);
+  return Boolean(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
 async function readIndexedReference(
-  directory: string, declarations: IndexDeclaration[], canonical: string, family: FhirVersionFamily, expectedBoundary?: string, identityOnly = false,
+  directory: string, declarations: readonly IndexDeclaration[], canonical: string, family: FhirVersionFamily, expectedBoundary?: string, identityOnly = false,
 ): Promise<PackageReference> {
   let selected: { sd: StructureDefinition; filename: string } | null = null;
   for (const declaration of declarations) {
@@ -133,10 +283,7 @@ async function readExampleDirectory(directory: string): Promise<{ status: 'found
   try {
     if (!(await fs.stat(folder)).isDirectory()) return { status: 'unavailable', cause: 'package-unreadable' };
     const boundary = await fs.realpath(directory), example = await fs.realpath(folder);
-    const relative = path.relative(boundary, example);
-    if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
-      return { status: 'unavailable', cause: 'unsafe-file' };
-    }
+    if (!isWithinBoundary(boundary, example)) return { status: 'unavailable', cause: 'unsafe-file' };
     return { status: 'found', directory: folder, rootBoundary: boundary, boundary: example };
   } catch (error: unknown) {
     return isRecord(error) && error.code === 'ENOENT' ? { status: 'absent' }

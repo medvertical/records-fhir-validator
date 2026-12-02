@@ -11,6 +11,7 @@ import { validateBundleCompositionTargets } from './bundle-composition-target-va
 import { getDeclaredProfiles } from './declared-profile-utils.js';
 import type { SupportingResourceRegistry } from './supporting-resource-registry.js';
 import { getImplementationGuideGlobalProfile } from './implementation-guide-conformance.js';
+import { carryPatientNarrativeOrigins } from './patient-narrative-issue-reconciliation.js';
 import {
   createBundleEntryValidationFailureIssue,
   mapBundleEntryIssues,
@@ -47,6 +48,7 @@ export async function validateBundleEntryResources(
   deps: BundleEntryValidationDeps,
 ): Promise<ValidationIssue[]> {
   const out: ValidationIssue[] = [];
+  const originSources: ValidationIssue[][] = [];
   const childResults: BundleDocumentContextChildResult[] = [];
   const entries = Array.isArray(bundle.entry) ? bundle.entry : [];
   if (entries.length === 0) return out;
@@ -87,16 +89,21 @@ export async function validateBundleEntryResources(
           validateProfile: p => deps.validateResource(entryResource, p, fhirVersion, false),
         });
         profileUrl = outcome.profileUrl;
+        originSources.push(outcome.issues);
         entryIssues.push(...outcome.issues);
       } else {
         const profiles = [...new Set([profileUrl, ...getDeclaredProfiles(entryResource)])];
         for (const [index, profile] of profiles.entries()) {
-          entryIssues.push(...await deps.validateResource(entryResource, profile, fhirVersion, index > 0));
+          const profileIssues = await deps.validateResource(entryResource, profile, fhirVersion, index > 0);
+          originSources.push(profileIssues);
+          entryIssues.push(...profileIssues);
         }
       }
       entryIssues.push(...deps.structuralExecutor.validateResourceIdAndArrays(entryResource, undefined, { enclosingBundle: bundle }));
       if (entryResource.resourceType === 'Bundle' && recursionDepth + 1 < deps.maxDepth) {
-        entryIssues.push(...(await deps.validateNestedBundleEntries(entryResource, fhirVersion, recursionDepth + 1)));
+        const nestedIssues = await deps.validateNestedBundleEntries(entryResource, fhirVersion, recursionDepth + 1);
+        originSources.push(nestedIssues);
+        entryIssues.push(...nestedIssues);
       }
     } catch {
       const failureIssue = createBundleEntryValidationFailureIssue(i, entryResource.resourceType);
@@ -149,13 +156,14 @@ export async function validateBundleEntryResources(
     return { issues, resourceType: structureDef?.type, value: issues };
   });
   for (const { child, assessment } of additional) {
+    originSources.push(assessment.issues);
     out.push(...mapBundleEntryIssues(assessment.issues, {
       entryIndex: child.index, resourceType: child.resourceType,
       resourceId: typeof child.entryResource.id === 'string' ? child.entryResource.id : undefined,
     }).parentIssues);
   }
   out.push(...buildBundleDocumentContextIssues(bundle, childResults, bundleStructureDef));
-  return out;
+  return carryPatientNarrativeOrigins(originSources, out);
 }
 
 function getDeclaredProfile(resource: Record<string, unknown>): string | undefined {

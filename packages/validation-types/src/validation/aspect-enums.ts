@@ -14,6 +14,7 @@ export type ValidationAspectType = typeof ValidationAspect[keyof typeof Validati
 
 // Severity enum
 export const ValidationSeverity = {
+  FATAL: 'fatal',
   ERROR: 'error',
   WARNING: 'warning',
   INFORMATION: 'information',

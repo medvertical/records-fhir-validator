@@ -118,12 +118,28 @@ export function copyPreparedProfileDefinition(profile: StructureDefinition, basi
     copyProfilePackageProvenance(profile, copy);
     return copy;
   }
-  const copy = copyReferenceDeclarations(profile);
+  const { copy, originalRefs, copiedRefs } = copyReferenceDeclarations(profile);
   copyProfilePackageProvenance(profile, copy);
-  copyNestedElementProfileSources(profile, copy, copySource);
+  for (let i = 0; i < originalRefs.length; i++) {
+    copyElementTypeProfileSource(originalRefs[i], copiedRefs[i], copySource);
+    copyElementTypeTargetProfileSource(originalRefs[i], copiedRefs[i], copySource);
+  }
   copyPreparedProfileRules(profile, copy);
-  remember(copy, view.bodyHash, view.bytes);
+  remember(copy, view.bodyHash, view.bytes, copiedRefs);
   if (basis) leases.set(copy, basis);
+  return copy;
+}
+
+/** Freeze a prepared definition so sealed O(1) view checks and read-only sharing avoid deep clones. */
+export function sealPreparedProfileDefinition(profile: StructureDefinition, basis?: object): StructureDefinition {
+  const view = definitionView(profile);
+  if (!view) return profile;
+  if (Object.isFrozen(profile) && basis === undefined) {
+    view.sealed = true;
+    return profile;
+  }
+  const copy = Object.freeze(copyPreparedProfileDefinition(profile, basis));
+  views.get(copy)!.sealed = true;
   return copy;
 }
 
@@ -159,6 +175,7 @@ function ownDefinition(profile: StructureDefinition, verifiedEncoding?: Buffer):
     if (existing) {
       const copy = copyPreparedProfileDefinition(profile);
       Object.freeze(copy);
+      views.get(copy)!.sealed = true;
       return copy;
     }
     const encoded = verifiedEncoding ?? encodeDefinitionMetadata(profile);
@@ -189,8 +206,8 @@ function definitionView(profile: StructureDefinition): DefinitionView | undefine
     ? view : undefined;
 }
 
-function remember(profile: StructureDefinition, bodyHash: string, bytes: number): void {
-  views.set(profile, { bodyHash, bytes, fields: Object.entries(profile), references: definitionReferences(profile) ?? [],
+function remember(profile: StructureDefinition, bodyHash: string, bytes: number, references?: ElementType[]): void {
+  views.set(profile, { bodyHash, bytes, fields: Object.entries(profile), references: references ?? definitionReferences(profile) ?? [],
     sealed: Object.isFrozen(profile) });
 }
 
@@ -209,26 +226,38 @@ function copySource(source: ProfileReferenceSource): ProfileReferenceSource {
   return Object.freeze(copy);
 }
 
-function copyReferenceDeclarations(profile: StructureDefinition): StructureDefinition {
+function copyReferenceDeclarations(profile: StructureDefinition): {
+  copy: StructureDefinition;
+  originalRefs: ElementType[];
+  copiedRefs: ElementType[];
+} {
   const copy = { ...profile };
+  const originalRefs: ElementType[] = [];
+  const copiedRefs: ElementType[] = [];
   for (const section of ['snapshot', 'differential'] as const) {
-    if (!profile[section]?.element) continue;
-    const elements = profile[section]!.element.map(element => {
-      if (!element.type?.some(type => type.profile?.length || type.targetProfile?.length)) return element;
+    const sectionElements = profile[section]?.element;
+    if (!sectionElements) continue;
+    let elements: ElementDefinition[] | undefined;
+    for (let i = 0; i < sectionElements.length; i++) {
+      const element = sectionElements[i];
+      if (!element.type?.some(type => type.profile?.length || type.targetProfile?.length)) continue;
+      if (!elements) elements = sectionElements.slice();
       const elementCopy: ElementDefinition = { ...element, type: element.type.map(type => {
         if (!type.profile?.length && !type.targetProfile?.length) return type;
         const typeCopy = { ...type };
-        copyElementTypeProfileSource(type, typeCopy);
-        copyElementTypeTargetProfileSource(type, typeCopy);
+        originalRefs.push(type);
+        copiedRefs.push(typeCopy);
         return Object.freeze(typeCopy);
       }) };
       Object.freeze(elementCopy.type);
-      return Object.freeze(elementCopy);
-    });
-    Object.freeze(elements);
-    copy[section] = Object.freeze({ ...profile[section], element: elements });
+      elements[i] = Object.freeze(elementCopy);
+    }
+    if (elements) {
+      Object.freeze(elements);
+      copy[section] = Object.freeze({ ...profile[section], element: elements });
+    }
   }
-  return copy;
+  return { copy, originalRefs, copiedRefs };
 }
 
 function freezeDefinition(value: unknown, visited = new WeakSet<object>()): void {

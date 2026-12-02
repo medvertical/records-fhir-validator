@@ -8,6 +8,8 @@ const GROUP_SD = {
   resourceType: 'StructureDefinition',
   url: 'http://hl7.org/fhir/StructureDefinition/Group',
   type: 'Group',
+  derivation: 'specialization',
+  baseDefinition: 'http://hl7.org/fhir/StructureDefinition/DomainResource',
   snapshot: {
     element: [
       {
@@ -70,11 +72,7 @@ describe('validateChoiceTypeProperties', () => {
     expect(issues.filter(i => i.code === 'structural-cardinality-min')).toHaveLength(0);
   });
 
-  it('does NOT flag wrong-suffix cases (valueInteger) — handled by type-mismatch', () => {
-    // Scoping decision: the existing `structural-type-mismatch` already
-    // flags wrong-type suffix cases. Firing this validator too would
-    // regress profile-restricted tests where a valid FHIR suffix is
-    // disallowed only by the profile.
+  it('flags wrong-suffix cases (valueInteger) on base SD and emits min=1 when required', () => {
     const resource = {
       resourceType: 'Group',
       type: 'person',
@@ -84,9 +82,30 @@ describe('validateChoiceTypeProperties', () => {
       ],
     };
     const issues = validateChoiceTypeProperties(resource, GROUP_SD);
-    expect(
-      issues.filter(i => i.code === 'structural-unknown-element'),
-    ).toHaveLength(0);
+    expect(issues).toContainEqual(expect.objectContaining({
+      code: 'structural-unknown-element',
+      severity: 'error',
+      path: 'Group.characteristic[0].valueInteger',
+    }));
+    expect(issues).toContainEqual(expect.objectContaining({
+      code: 'structural-cardinality-min',
+      severity: 'error',
+      path: 'Group.characteristic[0].value[x]',
+    }));
+  });
+
+  it('does NOT emit structural-unknown-element for wrong-suffix on a derived profile', () => {
+    const derivedSd = { ...GROUP_SD, derivation: 'constraint', baseDefinition: 'http://hl7.org/fhir/StructureDefinition/Group' };
+    const resource = {
+      resourceType: 'Group',
+      type: 'person',
+      membership: 'definitional',
+      characteristic: [
+        { code: { text: 'test' }, valueInteger: 1, exclude: false },
+      ],
+    };
+    const issues = validateChoiceTypeProperties(resource, derivedSd);
+    expect(issues.filter(i => i.code === 'structural-unknown-element')).toHaveLength(0);
   });
 
   it('accepts any valid-suffix form (valueBoolean / valueQuantity)', () => {

@@ -178,12 +178,17 @@ async function evaluateProfileConformance(
   sourceKey: string | undefined,
   recordFailures: (issues: ValidationIssue[]) => void,
 ): Promise<boolean | undefined> {
+  const terminologySnapshotSha256 = scope.sdLoader.getProfileResolutionContext?.()?.terminologySnapshotSha256;
   const question = scope.reuse && sourceKey
-    && !scope.sdLoader.getProfileResolutionContext?.()?.terminologySnapshotSha256
-    ? scope.reuse.question({ profileKey: JSON.stringify([profileUrl, sourceKey]), fhirVersion: scope.fhirVersion,
+    ? scope.reuse.question({
+      profileKey: terminologySnapshotSha256
+        ? JSON.stringify([profileUrl, sourceKey, terminologySnapshotSha256])
+        : JSON.stringify([profileUrl, sourceKey]),
+      fhirVersion: scope.fhirVersion,
       recursionDepth: scope.recursionDepth, resource, enclosingBundle: scope.enclosingBundle,
       containingResource: scope.containingResource, settings: scope.settings,
-      currentOwner: () => scope.sdLoader.getDependencyCaptureScope() })
+      currentOwner: () => scope.sdLoader.getDependencyCaptureScope(),
+    })
     : undefined;
   if (question?.completed !== undefined) {
     scope.throwIfStopped?.();

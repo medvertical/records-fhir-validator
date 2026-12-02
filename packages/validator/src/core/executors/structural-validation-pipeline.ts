@@ -6,7 +6,7 @@ import { validateAdditionalResourceDefinition } from './additional-resource-defi
 import { validateCanonicalTargetProfiles } from '../../validators/sd-meta-rules.js';
 import { validateSdContentReferenceProfiles } from '../../validators/content-reference-profile-validator.js';
 import type { LaunchContextMap } from '../../validators/questionnaire-sdc-expressions.js';
-import { validateChoiceTypeProperties } from '../../validators/choice-type-property-validator.js';
+import { mergeChoiceTypeIssues, validateChoiceTypeProperties } from '../../validators/choice-type-property-validator.js';
 import type { TerminologyResolutionConfig } from '../../validators/valueset-validator.js';
 import { ContentReferenceElementsCache } from '../content-reference-elements.js';
 import type { StructureDefinitionLoader } from '../structure-definition-loader.js';
@@ -146,22 +146,22 @@ export class StructuralValidationPipeline {
       fhirVersion || 'R4',
     ));
 
+    let resultIssues = issues;
     if (structureDef) {
-      const resourceTypeName = typeof resource.resourceType === 'string' ? resource.resourceType : '';
-      issues.push(...validateChoiceTypeProperties(resource, structureDef));
-      issues.push(...await validateAdditionalResourceDefinition(
+      resultIssues = mergeChoiceTypeIssues(resultIssues, validateChoiceTypeProperties(resource, structureDef));
+      resultIssues.push(...await validateAdditionalResourceDefinition(
         resource,
         structureDef,
-        resourceTypeName,
+        typeof resource.resourceType === 'string' ? resource.resourceType : '',
         fhirVersion || 'R4',
         this.sdLoader,
       ));
     }
 
-    issues.push(...await this.validateCompliesWith(resource, fhirVersion || 'R4'));
-    issues.push(...await validateCapabilityStatementSearchParams(resource, fhirVersion || 'R4'));
-    issues.push(...await validateSearchParameter(resource, fhirVersion || 'R4', this.sdLoader));
-    return issues;
+    resultIssues.push(...await this.validateCompliesWith(resource, fhirVersion || 'R4'));
+    resultIssues.push(...await validateCapabilityStatementSearchParams(resource, fhirVersion || 'R4'));
+    resultIssues.push(...await validateSearchParameter(resource, fhirVersion || 'R4', this.sdLoader));
+    return resultIssues;
   }
 
   async validateRequiredFields(

@@ -100,23 +100,32 @@ describe('actual defining package of inherited type profile expansion', () => {
     expect(value(await generator.generateSnapshot(selected))).toMatchObject({ fixedString: 'CHILD', min: 1 });
   });
   it('uses the same inferred legacy slice scope for selection and expansion', async () => {
-    const { selected, generator } = await fixture('override');
-    for (const child of selected.differential!.element) delete child.id;
-    expect(value(await generator.generateSnapshot(selected))).toMatchObject({ fixedString: 'CHILD', mustSupport: true });
+    const loaded = await fixture('override');
+    const selected: StructureDefinition = {
+      ...loaded.selected,
+      differential: {
+        ...loaded.selected.differential!,
+        element: loaded.selected.differential!.element.map(({ id: _id, ...rest }) => ({ ...rest })),
+      },
+    };
+    copyProfilePackageProvenance(loaded.selected, selected);
+    expect(value(await loaded.generator.generateSnapshot(selected))).toMatchObject({ fixedString: 'CHILD', mustSupport: true });
   });
   it('does not resolve an unused unavailable base reference after an explicit override', async () => {
     const { selected, generator } = await fixture('override', '1.0.4');
     expect(value(await generator.generateSnapshot(selected))).toMatchObject({ fixedString: 'CHILD' });
   });
   it('inherits the base definer when a differential repeats only the type code', async () => {
-    const { selected, generator } = await fixture();
+    const loaded = await fixture();
+    const selected = structuredClone(loaded.selected);
     selected.differential!.element[0].type = [{ code: 'Identifier' }];
-    expect(value(await generator.generateSnapshot(selected))).toMatchObject({ fixedString: 'BASE' });
+    expect(value(await loaded.generator.generateSnapshot(selected))).toMatchObject({ fixedString: 'BASE' });
   });
   it('expands an inherited profiled type when only its child is in the differential', async () => {
-    const { selected, generator } = await fixture();
+    const loaded = await fixture();
+    const selected = structuredClone(loaded.selected);
     selected.differential!.element.shift();
-    expect(value(await generator.generateSnapshot(selected))).toMatchObject({ fixedString: 'BASE', mustSupport: true });
+    expect(value(await loaded.generator.generateSnapshot(selected))).toMatchObject({ fixedString: 'BASE', mustSupport: true });
   });
   it('keeps two equal canonicals from distinct defining packages separate in one snapshot', async () => {
     const { selected, generator } = await fixture('both');

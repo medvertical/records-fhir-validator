@@ -224,18 +224,174 @@ describe('DatatypeInvariantEvaluator ownership and exclusions', () => {
     expect(evaluate(attachmentSd, { data: 'AAAA' })).toHaveLength(0);
   });
 
-  it('skips expressions using unsupported FHIRPath features', () => {
+  it('leaves txt-1 and txt-2 to NarrativeValidator on root and Composition.section text', () => {
     const narrativeSd = datatypeSd('Narrative', [{
-      path: 'Narrative',
-      constraint: [{
-        key: 'txt-1',
-        severity: 'error',
-        human: 'The narrative SHALL contain only basic html',
-        expression: 'htmlChecks()',
-      }],
+      path: 'Narrative.div',
+      constraint: [
+        {
+          key: 'txt-1',
+          severity: 'error',
+          human: 'The narrative SHALL contain only basic html',
+          expression: 'htmlChecks()',
+        },
+        {
+          key: 'txt-2',
+          severity: 'error',
+          human: 'The narrative SHALL have some non-whitespace content',
+          expression: 'htmlChecks()',
+        },
+      ],
     }]);
 
-    expect(evaluate(narrativeSd, { status: 'generated', div: '<div/>' })).toHaveLength(0);
+    for (const basePath of ['Patient.text', 'Composition.section[0].text', 'Composition.section[0].section[1].text']) {
+      const issues = new DatatypeInvariantEvaluator().evaluate({
+        value: { status: 'generated', div: '<div/>' },
+        structureDef: narrativeSd,
+        basePath,
+        profileUrl: '',
+        fhirVersion: 'R4',
+      });
+      expect(issues).toHaveLength(0);
+    }
+  });
+
+  it('evaluates txt-1 and txt-2 independently on non-owned nested Narratives', () => {
+    const narrativeSd = datatypeSd('Narrative', [{
+      path: 'Narrative.div',
+      constraint: [
+        {
+          key: 'txt-1',
+          severity: 'error',
+          human: 'The narrative SHALL contain only basic html',
+          expression: 'htmlChecks()',
+        },
+        {
+          key: 'txt-2',
+          severity: 'error',
+          human: 'The narrative SHALL have some non-whitespace content',
+          expression: 'htmlChecks()',
+        },
+      ],
+    }]);
+    const evalNested = (div: string) => new DatatypeInvariantEvaluator().evaluate({
+      value: { status: 'generated', div },
+      structureDef: narrativeSd,
+      basePath: 'EvidenceReport.section[0].text',
+      profileUrl: '',
+      fhirVersion: 'R5',
+    });
+
+    expect(evalNested('<div xmlns="http://www.w3.org/1999/xhtml"><p>Valid summary</p></div>')).toHaveLength(0);
+
+    const scriptIssues = evalNested('<div xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script></div>');
+    expect(scriptIssues.map(i => (i.details as { constraintKey?: string })?.constraintKey)).toEqual(['txt-1']);
+
+    const emptyIssues = evalNested('<div xmlns="http://www.w3.org/1999/xhtml">   </div>');
+    expect(emptyIssues.map(i => (i.details as { constraintKey?: string })?.constraintKey)).toEqual(['txt-2']);
+  });
+
+  it('evaluates R5 lowBoundary() and highBoundary() on Quantity in datatype constraints', () => {
+    const customRangeSd = datatypeSd('Range', [
+      {
+        path: 'Range',
+        constraint: [{
+          key: 'custom-rng-boundary',
+          severity: 'error',
+          human: 'low boundary must not exceed high boundary',
+          expression: 'low.empty() or high.empty() or (low.lowBoundary() <= high.highBoundary())',
+        }],
+      },
+      { path: 'Range.low', min: 0, max: '1', type: [{ code: 'Quantity' }] },
+      { path: 'Range.high', min: 0, max: '1', type: [{ code: 'Quantity' }] },
+    ]);
+    const evalR5 = (value: Record<string, unknown>) => new DatatypeInvariantEvaluator().evaluate({
+      value,
+      structureDef: customRangeSd,
+      basePath: 'Observation.valueRange',
+      profileUrl: '',
+      fhirVersion: 'R5',
+    });
+
+    // Precision intervals touch: 1.5 -> [1.45, 1.55], 1.4 -> [1.35, 1.45]
+    expect(evalR5({
+      low: { value: 1.5, system: 'http://unitsofmeasure.org', code: 'mg' },
+      high: { value: 1.4, system: 'http://unitsofmeasure.org', code: 'mg' },
+    })).toHaveLength(0);
+
+    // Inverted beyond precision boundary: 1.5 lowBoundary (1.45) > 1.3 highBoundary (1.35)
+    expect(evalR5({
+      low: { value: 1.5, system: 'http://unitsofmeasure.org', code: 'mg' },
+      high: { value: 1.3, system: 'http://unitsofmeasure.org', code: 'mg' },
+    })).toHaveLength(1);
+
+    // Cross-unit UCUM conversion: 5000 mg > 1 g
+    expect(evalR5({
+      low: { value: 5000, system: 'http://unitsofmeasure.org', code: 'mg' },
+      high: { value: 1, system: 'http://unitsofmeasure.org', code: 'g' },
+    })).toHaveLength(1);
+
+    // Cross-unit UCUM conversion valid: 500 mg <= 1 g
+    expect(evalR5({
+      low: { value: 500, system: 'http://unitsofmeasure.org', code: 'mg' },
+      high: { value: 1, system: 'http://unitsofmeasure.org', code: 'g' },
+    })).toHaveLength(0);
+  });
+
+  it('evaluates constraints declared on [x] choice elements with concrete type context', () => {
+    const xhtmlExtensionSd = datatypeSd('Extension', [
+      {
+        path: 'Extension.value[x]',
+        type: [{ code: 'string' }],
+        constraint: [{
+          key: 'xhtml-ext-1',
+          severity: 'error',
+          human: 'string value must be valid XHTML fragment',
+          expression: 'htmlChecks()',
+        }],
+      },
+    ]);
+
+    expect(evaluate(xhtmlExtensionSd, { url: 'http://example.org/ext', valueString: '<p>Hello</p>' })).toHaveLength(0);
+
+    const badHtml = evaluate(xhtmlExtensionSd, { url: 'http://example.org/ext', valueString: '<script>x()</script>' });
+    expect(badHtml).toHaveLength(1);
+    expect(badHtml[0].path).toBe('Observation.component[0].valueX.valueString');
+    expect(badHtml[0].details).toMatchObject({ constraintKey: 'xhtml-ext-1' });
+
+    const timingChoiceSd = datatypeSd('Timing', [
+      { path: 'Timing.repeat', min: 0, max: '1', type: [{ code: 'Element' }] },
+      {
+        path: 'Timing.repeat.bounds[x]',
+        type: [{ code: 'Duration' }, { code: 'Range' }, { code: 'Period' }],
+        constraint: [{
+          key: 'bounds-check',
+          severity: 'error',
+          human: 'bounds low must not exceed high when Range',
+          expression: 'low.empty() or high.empty() or (low <= high)',
+        }],
+      },
+    ]);
+
+    expect(evaluate(timingChoiceSd, {
+      repeat: {
+        boundsRange: {
+          low: { value: 500, system: 'http://unitsofmeasure.org', code: 'mg' },
+          high: { value: 1, system: 'http://unitsofmeasure.org', code: 'g' },
+        },
+      },
+    })).toHaveLength(0);
+
+    const badBounds = evaluate(timingChoiceSd, {
+      repeat: {
+        boundsRange: {
+          low: { value: 5000, system: 'http://unitsofmeasure.org', code: 'mg' },
+          high: { value: 1, system: 'http://unitsofmeasure.org', code: 'g' },
+        },
+      },
+    });
+    expect(badBounds).toHaveLength(1);
+    expect(badBounds[0].path).toBe('Observation.component[0].valueX.repeat.boundsRange');
+    expect(badBounds[0].details).toMatchObject({ constraintKey: 'bounds-check' });
   });
 
   it('skips warning-severity rows', () => {

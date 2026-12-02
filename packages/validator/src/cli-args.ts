@@ -14,6 +14,7 @@ Options:
   --ig <id#version>         Pin an installed IG package. Repeatable.
   --offline                Disable package downloads and remote terminology.
   --persist-terminology-index  Write the terminology index into the package cache.
+  --workers <n>             Number of worker threads for multi-file validation (1-16). Default: 1.
   --fhir-version <version>  R4, R4B, R5, or R6. Default: R4.
   --fail-on <level>         error, warning, or none. Default: error.
   --format <format>         text or json. Default: text.
@@ -43,6 +44,35 @@ function readOption(args: string[], index: number): [string | undefined, number]
   return [args[index + 1], index + 1];
 }
 
+function parseTxServerValue(value: string): string {
+  const url = URL.canParse(value) ? new URL(value) : undefined;
+  if (!url || !/^https?:\/\//i.test(value) || url.username || url.password || /[?#]/.test(value)) {
+    throw new Error('--tx-server requires an HTTP(S) base URL without credentials, query or fragment');
+  }
+  return url.href.replace(/\/+$/, '');
+}
+
+function parseIgEntry(value: string, existing?: Record<string, string>): Record<string, string> {
+  const [id, version, extra] = value.split('#');
+  if (!id || !version || extra !== undefined || !isSafePackageId(id) || !isSafePackageVersion(version)) {
+    throw new Error('--ig requires an installed package in <id#version> form');
+  }
+  const installedVersion = existing && Object.hasOwn(existing, id) ? existing[id] : undefined;
+  if (installedVersion && installedVersion !== version) throw new Error(`Conflicting --ig versions for ${id}`);
+  return { ...existing, [id]: version };
+}
+
+function parseWorkersValue(value: string | undefined): number {
+  if (!value || !/^\d+$/.test(value)) {
+    throw new Error('--workers must be an integer between 1 and 16');
+  }
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 16) {
+    throw new Error('--workers must be an integer between 1 and 16');
+  }
+  return parsed;
+}
+
 export function parseArgs(args: string[]): CliOptions {
   const options: CliOptions = {
     paths: [],
@@ -69,11 +99,7 @@ export function parseArgs(args: string[]): CliOptions {
     }
     if (arg === '--tx-server' || arg.startsWith('--tx-server=')) {
       const [value = '', nextIndex] = readOption(args, i);
-      const url = URL.canParse(value) ? new URL(value) : undefined;
-      if (!url || !/^https?:\/\//i.test(value) || url.username || url.password || /[?#]/.test(value)) {
-        throw new Error('--tx-server requires an HTTP(S) base URL without credentials, query or fragment');
-      }
-      options.txServer = url.href.replace(/\/+$/, '');
+      options.txServer = parseTxServerValue(value);
       i = nextIndex;
       continue;
     }
@@ -86,13 +112,7 @@ export function parseArgs(args: string[]): CliOptions {
     }
     if (arg === '--ig' || arg.startsWith('--ig=')) {
       const [value = '', nextIndex] = readOption(args, i);
-      const [id, version, extra] = value.split('#');
-      if (!id || !version || extra !== undefined || !isSafePackageId(id) || !isSafePackageVersion(version)) {
-        throw new Error('--ig requires an installed package in <id#version> form');
-      }
-      const installedVersion = options.igs && Object.hasOwn(options.igs, id) ? options.igs[id] : undefined;
-      if (installedVersion && installedVersion !== version) throw new Error(`Conflicting --ig versions for ${id}`);
-      options.igs = { ...options.igs, [id]: version };
+      options.igs = parseIgEntry(value, options.igs);
       i = nextIndex;
       continue;
     }
@@ -102,6 +122,12 @@ export function parseArgs(args: string[]): CliOptions {
     }
     if (arg === '--persist-terminology-index') {
       options.persistTerminologyIndex = true;
+      continue;
+    }
+    if (arg === '--workers' || arg.startsWith('--workers=')) {
+      const [value, nextIndex] = readOption(args, i);
+      options.workers = parseWorkersValue(value);
+      i = nextIndex;
       continue;
     }
     if (arg.startsWith('--fhir-version')) {

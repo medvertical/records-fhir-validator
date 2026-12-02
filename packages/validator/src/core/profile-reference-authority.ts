@@ -14,7 +14,12 @@ import { captureValidationDependency, ValidationDependencySnapshotLimitError } f
 import { readPackageReference, type ProfileReferenceCaptureOwner } from './profile-reference-package-inventory.js';
 import type { PackageDependencyAliases } from '../package/package-dependency-aliases.js';
 import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
-import { preparedProfileDefinitionKey } from './prepared-profile-definitions.js';
+import {
+  copyPreparedProfileDefinition,
+  isPreparedProfileDefinition,
+  preparedProfileDefinitionKey,
+  sealPreparedProfileDefinition,
+} from './prepared-profile-definitions.js';
 /** The profile whose content names the canonical being resolved. */
 export interface ProfileReferenceSource {
   url?: string;
@@ -60,14 +65,24 @@ export function withSelectedProfileDefinition<T>(profile: StructureDefinition, f
   if (!origin) return selectedDefinition.exit(run);
   const key = sourceKey ?? profileDefinitionSourceKey(profile)
     ?? createHash('sha256').update(JSON.stringify([origin, lookupProfilePackageDirectory(profile), profile])).digest('hex');
-  const copied = structuredClone(profile); copyProfilePackageProvenance(profile, copied);
+  const copied = isPreparedProfileDefinition(profile)
+    ? sealPreparedProfileDefinition(profile)
+    : cloneSelectedDefinition(profile);
   return selectedDefinition.run({ profile: copied, key, family }, run);
 }
 export function selectedProfileLookup(url: string, family: 'R4' | 'R5' | 'R6') {
   const selected = selectedDefinition.getStore();
   if (!selected || selected.family !== family || !profileMatchesCanonical(selected.profile, url, family)) return undefined;
-  const profile = structuredClone(selected.profile); copyProfilePackageProvenance(selected.profile, profile);
+  const profile = isPreparedProfileDefinition(selected.profile)
+    ? copyPreparedProfileDefinition(selected.profile)
+    : cloneSelectedDefinition(selected.profile);
   return { ...selected, profile };
+}
+
+function cloneSelectedDefinition(profile: StructureDefinition): StructureDefinition {
+  const copied = structuredClone(profile);
+  copyProfilePackageProvenance(profile, copied);
+  return copied;
 }
 
 /** Identity-only readers must not copy the complete selected definition. */

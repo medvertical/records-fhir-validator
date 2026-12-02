@@ -48,7 +48,14 @@ export class ValidatorProfileAdministration {
 
   evictProfile(profileUrl: string, fhirVersion: FhirVersion): void {
     this.snapshotGenerator.evict(profileUrl);
-    this.profileCache.delete(`${profileUrl}:${fhirVersion}:snapshot`);
+    const exactPrefix = `${profileUrl}:${fhirVersion}:snapshot`;
+    const baseUrl = profileUrl.split('|', 1)[0];
+    const versionedPrefix = `${baseUrl}|`;
+    this.profileCache.deleteMatching(key =>
+      key === exactPrefix
+      || key.startsWith(`${exactPrefix}:`)
+      || (key.startsWith(versionedPrefix) && key.includes(`:${fhirVersion}:snapshot`)),
+    );
   }
 
   setPinnedCanonicals(pinned: Map<string, string>): void {

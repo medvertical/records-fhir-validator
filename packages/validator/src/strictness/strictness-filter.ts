@@ -37,7 +37,7 @@ export function resolveStrictnessConfig(settings: ValidationSettings | undefined
   const strictness = settings?.validationStrictness || 'standard';
   const aspectSeverityFor = (aspect: string): ValidationSeverity | undefined => {
     if (!settings || !isValidationAspect(aspect)) return undefined;
-    const sev = settings.aspects[aspect]?.severity;
+    const sev = settings.aspects?.[aspect]?.severity;
     return sev && sev !== 'inherit' ? sev : undefined;
   };
   return { strictness, aspectSeverityFor };

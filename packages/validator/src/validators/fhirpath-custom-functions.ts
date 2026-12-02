@@ -8,6 +8,7 @@ import { findConcreteChoiceProperty } from '../core/fhir-choice-property.js';
 import { getExtensionProjection } from './fhirpath-extension-projection.js';
 import { unwrapFhirPathNavigable, unwrapFhirPathValue } from './fhirpath-node-unwrap.js';
 import { ISO_3166_1_ALPHA2, ISO_3166_1_ALPHA3 } from './iso3166-country-codes.js';
+import { highBoundaryFunction, htmlChecksFunction, lowBoundaryFunction } from './fhirpath-boundary-functions.js';
 import { ValueSetCache } from './valueset-cache.js';
 import type { TerminologyOperationCache } from './terminology-operation-cache.js';
 import { makeSubsumesCacheSuffix } from './terminology-subsumes-cache.js';
@@ -293,6 +294,8 @@ export const supersetOfFunction = {
     arity: { 1: ['Any'] }
 };
 
+export { createBoundaryFunction, highBoundaryFunction, htmlChecksFunction, lowBoundaryFunction } from './fhirpath-boundary-functions.js';
+
 /**
  * Build the `userInvocationTable` for fhirpath.js `evaluate()` options.
  */
@@ -312,6 +315,9 @@ export function buildUserInvocationTable(
         conformsTo: createConformsToFunction(profileConformance),
         memberOf: createMemberOfFunction(cache),
         subsumes: createSubsumesFunction(operationCache),
+        htmlChecks: htmlChecksFunction,
+        lowBoundary: lowBoundaryFunction,
+        highBoundary: highBoundaryFunction,
         ...createDocumentFhirPathFunctions(rootResource, bundle, cache),
     };
 }

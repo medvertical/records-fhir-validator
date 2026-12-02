@@ -1,13 +1,20 @@
 import { describe, expect, it } from 'vitest';
+import fhirpath from 'fhirpath';
+import { getFhirPathModel } from '../core/fhirpath-context';
 import {
   aggregateFunction,
   conformsToFunction,
+  createBoundaryFunction,
   descendantsFunction,
   createMemberOfFunction,
+  highBoundaryFunction,
+  htmlChecksFunction,
+  lowBoundaryFunction,
   resolveFunction,
   subsetOfFunction,
   supersetOfFunction,
 } from './fhirpath-custom-functions';
+import { DecimalSourceUnavailableError, FhirPathDecimalInput } from './fhirpath-decimal-input';
 import { ValueSetCache } from './valueset-cache';
 import { ProfileConformanceUnavailableError } from './fhirpath-conforms-to';
 
@@ -98,5 +105,65 @@ describe('FHIRPath custom function boundaries', () => {
     expect(subsetOfFunction.fn([value], [value])).toEqual([true]);
     expect(subsetOfFunction.fn([value], [other])).toEqual([false]);
     expect(supersetOfFunction.fn([value], [value])).toEqual([true]);
+  });
+
+  it('evaluates htmlChecks() for narrative divs, xhtml fragments, and empty/non-string inputs', () => {
+    expect(htmlChecksFunction.fn([])).toEqual([]);
+    expect(htmlChecksFunction.fn([42])).toEqual([]);
+    expect(htmlChecksFunction.fn(['<p>Safe fragment</p>'])).toEqual([true]);
+    expect(htmlChecksFunction.fn(['<script>alert(1)</script>'])).toEqual([false]);
+    expect(htmlChecksFunction.fn([
+      { data: '<div xmlns="http://www.w3.org/1999/xhtml"><p>Valid</p></div>', fhirNodeDataType: 'xhtml' },
+    ])).toEqual([true]);
+    expect(htmlChecksFunction.fn([
+      { data: '<div/>', fhirNodeDataType: 'xhtml' },
+    ])).toEqual([false]);
+    expect(htmlChecksFunction.fn([
+      { status: 'generated', div: '<div xmlns="http://www.w3.org/1999/xhtml"><p>Valid</p></div>' },
+    ])).toEqual([true]);
+  });
+
+  it('computes lowBoundary() and highBoundary() on FHIR Quantity, FP_Quantity literals, and decimals', () => {
+    const table = {
+      lowBoundary: createBoundaryFunction('lowBoundary', 'R5'),
+      highBoundary: createBoundaryFunction('highBoundary', 'R5'),
+    };
+    const r5 = getFhirPathModel('R5');
+
+    expect(lowBoundaryFunction.fn([])).toEqual([]);
+    expect(highBoundaryFunction.fn([{ value: 1.5, unit: 'mg' }])).toEqual([{ value: 1.55, unit: 'mg' }]);
+    expect(lowBoundaryFunction.fn([{ value: 1.5, unit: 'mg' }])).toEqual([{ value: 1.45, unit: 'mg' }]);
+
+    expect(fhirpath.evaluate(
+      {},
+      "(5.0 'mg').lowBoundary() <= 5 'mg'",
+      {},
+      r5,
+      { preciseMath: true, userInvocationTable: table },
+    )).toEqual([true]);
+
+    expect(fhirpath.evaluate(
+      { low: { value: 1.5, system: 'http://unitsofmeasure.org', code: 'mg' }, high: { value: 1.3, system: 'http://unitsofmeasure.org', code: 'mg' } },
+      { base: 'Range', expression: 'low.lowBoundary() <= high.highBoundary()' },
+      {},
+      r5,
+      { preciseMath: true, userInvocationTable: table },
+    )).toEqual([false]);
+
+    expect(fhirpath.evaluate(
+      { start: '2024-02', end: '2024-01' },
+      { base: 'Period', expression: 'start.lowBoundary() <= end.highBoundary()' },
+      {},
+      r5,
+      { preciseMath: true, userInvocationTable: table },
+    )).toEqual([false]);
+  });
+
+  it('preserves decimal source guards in lowBoundary() and highBoundary()', () => {
+    const projected = new FhirPathDecimalInput('R5', 'Range').project({
+      low: { value: 1.5, system: 'http://unitsofmeasure.org', code: 'mg' },
+    });
+    expect(() => lowBoundaryFunction.fn([projected.low])).toThrow(DecimalSourceUnavailableError);
+    expect(() => highBoundaryFunction.fn([projected.low])).toThrow(DecimalSourceUnavailableError);
   });
 });

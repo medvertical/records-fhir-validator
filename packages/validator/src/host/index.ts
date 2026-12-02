@@ -22,6 +22,16 @@ export {
   setTerminologyHttpTransport,
   type TerminologyHttpTransport,
 } from '../validators/terminology-http-transport.js';
+export {
+  createTerminologyProviderHost,
+  type TerminologyProvider,
+  type TerminologyProviderExpansionResult,
+  type TerminologyProviderExpandValueSetRequest,
+  type TerminologyProviderSubsumesRequest,
+  type TerminologyProviderValidateCodeInCodeSystemRequest,
+  type TerminologyProviderValidateCodeRequest,
+  type TerminologyResolutionWithProviderConfig,
+} from '../terminology/terminology-provider.js';
 export { normalizeCodeSystemIdentity, codeSystemIdentitiesEquivalent } from '../validators/code-system-canonical-aliases.js';
 export type { EngineLogger } from '../logger.js';
 
@@ -75,6 +85,10 @@ export { RuleRegistry } from '../business-rules/rule-registry.js';
 export { getCombinedFHIRPathCacheStats } from '../validator-singleton.js';
 export type { RecordsValidatorRuntimeConfiguration } from '../validator-singleton-types.js';
 export { profileDatePolicySchema, ProfileDatePolicyValidator } from '../validators/profile-date-policy.js';
+export {
+  withMarkdownValidationPolicy,
+  type MarkdownValidationPolicy,
+} from '../validators/markdown-embedded-html-rules.js';
 export { ProfileVersionAliases } from '../core/profile-version-aliases.js';
 export {
   normalizeKnownStructureDefinitionCanonicalUrl,
@@ -213,3 +227,13 @@ export {
   type SerializedNumberSource,
 } from '../input/number-source.js';
 export { parseJsonWithNumberSources } from '../input/fhir-json-input.js';
+export {
+  CircuitBreaker,
+  CircuitBreakerManager,
+  getCircuitBreakerManager,
+  resetCircuitBreakerManager,
+  type CircuitState,
+  type CircuitBreakerConfig,
+  type CircuitBreakerState,
+  type CircuitBreakerStats,
+} from '../terminology/circuit-breaker.js';

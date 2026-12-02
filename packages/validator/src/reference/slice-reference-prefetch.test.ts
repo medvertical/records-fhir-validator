@@ -183,16 +183,17 @@ describe('prefetched targets drive slice cardinality', () => {
 
   async function validateWithPrefetch(target: unknown) {
     const validator = new SlicingValidator();
-    validator.setReferenceResolver(await prefetchSliceReferenceTargets({
+    const resolver = await prefetchSliceReferenceTargets({
       resource: RESOURCE,
       structureDef: profile,
       fetcher: vi.fn().mockResolvedValue(target),
       limits: LIMITS,
-    }));
+    });
     return validator.validateSlicing(
       RESOURCE.reasonReference,
       'MedicationRequest.reasonReference',
       profile,
+      resolver,
     );
   }
 
@@ -218,12 +219,12 @@ describe('prefetched targets drive slice cardinality', () => {
 
   it('stays unverifiable when no target could be fetched', async () => {
     const validator = new SlicingValidator();
-    validator.setReferenceResolver(null);
 
     const issues = await validator.validateSlicing(
       RESOURCE.reasonReference,
       'MedicationRequest.reasonReference',
       profile,
+      null,
     );
 
     expect(issues.filter(issue => issue.code === 'profile-slice-min-cardinality')).toHaveLength(0);

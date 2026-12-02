@@ -5,6 +5,7 @@ import type { StructureDefinition } from '../structure-definition-types.js';
 import { recordProfilePackageProvenance, lookupProfilePackageDirectory } from '../../package/canonical-pin-provenance.js';
 import { snapshotTypeSource } from '../snapshot-type-profile-authority.js';
 import { profileDefinitionSourceKey, selectedProfileIdentity, selectedProfileLookup, withSelectedProfileDefinition } from '../profile-reference-authority.js';
+import { prepareFileProfileDefinition } from '../prepared-profile-definitions.js';
 
 function definition(url: string): StructureDefinition {
   return { resourceType: 'StructureDefinition', url, version: '1.0.0', name: 'Patient',
@@ -112,6 +113,25 @@ describe('generated package snapshots retain their complete dependency basis', (
       copy.differential!.element[0].min = 0;
       expect(selectedProfileLookup(child.url, 'R4')!.profile.differential!.element[0].min).toBe(1);
       expect(selectedProfileIdentity(child.url, 'R4')).toEqual(identity);
+    }, sourceKey);
+  });
+
+  it('reuses deep-frozen prepared definitions across selectedProfileLookup without structuredClone', async () => {
+    const { child } = fixture();
+    const prepared = prepareFileProfileDefinition(child);
+    const sourceKey = profileDefinitionSourceKey(prepared);
+    await withSelectedProfileDefinition(prepared, 'R4', async () => {
+      const first = selectedProfileLookup(prepared.url, 'R4')!.profile;
+      const second = selectedProfileLookup(prepared.url, 'R4')!.profile;
+      expect(first).not.toBe(second);
+      expect(first.differential!.element[0]).toBe(prepared.differential!.element[0]);
+      expect(second.differential!.element[0]).toBe(prepared.differential!.element[0]);
+      expect(Object.isFrozen(first.differential!.element[0])).toBe(true);
+      expect(() => {
+        first.differential!.element[0].min = 0;
+      }).toThrow(TypeError);
+      first.version = 'mutated-top-level';
+      expect(selectedProfileLookup(prepared.url, 'R4')!.profile.version).toBe('1.0.0');
     }, sourceKey);
   });
 });

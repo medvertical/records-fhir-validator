@@ -100,6 +100,12 @@ export class TwoPhaseShadowEvaluator {
     context: { code: string; system?: string; valueSetUrl: string },
   ): boolean {
     if (!result || result.status === 'unknown') return finalResult;
+    // A partial expansion cannot prove absence: a miss on partial coverage
+    // intentionally defers to authoritative resolution and is not a mismatch
+    // when that resolution validates or fails open.
+    if (result.coverage === 'partial' && result.status === 'miss' && finalResult) {
+      return finalResult;
+    }
     const twoPhaseResult = result.status === 'hit';
     if (twoPhaseResult !== finalResult) {
       this.stats.mismatches++;

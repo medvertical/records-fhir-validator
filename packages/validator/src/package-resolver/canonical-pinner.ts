@@ -24,11 +24,15 @@ const STATUS_PRIORITY: Record<string, number> = {
 const EXAMPLE_PACKAGE_PATTERN = /\.examples(?:[@#].*)?$/;
 const COREXML_PACKAGE_PATTERN = /\.corexml(?:[@#].*)?$/;
 
-function isExcluded(candidate: CanonicalCandidate): boolean {
-  if (candidate.hasExpansion) return true;
+function isExcluded(candidate: CanonicalCandidate, allowPartialContent = false): boolean {
+  if (candidate.hasExpansion && !candidate.hasCompose) return true;
   if (EXAMPLE_PACKAGE_PATTERN.test(candidate.sourcePackage)) return true;
   if (COREXML_PACKAGE_PATTERN.test(candidate.sourcePackage)) return true;
-  if (candidate.content && candidate.content !== 'complete') return true;
+  if (candidate.content && candidate.content !== 'complete') {
+    if (!allowPartialContent || (candidate.content !== 'not-present' && candidate.content !== 'fragment')) {
+      return true;
+    }
+  }
   return false;
 }
 
@@ -43,7 +47,8 @@ function isCorePackage(pkg: string): boolean {
 function selectCandidate(
   candidates: CanonicalCandidate[],
 ): { selected: CanonicalCandidate; resolvedBy: PinnedCanonical['resolvedBy'] } | null {
-  const eligible = candidates.filter(c => !isExcluded(c));
+  const complete = candidates.filter(c => !isExcluded(c, false));
+  const eligible = complete.length > 0 ? complete : candidates.filter(c => !isExcluded(c, true));
   if (eligible.length === 0) return null;
   if (eligible.length === 1) {
     return { selected: eligible[0], resolvedBy: 'only-candidate' };
@@ -87,6 +92,7 @@ function selectCandidate(
 export function pinCanonicals(
   candidatesByUrl: Map<string, CanonicalCandidate[]>,
   overrides: PinOverride[] = [],
+  unresolvedErrors?: string[],
 ): Map<string, PinnedCanonical> {
   const pinned = new Map<string, PinnedCanonical>();
 
@@ -152,6 +158,7 @@ export function pinCanonicals(
         });
         continue;
       }
+      unresolvedErrors?.push(`Unresolved pin override for ${url}|${pinOverride.version}`);
     }
 
     // Standard 4-stage selection

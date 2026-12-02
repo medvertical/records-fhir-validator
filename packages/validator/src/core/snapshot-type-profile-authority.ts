@@ -34,7 +34,13 @@ function cloneElementData<T>(value: T): T {
     const out = new Array<unknown>(value.length);
     for (let i = 0; i < value.length; i++) {
       const item = value[i];
-      out[i] = item === undefined || typeof item === 'function' || typeof item === 'symbol' ? null : cloneElementData(item);
+      if (item === null || typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean') {
+        out[i] = item;
+      } else if (item === undefined || typeof item === 'function' || typeof item === 'symbol') {
+        out[i] = null;
+      } else {
+        out[i] = cloneElementData(item);
+      }
     }
     return out as T;
   }
@@ -47,7 +53,9 @@ function cloneElementData<T>(value: T): T {
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i];
     const prop = (value as Record<string, unknown>)[key];
-    if (prop !== undefined && typeof prop !== 'function' && typeof prop !== 'symbol') {
+    if (prop === null || typeof prop === 'string' || typeof prop === 'number' || typeof prop === 'boolean') {
+      out[key] = prop;
+    } else if (prop !== undefined && typeof prop !== 'function' && typeof prop !== 'symbol') {
       out[key] = cloneElementData(prop);
     }
   }
@@ -56,12 +64,17 @@ function cloneElementData<T>(value: T): T {
 
 export function cloneSnapshotElements(elements: readonly ElementDefinition[]): ElementDefinition[] {
   const copies = cloneElementData(elements) as ElementDefinition[];
-  for (let index = 0; index < copies.length; index++) for (let typeIndex = 0; typeIndex < (copies[index].type?.length ?? 0); typeIndex++) {
-    const original = elements[index].type?.[typeIndex];
-    const copy = copies[index].type?.[typeIndex];
-    if (original && copy) {
-      copySnapshotTypeSource(original, copy);
-      copySnapshotTargetProfileSource(original, copy);
+  for (let index = 0; index < copies.length; index++) {
+    const originalTypes = elements[index].type;
+    const copiedTypes = copies[index].type;
+    if (!originalTypes || !copiedTypes) continue;
+    for (let typeIndex = 0; typeIndex < copiedTypes.length; typeIndex++) {
+      const original = originalTypes[typeIndex];
+      const copy = copiedTypes[typeIndex];
+      if (original && copy) {
+        copySnapshotTypeSource(original, copy);
+        copySnapshotTargetProfileSource(original, copy);
+      }
     }
   }
   return copies;

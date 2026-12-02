@@ -22,6 +22,7 @@ import { getValueAtPath } from './validation-utils.js';
 import type { ReferenceResolver } from '../validators/slicing-validator.js';
 import { TerminologyResourceValidator } from '../validators/terminology-resource-validator.js';
 import { loadConceptMapCodeSystems } from '../validators/conceptmap-resource-validator.js';
+import { loadValueSetFilterCodeSystems } from '../validators/valueset-compose-filter-validator.js';
 import { validateValueSetIncludeSystemOids } from '../validators/valueset-include-oid-rule.js';
 import type { FhirResource } from './fhir-resource.js';
 import { recordPatientNarrativeOrigins, carryPatientNarrativeOrigins } from './patient-narrative-issue-reconciliation.js';
@@ -140,15 +141,16 @@ async function runAllAspectValidationsScoped(
     });
     issues.push(...terminologyIssues);
 
-    // Terminology resource business rules (CodeSystem/ValueSet canonical URLs,
-    // caseSensitive, concept definitions, compose.include validation)
     const noTerminologyServer = terminologyExecutor.getResolutionConfig?.().strategy === 'local-only';
-    const terminologyResourceIssues = composedTerminologyResourceValidator.validate(
-      context.resource,
-      context.fhirVersion,
-      await loadConceptMapCodeSystems(context.resource, context.fhirVersion),
-      { noTerminologyServer, otherConceptMaps: terminologyExecutor.getSupportingConceptMaps?.() },
-    );
+    const cache = (context.resourceType === 'ValueSet' || context.resourceType === 'ConceptMap')
+      && typeof composedTerminologyResourceValidator.getCache === 'function'
+      ? composedTerminologyResourceValidator.getCache() : undefined;
+    if (context.resourceType === 'ValueSet' && cache) await loadValueSetFilterCodeSystems(context.resource, context.fhirVersion, cache);
+    const cmSystems = context.resourceType === 'ConceptMap' && cache
+      ? await loadConceptMapCodeSystems(context.resource, context.fhirVersion, cache) : undefined;
+    const terminologyResourceIssues = composedTerminologyResourceValidator.validate(context.resource, context.fhirVersion, cmSystems, {
+      noTerminologyServer, otherConceptMaps: terminologyExecutor.getSupportingConceptMaps?.(),
+    });
     issues.push(...terminologyResourceIssues, ...await validateValueSetIncludeSystemOids(context.resource));
   }
   issues = carryPatientNarrativeOrigins([issues], reconcileDisplayIssues(issues));

@@ -6,7 +6,7 @@ export class CircuitBreakerManager {
   private readonly breakers: BoundedLruCache<string, CircuitBreaker>;
   private defaultConfig: CircuitBreakerConfig;
 
-  constructor(config?: Partial<CircuitBreakerConfig>, maxServers: number = 512) {
+  constructor(config?: Partial<CircuitBreakerConfig>, maxServers: number = 2_000) {
     this.breakers = new BoundedLruCache(maxServers);
     this.defaultConfig = {
       failureThreshold: config?.failureThreshold ?? 5,
@@ -14,6 +14,10 @@ export class CircuitBreakerManager {
       halfOpenTimeout: config?.halfOpenTimeout ?? 30000,
       successThreshold: config?.successThreshold ?? 2,
     };
+  }
+
+  get size(): number {
+    return this.breakers.size;
   }
 
   getBreaker(serverId: string): CircuitBreaker {

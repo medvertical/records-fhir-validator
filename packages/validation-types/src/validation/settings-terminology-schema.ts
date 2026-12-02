@@ -4,6 +4,11 @@ export const ServerStatusSchema = z.enum([
   'healthy', 'degraded', 'unhealthy', 'circuit-open', 'unknown',
 ]);
 
+const SafeFilesystemPathSchema = z.string().min(1).max(1024).refine(
+  value => !value.includes('\0') && !value.split(/[\\/]/).includes('..'),
+  { message: 'Filesystem path must not contain null bytes or parent-directory traversal (..)' },
+);
+
 export const TerminologyAuthConfigSchema = z.object({
   type: z.enum(['none', 'basic', 'bearer', 'oauth2', 'mtls']),
   username: z.string().optional(),
@@ -14,11 +19,11 @@ export const TerminologyAuthConfigSchema = z.object({
   scope: z.string().optional(),
   tokenUrl: z.string().optional(),
   clientCert: z.string().optional(),
-  clientCertPath: z.string().optional(),
+  clientCertPath: SafeFilesystemPathSchema.optional(),
   clientKey: z.string().optional(),
-  clientKeyPath: z.string().optional(),
+  clientKeyPath: SafeFilesystemPathSchema.optional(),
   caCert: z.string().optional(),
-  caCertPath: z.string().optional(),
+  caCertPath: SafeFilesystemPathSchema.optional(),
   passphrase: z.string().optional(),
   rejectUnauthorized: z.boolean().optional(),
 });

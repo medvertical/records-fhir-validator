@@ -116,7 +116,10 @@ const ValidationSettingsObjectSchema = z.object({
     cacheConfig: CacheConfigSchema.optional(),
     caching: z.object({
         enableFilesystemCache: z.boolean().optional(),
-        filesystemCacheDirectory: z.string().min(1).optional(),
+        filesystemCacheDirectory: z.string().min(1).max(1024).refine(
+            value => !value.includes('\0') && !value.split(/[\\/]/).includes('..'),
+            { message: 'Filesystem cache directory must not contain null bytes or parent-directory traversal (..)' },
+        ).optional(),
     }).strict().optional(),
     hapiConfig: HapiConfigSchema.optional(),
     autoApplyCustomRules: z.boolean().optional(),

@@ -89,7 +89,7 @@ export async function deriveResourcePinContext(
   const manifests = await sharedPinStore.listInstalledManifests(storeDirs);
   const owner = selectOwningManifest(manifests, identity.url, identity.version);
   if (!owner) return null;
-  return buildPinContext(owner);
+  return buildPinContext(owner, manifests);
 }
 
 /** Pin context for a package known to provide an already-resolved profile. */
@@ -102,7 +102,7 @@ export async function derivePackagePinContext(
   const manifest = manifests.find(
     candidate => candidate.ref.name === ref.name && candidate.ref.version === ref.version,
   );
-  return manifest ? buildPinContext(manifest) : null;
+  return manifest ? buildPinContext(manifest, manifests) : null;
 }
 
 /**
@@ -237,16 +237,17 @@ export async function applyResourcePinToCanonical(
   return version ? `${canonicalUrl}|${version}` : canonicalUrl;
 }
 
-function buildPinContext(owner: InstalledPackageManifest): CanonicalPinContext {
-  const pinnedPackages: PackageRef[] = [owner.ref];
-  for (const dependency of owner.dependencies) {
-    // Core packages are excluded for the same reason as core canonicals; the
-    // uv.extensions packages stay because their non-core canonical space is
-    // exactly what dependency pins are for.
-    if (CORE_PACKAGE_PATTERN.test(dependency.name)) continue;
-    pinnedPackages.push(dependency);
-  }
-  return { source: owner.ref, pinnedPackages };
+function buildPinContext(
+  owner: InstalledPackageManifest,
+  manifests: readonly InstalledPackageManifest[],
+): CanonicalPinContext {
+  const pinnedPackages = buildDependencyClosure(
+    manifests,
+    owner.ref,
+    {},
+    name => CORE_PACKAGE_PATTERN.test(name),
+  );
+  return { source: owner.ref, pinnedPackages: pinnedPackages.length > 0 ? pinnedPackages : [owner.ref] };
 }
 
 function selectOwningManifest(

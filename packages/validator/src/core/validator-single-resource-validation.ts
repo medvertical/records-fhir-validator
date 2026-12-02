@@ -5,7 +5,9 @@ import type { ValidationIssue } from '@records-fhir/validation-types';
 import { logger } from '../logger.js';
 import { createValidationErrorIssue } from './validation-utils.js';
 import { withIssuesSchemaVersion } from './issue-schema-version.js';
-import { applyBestPracticeSeverity } from '../strictness/index.js';
+import { governValidationIssues } from '../strictness/index.js';
+import { carryPatientNarrativeOrigins } from './patient-narrative-issue-reconciliation.js';
+import type { StructureDefinition } from './structure-definition-types.js';
 import { isCustomRuleReleaseModelCoherent, normalizeCustomRuleSelectedRelease } from '../custom-rules/applicability.js';
 import { createCustomRuleApplicabilityUnknownIssue } from '../custom-rules/applicability-issue.js';
 import { isFhirResource, resourceTypeOf } from './fhir-resource.js';
@@ -17,10 +19,10 @@ import {
 } from '../utils/validation-execution-failure.js';
 import {
   executeRecordsResourceValidation,
+  finalizeGovernedResourceIssues,
   type RecordsSingleResourceValidationContext,
   type RecordsSingleResourceValidationInput,
 } from './validator-single-resource-pipeline.js';
-import { applyValidationPackIssuePolicies } from '../validation-pack/validation-pack-policy.js';
 import { evaluateSupportedProfilePolicy } from '../validation-pack/validation-pack-routing.js';
 
 export async function validateRecordsResource(
@@ -68,24 +70,42 @@ export async function validateRecordsResource(
     if (context.validationPackPolicy && isFhirResource(resource) && !containingResource && !enclosingBundle) {
       const effectiveProfile = profileUrl ?? getDeclaredProfiles(resource)[0] ?? `http://hl7.org/fhir/StructureDefinition/${resource.resourceType}`;
       const unsupported = evaluateSupportedProfilePolicy(resource, effectiveProfile, context.validationPackPolicy);
-      if (unsupported) return withIssuesSchemaVersion([unsupported], fhirVersion);
+      if (unsupported) {
+        const resultIssues = context.skipGovernance
+          ? [unsupported]
+          : governValidationIssues([unsupported], {
+            settings,
+            fallbackAspect: 'profile',
+            validationPackPolicy: context.validationPackPolicy,
+          }).resultIssues;
+        return withIssuesSchemaVersion(resultIssues, fhirVersion);
+      }
     }
-    // The same best-practice severity as batch validation gives its findings,
-    // applied before deduplication: a Bundle entry's dom-6, reported from the
-    // Bundle and from the entry, differed only by severity.
+    // Recursive child passes run with skipGovernance=true so full 5-stage
+    // governance (best-practice, strictness, pack policies, advisor rules,
+    // publication escalation) runs exactly once at the top-level boundary.
+    let resolvedStructureDef: StructureDefinition | undefined;
     const issues = await executeRecordsResourceValidation(executionInput, {
       ...context,
-      governIssues: found => applyValidationPackIssuePolicies(
-        applyBestPracticeSeverity(found, settings?.bestPracticeSeverity),
-        context.validationPackPolicy,
-      ).resultIssues,
+      onStructureDef: sd => { resolvedStructureDef = sd; },
     }, startTime);
     if (profileUrl == null && isFhirResource(resource)) {
       for (const profile of getDeclaredProfiles(resource).slice(1)) {
         mergeDeclaredProfileIssues(issues, await context.validateAgainstProfile(resource, profile, fhirVersion));
       }
     }
-    return withIssuesSchemaVersion(issues, fhirVersion);
+    if (context.skipGovernance) {
+      return carryPatientNarrativeOrigins([issues], withIssuesSchemaVersion(issues, fhirVersion));
+    }
+    const governed = governValidationIssues(issues, {
+      settings,
+      fallbackAspect: 'profile',
+      validationPackPolicy: context.validationPackPolicy,
+    });
+    return withIssuesSchemaVersion(
+      finalizeGovernedResourceIssues(issues, governed.resultIssues, resolvedStructureDef, fhirVersion),
+      fhirVersion,
+    );
   } catch (error) {
     logger.error(
       '[RecordsValidator] Validation failed',

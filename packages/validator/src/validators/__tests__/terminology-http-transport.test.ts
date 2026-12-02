@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { TerminologyApiClient } from '../terminology-api-client.js';
-import { TerminologyHierarchyValidator } from '../terminology-hierarchy-validator.js';
 import {
   getTerminologyHttpTransport,
   setTerminologyHttpTransport,
@@ -104,14 +103,6 @@ describe('TerminologyHttpTransport', () => {
     });
     await expect(client.subsumes('http://snomed.info/sct', '100', '200')).resolves.toBe('subsumes');
 
-    const hierarchyValidator = new TerminologyHierarchyValidator({
-      serverUrl: 'https://tx.example.test/r4',
-    });
-    await expect(hierarchyValidator.checkSnomedSubsumption('100', '200')).resolves.toMatchObject({
-      outcome: 'subsumes',
-      checkable: true,
-    });
-
     expect(post).toHaveBeenCalledTimes(1);
     expect(post).toHaveBeenCalledWith(
       'https://auth.example.test/oauth/token',
@@ -122,7 +113,6 @@ describe('TerminologyHttpTransport', () => {
       'https://tx.example.test/r4/ValueSet/$expand',
       'https://tx.example.test/r4/ValueSet/$validate-code',
       'https://tx.example.test/r4/CodeSystem/$validate-code',
-      'https://tx.example.test/r4/CodeSystem/$subsumes',
       'https://tx.example.test/r4/CodeSystem/$subsumes',
     ]);
   });
@@ -142,13 +132,11 @@ describe('TerminologyHttpTransport', () => {
       },
     } as never);
 
-    const validator = new TerminologyHierarchyValidator({
+    const client = new TerminologyApiClient({
+      strategy: 'server-first',
       serverUrl: 'https://tx.example.test/r4',
     });
-    await expect(validator.checkSnomedSubsumption('100', '100')).resolves.toMatchObject({
-      outcome: 'equivalent',
-      checkable: true,
-    });
+    await expect(client.subsumes('http://snomed.info/sct', '100', '100')).resolves.toBe('equivalent');
     expect(customGet).not.toHaveBeenCalled();
     expect(axiosGetSpy).toHaveBeenCalledTimes(1);
   });

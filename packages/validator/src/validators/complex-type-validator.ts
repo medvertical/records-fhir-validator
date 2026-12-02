@@ -1,6 +1,6 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import type { TypeValidator } from './type-validator.js';
-import { ValueSetValidator, type TerminologyResolutionConfig } from './valueset-validator.js';
+import { ValueSetValidator } from './valueset-validator.js';
 import type { ValueSetPackageLoader } from './valueset-package-loader.js';
 import type { ValueSetLoaderLike } from './slice-info-extractor.js';
 import type { StructureDefinition, ElementDefinition } from '../core/structure-definition-types.js';
@@ -39,7 +39,7 @@ export class ComplexTypeValidator {
         this.definitionResolver = new ComplexTypeDefinitionResolver(sdLoader);
     }
 
-    configureTerminologyResolution(config: Partial<TerminologyResolutionConfig>): void {
+    configureTerminologyResolution(config: Partial<import('../terminology/terminology-provider.js').TerminologyResolutionWithProviderConfig>): void {
         this.valueSetValidator.setResolutionConfig(config);
     }
 

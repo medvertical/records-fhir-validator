@@ -122,7 +122,7 @@ export async function collectSingleResourceValidationIssues(
     ? await deps.validateBundleEntriesIfNeeded(input.resource, input.fhirVersion)
     : [];
 
-  const combined = carryPatientNarrativeOrigins([aspectIssues], [
+  const combined = carryPatientNarrativeOrigins([aspectIssues, bundleEntryIssues], [
     ...(input.profileFallbackIssue ? [input.profileFallbackIssue] : []),
     ...attributedAspectIssues,
     ...universalConstraintIssues,

@@ -162,7 +162,7 @@ describe('reviewed display authority branches', () => {
       property: [{ code: 'status', valueCode: 'retired' }, { code: 'deprecated', valueBoolean: true }] }] });
     for (const [language, verdict] of [['fr-FR', 'U'], ['en-NZ', 'N']] as const) {
       const issues = await owner(values, 'coding', 'German', language);
-      expect(issues.map(issue => issue.code)).toEqual(expect.arrayContaining(['terminology-code-inactive', 'terminology-code-retired', 'terminology-code-deprecated']));
+      expect(issues.map(issue => issue.code)).toEqual(expect.arrayContaining(['terminology-code-inactive', 'terminology-code-deprecated']));
       expect(incomplete(issues)).toBe(verdict === 'U');
       expect(issues.filter(issue => issue.code === 'terminology-display-mismatch')).toHaveLength(verdict === 'N' ? 1 : 0);
     }

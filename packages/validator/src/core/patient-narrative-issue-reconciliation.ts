@@ -46,7 +46,8 @@ export function reconcilePatientNarrativeIssues(
   release?: 'R4' | 'R5' | 'R6',
 ): ValidationIssue[] {
   const known = origins.get(issues);
-  if (!known || !isCanonicalRootNarrative(definition, release)) return issues;
+  const canReconcileBundle = definition?.type === 'Bundle' && (release === 'R4' || release === 'R5');
+  if (!known || (!canReconcileBundle && !isCanonicalRootNarrative(definition, release))) return issues;
   const canonical = issues.filter(issue => known.canonical.has(issue.id ?? '')
     && isCanonicalFailure(issue));
   const reconciled = issues.filter(issue => !known.generated.has(issue.id ?? '')
@@ -136,10 +137,17 @@ function isCanonicalRootNarrative(
       || (constraint.source === undefined && definition.url === DOMAIN));
 }
 
+const BUNDLE_ENTRY_NARRATIVE_PATH_RE = /^Bundle\.entry\[\d+\]\.resource(?:\/\*[^*]*\*\/)?\.text$/;
+
+function isPatientNarrativePath(path: string | undefined): boolean {
+  return path === 'Patient.text'
+    || (typeof path === 'string' && BUNDLE_ENTRY_NARRATIVE_PATH_RE.test(path));
+}
+
 function isCanonicalFailure(issue: ValidationIssue): boolean {
   const details = issueDetails(issue);
   return issue.code === 'dom-6' && issue.ruleId === 'dom-6'
-    && issue.resourceType === 'Patient' && issue.path === 'Patient.text'
+    && issue.resourceType === 'Patient' && isPatientNarrativePath(issue.path)
     && details?.constraintKey === 'dom-6' && details.expression === EXPRESSION
     && details.originalSeverity === 'warning' && details.escalated !== true
     && ['source', 'sourceProfile', 'constraintSource', 'definedIn', 'sourceCanonical']
@@ -149,7 +157,7 @@ function isCanonicalFailure(issue: ValidationIssue): boolean {
 function isGeneratedAdvice(issue: ValidationIssue): boolean {
   const details = issueDetails(issue);
   return issue.code === 'dom-6' && issue.resourceType === 'Patient'
-    && issue.path === 'Patient.text' && issue.ruleId === undefined
+    && isPatientNarrativePath(issue.path) && issue.ruleId === undefined
     && details?.bestPractice === true && details.constraintKey === undefined
     && details.expression === undefined
     && issue.tags?.includes('best-practice') === true && issue.tags.includes('narrative');

@@ -27,6 +27,8 @@ import { validationFailureMetadata } from '../utils/validation-execution-failure
 import type { TerminologyRequestBroker } from './terminology-request-broker.js';
 import type { RemoteValueSetValidationResult } from './terminology-api-types.js';
 import { operationOutcomeHasRejection } from './terminology-api-outcome.js';
+import type { FhirVersion } from './valueset-expansion-cache-key.js';
+import { probeTerminologyServerCapabilities } from './terminology-server-capabilities-probe.js';
 
 interface ValueSetValidateCodeRequest {
   bindingStrength?: 'required' | 'extensible' | 'preferred' | 'example';
@@ -35,6 +37,7 @@ interface ValueSetValidateCodeRequest {
   code: string;
   codeSystemVersion?: string;
   config: TerminologyResolutionConfig;
+  fhirVersion?: FhirVersion;
   override?: TerminologyServerOverride;
   operationCache: TerminologyOperationCache;
   requestConfigBuilder: TerminologyRequestConfigBuilder;
@@ -109,27 +112,124 @@ function isSemanticOutcomeStatus(status: number | undefined): boolean {
   return status === 400 || status === 404 || status === 422;
 }
 
+const R5_ONLY_METADATA_FIELDS = [
+  'versionAlgorithmString',
+  '_versionAlgorithmString',
+  'versionAlgorithmCoding',
+  'copyrightLabel',
+  '_copyrightLabel',
+  'approvalDate',
+  '_approvalDate',
+  'lastReviewDate',
+  '_lastReviewDate',
+  'effectivePeriod',
+  'topic',
+  'author',
+  'editor',
+  'reviewer',
+  'endorser',
+  'relatedArtifact',
+] as const;
+
+const R5_ONLY_FILTER_OPS = new Set(['child-of', 'descendent-leaf']);
+
+function hasR5OnlyComposeFeatures(valueSet: ValueSet): boolean {
+  const compose = valueSet.compose as (NonNullable<ValueSet['compose']> & { property?: unknown[] }) | undefined;
+  if (!compose) return false;
+  if (Array.isArray(compose.property) && compose.property.length > 0) return true;
+  for (const entry of [...(compose.include ?? []), ...(compose.exclude ?? [])]) {
+    for (const filter of entry.filter ?? []) {
+      if (filter.op && R5_ONLY_FILTER_OPS.has(filter.op)) return true;
+    }
+  }
+  return false;
+}
+
+function stripR5OnlyMetadata(valueSet: ContainedValueSet): void {
+  const record = valueSet as unknown as Record<string, unknown>;
+  for (const field of R5_ONLY_METADATA_FIELDS) {
+    delete record[field];
+  }
+  if (Array.isArray(valueSet.contained)) {
+    for (const item of valueSet.contained) {
+      if (item && typeof item === 'object') stripR5OnlyMetadata(item);
+    }
+  }
+}
+
+function prepareInlineValueSetForR4Server(
+  valueSet: ValueSet,
+): { incompatible: true } | { incompatible: false; valueSet: ValueSet } {
+  const withContained = valueSet as ContainedValueSet;
+  if (hasR5OnlyComposeFeatures(withContained)) {
+    return { incompatible: true };
+  }
+  if (Array.isArray(withContained.contained)) {
+    for (const item of withContained.contained) {
+      if (item && typeof item === 'object' && hasR5OnlyComposeFeatures(item)) {
+        return { incompatible: true };
+      }
+    }
+  }
+  const copy = structuredClone(withContained);
+  stripR5OnlyMetadata(copy);
+  return { incompatible: false, valueSet: copy };
+}
+
+async function resolveTargetServerVersions(
+  request: ValueSetValidateCodeRequest,
+): Promise<FhirVersion[]> {
+  const descriptor = request.config.servers?.find(server => server.url === request.serverUrl);
+  if (descriptor?.fhirVersions && descriptor.fhirVersions.length > 0) {
+    return descriptor.fhirVersions;
+  }
+  const probed = await probeTerminologyServerCapabilities({
+    serverUrl: request.serverUrl,
+    auth: resolveRequestAuthForOverride(request.override, request.config.serverUrl),
+    requestConfigBuilder: request.requestConfigBuilder,
+    timeoutMs: getRemoteTerminologyTimeoutMs(request.config, DEFAULT_REMOTE_TERMINOLOGY_TIMEOUT_MS),
+  });
+  return probed.fhirVersions;
+}
+
+async function resolveEffectiveInlineValueSet(
+  request: ValueSetValidateCodeRequest,
+): Promise<{ valueSet?: ValueSet; incompatibleResult?: RemoteValueSetValidationResult }> {
+  const { valueSet, fhirVersion, serverUrl, codeSystemVersion, cacheKey, operationCache } = request;
+  if (!valueSet || (fhirVersion !== 'R5' && fhirVersion !== 'R6')) {
+    return { valueSet };
+  }
+  const serverVersions = await resolveTargetServerVersions(request);
+  if (!serverVersions.includes('R4') || serverVersions.includes(fhirVersion)) {
+    return { valueSet };
+  }
+  const prepared = prepareInlineValueSetForR4Server(valueSet);
+  if (!prepared.incompatible) {
+    return { valueSet: prepared.valueSet };
+  }
+  const incompatibleResult: RemoteValueSetValidationResult = {
+    accepted: false,
+    outcome: 'unverified',
+    reason: 'release-incompatible-valueset',
+    serverUrl,
+    ...(codeSystemVersion ? { requestedCodeSystemVersion: codeSystemVersion } : {}),
+  };
+  operationCache.storeValidateCode(cacheKey, incompatibleResult);
+  return { incompatibleResult };
+}
+
 export async function executeValueSetValidateCodeRequest(
   request: ValueSetValidateCodeRequest,
   broker: TerminologyRequestBroker,
   maxConcurrency: number,
 ): Promise<RemoteValueSetValidationResult> {
   const {
-    bindingStrength,
-    cacheKey,
-    circuitBreaker,
-    code,
-    codeSystemVersion,
-    config,
-    override,
-    operationCache,
-    requestConfigBuilder,
-    serverScope,
-    serverUrl,
-    system,
-    valueSetUrl,
-    valueSet,
+    bindingStrength, cacheKey, circuitBreaker, code, codeSystemVersion, config,
+    override, operationCache, requestConfigBuilder, serverScope, serverUrl, system, valueSetUrl,
   } = request;
+  const resolvedInline = await resolveEffectiveInlineValueSet(request);
+  if (resolvedInline.incompatibleResult) return resolvedInline.incompatibleResult;
+  const effectiveValueSet = resolvedInline.valueSet;
   try {
     const [canonical, valueSetVersion] = valueSetUrl.split('|');
     const [canonicalSystem, pipedSystemVersion] = system ? system.split('|') : [undefined, undefined];
@@ -147,7 +247,7 @@ export async function executeValueSetValidateCodeRequest(
       'valueset-validate-code',
       maxConcurrency,
       () => executeWithRateLimitRetry(async () => {
-        if (valueSet) {
+        if (effectiveValueSet) {
           const requestConfig = await requestConfigBuilder.build(
             resolveRequestAuthForOverride(override, config.serverUrl),
             getRemoteTerminologyTimeoutMs(config, DEFAULT_REMOTE_TERMINOLOGY_TIMEOUT_MS),
@@ -157,7 +257,7 @@ export async function executeValueSetValidateCodeRequest(
               { name: 'code', valueCode: code },
               ...(canonicalSystem ? [{ name: 'system', valueUri: canonicalSystem }] : [{ name: 'inferSystem', valueBoolean: true }]),
               ...(effectiveSystemVersion ? [{ name: 'systemVersion', valueString: effectiveSystemVersion }] : []),
-              ...buildInlineValueSetParameters(valueSet),
+              ...buildInlineValueSetParameters(effectiveValueSet),
             ],
           }, { ...requestConfig, headers: { ...requestConfig.headers, 'Content-Type': 'application/fhir+json' } });
         }

@@ -60,6 +60,7 @@ export function buildTerminologyResolutionConfig(settings: ValidationSettings): 
       fhirVersions: server.fhirVersions,
       preferredSystems: server.preferredSystems,
       snomedEditions: server.snomedEditions,
+      capabilities: server.capabilities,
       circuitOpen: server.circuitOpen,
       authConfig: server.authConfig,
     })),

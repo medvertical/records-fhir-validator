@@ -4,6 +4,7 @@ import type {
   TerminologyServerDescriptor,
 } from './valueset-types.js';
 import { normalizeCodeSystemIdentity } from './code-system-canonical-aliases.js';
+import { getConfiguredTerminologyProvider } from '../terminology/terminology-provider.js';
 
 function cloneAuth(auth: TerminologyApiAuthConfig | undefined): TerminologyApiAuthConfig | undefined {
   return auth ? { ...auth } : undefined;
@@ -15,6 +16,14 @@ function cloneServer(server: TerminologyServerDescriptor): TerminologyServerDesc
     fhirVersions: [...server.fhirVersions],
     preferredSystems: server.preferredSystems ? [...server.preferredSystems] : undefined,
     snomedEditions: server.snomedEditions ? [...server.snomedEditions] : undefined,
+    capabilities: server.capabilities
+      ? {
+          ...server.capabilities,
+          notableSystems: server.capabilities.notableSystems
+            ? [...server.capabilities.notableSystems]
+            : undefined,
+        }
+      : undefined,
     authConfig: cloneAuth(server.authConfig),
   };
 }
@@ -77,7 +86,8 @@ export function terminologyConfigsEqual(
   left: TerminologyResolutionConfig,
   right: TerminologyResolutionConfig,
 ): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
+  return getConfiguredTerminologyProvider(left) === getConfiguredTerminologyProvider(right)
+    && JSON.stringify(left) === JSON.stringify(right);
 }
 
 export function terminologyAuthConfigsEqual(

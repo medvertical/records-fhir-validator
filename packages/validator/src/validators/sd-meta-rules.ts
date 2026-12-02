@@ -14,10 +14,8 @@ import type { ElementDefinition, StructureDefinition } from '../core/structure-d
 import type { StructureDefinitionLoader } from '../core/structure-definition-loader.js';
 import { applicableFhirFamiliesForSidecar, getVersionSpecificRange } from './version-specific-use.js';
 
-const IMPLEMENTS_EXT_URL =
-  'http://hl7.org/fhir/StructureDefinition/structuredefinition-implements';
-const CANONICAL_RESOURCE_URL =
-  'http://hl7.org/fhir/StructureDefinition/CanonicalResource';
+const IMPLEMENTS_EXT_URL = 'http://hl7.org/fhir/StructureDefinition/structuredefinition-implements';
+const CANONICAL_RESOURCE_URL = 'http://hl7.org/fhir/StructureDefinition/CanonicalResource';
 
 const BINDABLE_TYPES = new Set([
   'code', 'Coding', 'CodeableConcept',
@@ -56,16 +54,16 @@ export async function validateCanonicalTargetProfiles(
       const typeSpec = types[t];
       if (!Array.isArray(typeSpec?.targetProfile)) continue;
       if (typeSpec.code === 'Reference' && Array.isArray(typeSpec._targetProfile)) {
-        issues.push(...await checkVersionSpecificReferenceTargets(typeSpec, section, i, t, fhirVersion, sdLoader));
+        issues.push(...await checkVersionSpecificReferenceTargets(typeSpec, section, i, t, fhirVersion, sdLoader, sd));
         continue;
       }
       if (typeSpec.code !== 'canonical') continue;
       for (let k = 0; k < typeSpec.targetProfile.length; k++) {
         const targetUrl = typeSpec.targetProfile[k];
         if (typeof targetUrl !== 'string' || !targetUrl) continue;
-        const targetSd = await loadSdSafe(sdLoader, targetUrl, fhirVersion);
+        const targetSd = await loadSdSafe(sdLoader, targetUrl, fhirVersion, sd);
         if (!targetSd) continue;
-        if (!(await reachesCanonicalResource(targetSd, fhirVersion, sdLoader, new Set()))) {
+        if ((await reachesCanonicalResource(targetSd, fhirVersion, sdLoader, new Set())) === false) {
           const targetId = targetSd.version ? `${targetSd.url}|${targetSd.version}` : (targetSd.url ?? targetUrl);
           issues.push(createValidationIssue({
             code: 'sd-canonical-target-not-canonical',
@@ -84,6 +82,7 @@ export async function validateCanonicalTargetProfiles(
 async function checkVersionSpecificReferenceTargets(
   typeSpec: NonNullable<ElementDefinition['type']>[number],
   section: string, i: number, t: number, fhirVersion: 'R4' | 'R5' | 'R6', sdLoader: StructureDefinitionLoader,
+  referencingSd: StructureDefinition,
 ): Promise<ValidationIssue[]> {
   const issues: ValidationIssue[] = [];
   const targets = typeSpec.targetProfile ?? [];
@@ -95,7 +94,7 @@ async function checkVersionSpecificReferenceTargets(
     const families = applicableFhirFamiliesForSidecar(sidecar, fhirVersion);
     let resolved = false;
     for (const family of families) {
-      if (await loadSdSafe(sdLoader, targetUrl, family)) { resolved = true; break; }
+      if (await loadSdSafe(sdLoader, targetUrl, family, referencingSd)) { resolved = true; break; }
     }
     if (!resolved) {
       issues.push(createValidationIssue({
@@ -111,40 +110,34 @@ async function checkVersionSpecificReferenceTargets(
 }
 
 async function reachesCanonicalResource(
-  sd: StructureDefinition,
-  fhirVersion: 'R4' | 'R5' | 'R6',
-  sdLoader: StructureDefinitionLoader,
-  visited: Set<string>,
-): Promise<boolean> {
+  sd: StructureDefinition, fhirVersion: 'R4' | 'R5' | 'R6',
+  sdLoader: StructureDefinitionLoader, visited: Set<string>,
+): Promise<boolean | null> {
   const canonical = stripVersion(sd.url);
   if (canonical === CANONICAL_RESOURCE_URL || sd.type === 'CanonicalResource') return true;
   if (canonical) {
     if (visited.has(canonical)) return false;
     visited.add(canonical);
   }
-
-  const candidates: string[] = [];
-  if (typeof sd.baseDefinition === 'string' && sd.baseDefinition) {
-    candidates.push(sd.baseDefinition);
-  }
-  const extensions = Array.isArray(sd.extension) ? sd.extension : [];
-  for (const ext of extensions) {
+  const candidates: string[] = typeof sd.baseDefinition === 'string' && sd.baseDefinition ? [sd.baseDefinition] : [];
+  for (const ext of Array.isArray(sd.extension) ? sd.extension : []) {
     if (!isRecord(ext) || ext.url !== IMPLEMENTS_EXT_URL) continue;
     const uri = typeof ext.valueUri === 'string' ? ext.valueUri
       : typeof ext.valueCanonical === 'string' ? ext.valueCanonical : undefined;
     if (uri) candidates.push(uri);
   }
-
+  let hasUnresolvedAncestor = false;
   for (const nextUrl of candidates) {
-    if (stripVersion(nextUrl) === CANONICAL_RESOURCE_URL) return true;
     const nextCanonical = stripVersion(nextUrl);
+    if (nextCanonical === CANONICAL_RESOURCE_URL) return true;
     if (nextCanonical && visited.has(nextCanonical)) continue;
-    const nextSd = await loadSdSafe(sdLoader, nextUrl, fhirVersion);
-    if (nextSd && await reachesCanonicalResource(nextSd, fhirVersion, sdLoader, visited)) {
-      return true;
-    }
+    const nextSd = await loadSdSafe(sdLoader, nextUrl, fhirVersion, sd);
+    if (!nextSd) { hasUnresolvedAncestor = true; continue; }
+    const reached = await reachesCanonicalResource(nextSd, fhirVersion, sdLoader, visited);
+    if (reached === true) return true;
+    if (reached === null) hasUnresolvedAncestor = true;
   }
-  return false;
+  return hasUnresolvedAncestor ? null : false;
 }
 
 function validateRangeBounds(diffElements: ElementDefinition[]): ValidationIssue[] {
@@ -329,8 +322,17 @@ function compareBoundValues(minVal: unknown, maxVal: unknown, suffix: string): n
   return 0;
 }
 
-async function loadSdSafe(sdLoader: StructureDefinitionLoader, url: string, fhirVersion: 'R4' | 'R5' | 'R6'): Promise<StructureDefinition | null> {
-  try { return await sdLoader.loadProfile(url, fhirVersion); } catch { return null; }
+async function loadSdSafe(
+  sdLoader: StructureDefinitionLoader,
+  url: string,
+  fhirVersion: 'R4' | 'R5' | 'R6',
+  referencingSd?: StructureDefinition,
+): Promise<StructureDefinition | null> {
+  try {
+    return referencingSd && sdLoader.loadReferencedProfile
+      ? await sdLoader.loadReferencedProfile(url, referencingSd, fhirVersion)
+      : await sdLoader.loadProfile(url, fhirVersion);
+  } catch { return null; }
 }
 function parseFiniteMax(max: string | undefined): number | undefined {
   if (typeof max !== 'string' || max === '*' || max.length === 0) return undefined;

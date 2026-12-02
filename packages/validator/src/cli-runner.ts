@@ -1,28 +1,23 @@
 import { readFileSync } from 'node:fs';
 import { extname, resolve } from 'node:path';
 import { shouldIncludeFile, walkFhirInput } from './cli-file-matching.js';
-import { severityOf } from './cli-renderer.js';
-import type { CliOptions, CliSummary, CliValidationIssue, FileResult } from './cli-types.js';
-import { inferCodeBasedProfiles } from './core/code-inferred-profiles.js';
-import { getPrimaryDeclaredProfile } from './core/declared-profile-utils.js';
+import { streamFhirNdjsonFile, type FhirResourceLike } from './cli-ndjson-stream.js';
+import { validateResourceRecord, type CliValidateRequest } from './cli-record-validator.js';
+import type {
+  CliOptions,
+  CliRunResult,
+  FileResult,
+  SingleFileOutcome,
+} from './cli-types.js';
+import { runValidationInWorkerPool } from './cli-worker-pool.js';
 import type { recordsValidator } from './index.js';
-import { parseFhirNdjson, parseFhirXml } from './input/index.js';
+import { parseFhirXml } from './input/index.js';
 import { parseJsonWithNumberSources } from './input/fhir-json-input.js';
 import type { FhirInputDiagnostic } from './input/fhir-input-types.js';
-import { extractCompliesWithClaims, type ComplianceStatus } from './validators/complies-with-result.js';
-import { profileCanonicalMetadata } from './utils/sensitive-logging-metadata.js';
 import { withBatchProfileMetadataCache } from './validation-dependency-snapshot.js';
+import { probeAndApplyServerCapabilities } from './validators/terminology-server-capabilities-probe.js';
 
-interface FhirResourceLike {
-  resourceType: string;
-}
-
-export interface CliRunResult {
-  summary: CliSummary;
-  results: FileResult[];
-}
-
-type ValidateRequest = typeof recordsValidator.validateRequest;
+export type { CliRunResult } from './cli-types.js';
 
 function isFhirResource(value: unknown): value is FhirResourceLike {
   return typeof value === 'object'
@@ -51,15 +46,34 @@ export function findInputFiles(options: Pick<CliOptions, 'paths' | 'include' | '
 export async function runValidation(
   files: string[],
   options: CliOptions,
-  validateRequest?: ValidateRequest,
+  validateRequest?: CliValidateRequest,
 ): Promise<CliRunResult> {
+  const workerCount = options.workers ?? 1;
+  if (!validateRequest && workerCount > 1 && files.length > 1) {
+    return runValidationInWorkerPool(files, options, Math.min(workerCount, files.length));
+  }
   const resolveValidator = validateRequest ?? createDefaultCliValidateRequest(options);
   return withBatchProfileMetadataCache(() => runValidationFiles(files, options, resolveValidator));
 }
 
-function createDefaultCliValidateRequest(options: CliOptions): ValidateRequest {
+export function createDefaultCliValidateRequest(options: CliOptions): CliValidateRequest {
   let validatorPromise: Promise<typeof recordsValidator> | undefined;
-  const loadValidator = () => (validatorPromise ??= import('./index.js').then(module => module.recordsValidator));
+  const loadValidator = () => (validatorPromise ??= import('./index.js').then(async module => {
+    const validator = module.recordsValidator;
+    if (options.txServer || options.offline) {
+      const probedServer = options.txServer && !options.offline
+        ? await probeAndApplyServerCapabilities({ id: 'cli-tx-server', url: options.txServer, enabled: true, fhirVersions: [] })
+        : undefined;
+      await validator.configureTerminologyResolution({
+        strategy: options.offline ? 'local-only' : 'local-first',
+        serverUrl: options.txServer,
+        ...(probedServer ? { servers: [probedServer] } : {}),
+        reportUnverifiedBindings: true,
+        strictUnverifiedRequiredBindings: true,
+      });
+    }
+    return validator;
+  }));
   const runtime = options.igs || options.offline || options.packageCache
     ? {
       key: JSON.stringify([options.packageCache, options.igs, options.offline]),
@@ -82,7 +96,7 @@ function createDefaultCliValidateRequest(options: CliOptions): ValidateRequest {
 async function runValidationFiles(
   files: string[],
   options: CliOptions,
-  validateRequest: ValidateRequest,
+  validateRequest: CliValidateRequest,
 ): Promise<CliRunResult> {
   const results: FileResult[] = [];
   let totalErrors = 0;
@@ -90,100 +104,11 @@ async function runValidationFiles(
   let totalIssues = 0;
 
   for (const file of files) {
-    const inputDiagnostics: FhirInputDiagnostic[] = [];
-    let resources: FhirResourceLike[];
-    try {
-      resources = parseInputResources(
-        file, readFileSync(file, 'utf8'), options.fhirVersion, inputDiagnostics,
-      );
-    } catch (err) {
-      totalErrors++;
-      results.push({
-        file,
-        error: `Could not parse FHIR input: ${err instanceof Error ? err.message : String(err)}`,
-        issues: [],
-      });
-      continue;
-    }
-
-    for (let resourceIndex = 0; resourceIndex < resources.length; resourceIndex++) {
-      const resource = resources[resourceIndex];
-      const resultFile = resources.length === 1 ? file : `${file}#${resourceIndex + 1}`;
-      // Naming the base StructureDefinition here is not the same as naming
-      // nothing: the engine treats an explicit profile as the reader's
-      // instruction and stops looking, so the base canonical silently
-      // outranked the resource's own meta.profile and the profiles the
-      // specification implies from its code. Only --profile-url is an
-      // instruction; otherwise let the engine decide and report what it chose.
-      const requestedProfileUrl = options.profileUrl;
-      const profileUrl =
-        requestedProfileUrl
-        ?? getPrimaryDeclaredProfile(resource)
-        ?? inferCodeBasedProfiles(resource)[0]
-        ?? `http://hl7.org/fhir/StructureDefinition/${resource.resourceType}`;
-      const claims = new Map(extractCompliesWithClaims(resource).map(canonical => [profileCanonicalMetadata(canonical).profileRef, canonical]));
-      const assessments = new Map<string, ComplianceStatus>();
-      const complianceResult = () => claims.size ? {
-        profileCompliance: [...claims.values()].map(claimedCanonical => ({
-          claimedCanonical, status: assessments.get(claimedCanonical) ?? 'unknown' as const,
-        })),
-      } : {};
-
-      try {
-        const issues = await validateRequest({
-          resource,
-          ...(requestedProfileUrl ? { profileUrl: requestedProfileUrl } : {}),
-          fhirVersion: options.fhirVersion,
-        });
-        const issueList: CliValidationIssue[] = [
-          ...inputDiagnostics.map((diagnostic) => ({
-            severity: 'error',
-            code: diagnostic.code === 'xml-text-not-allowed'
-              ? 'structural-xml-text-not-allowed'
-              : diagnostic.code === 'xml-attribute-empty'
-                ? 'structural-xml-attribute-empty'
-                : 'structural-xml-attribute-undefined',
-            message: diagnostic.message,
-            path: diagnostic.path,
-          } as unknown as CliValidationIssue)),
-          ...(Array.isArray(issues) ? issues.map(issue => {
-            const details = issue.details;
-            if (typeof details !== 'object' || details === null || !('complianceStatus' in details)
-              || !('profileRef' in details) || typeof details.profileRef !== 'string') return issue;
-            const claimedCanonical = claims.get(details.profileRef);
-            if (!claimedCanonical) return issue;
-            const status = details.complianceStatus;
-            if (status === 'fail' || status === 'unresolved' || status === 'unknown' || status === 'pass') {
-              assessments.set(claimedCanonical, status);
-            }
-            return { ...issue, claimedCanonical };
-          }) : []),
-        ];
-        for (const issue of issueList) {
-          totalIssues++;
-          const severity = severityOf(issue);
-          if (severity === 'error' || severity === 'fatal') totalErrors++;
-          else if (severity === 'warning') totalWarnings++;
-        }
-        results.push({
-          file: resultFile,
-          resourceType: resource.resourceType,
-          profileUrl,
-          issues: issueList,
-          ...complianceResult(),
-        });
-      } catch (err) {
-        totalErrors++;
-        results.push({
-          file: resultFile,
-          resourceType: resource.resourceType,
-          profileUrl,
-          error: `Validator failed: ${err instanceof Error ? err.message : String(err)}`,
-          issues: [],
-          ...complianceResult(),
-        });
-      }
-    }
+    const outcome = await validateSingleFile(file, options, validateRequest);
+    results.push(...outcome.results);
+    totalErrors += outcome.errors;
+    totalWarnings += outcome.warnings;
+    totalIssues += outcome.issues;
   }
 
   return {
@@ -197,7 +122,101 @@ async function runValidationFiles(
   };
 }
 
-function parseInputResources(
+export async function validateSingleFile(
+  file: string,
+  options: CliOptions,
+  validateRequest: CliValidateRequest,
+): Promise<SingleFileOutcome> {
+  if (extname(file).toLowerCase() === '.ndjson') {
+    return validateStreamingNdjsonFile(file, options, validateRequest);
+  }
+
+  const inputDiagnostics: FhirInputDiagnostic[] = [];
+  let resources: FhirResourceLike[];
+  try {
+    resources = parseNonNdjsonResources(
+      file,
+      readFileSync(file, 'utf8'),
+      options.fhirVersion,
+      inputDiagnostics,
+    );
+  } catch (err) {
+    return parseErrorOutcome(file, err);
+  }
+
+  const results: FileResult[] = [];
+  let totalErrors = 0;
+  let totalWarnings = 0;
+  let totalIssues = 0;
+
+  for (let resourceIndex = 0; resourceIndex < resources.length; resourceIndex++) {
+    const resource = resources[resourceIndex];
+    const resultFile = resources.length === 1 ? file : `${file}#${resourceIndex + 1}`;
+    const validated = await validateResourceRecord(
+      resource,
+      resultFile,
+      options,
+      validateRequest,
+      inputDiagnostics,
+    );
+    results.push(validated.result);
+    totalErrors += validated.errors;
+    totalWarnings += validated.warnings;
+    totalIssues += validated.issues;
+  }
+
+  return { results, errors: totalErrors, warnings: totalWarnings, issues: totalIssues };
+}
+
+async function validateStreamingNdjsonFile(
+  file: string,
+  options: CliOptions,
+  validateRequest: CliValidateRequest,
+): Promise<SingleFileOutcome> {
+  const results: FileResult[] = [];
+  let totalErrors = 0;
+  let totalWarnings = 0;
+  let totalIssues = 0;
+
+  try {
+    for await (const { resource, recordIndex } of streamFhirNdjsonFile(file)) {
+      if (recordIndex === 1 && results.length === 1) {
+        results[0].file = `${file}#1`;
+      }
+      const resultFile = recordIndex === 0 ? file : `${file}#${recordIndex + 1}`;
+      const validated = await validateResourceRecord(
+        resource,
+        resultFile,
+        options,
+        validateRequest,
+        [],
+      );
+      results.push(validated.result);
+      totalErrors += validated.errors;
+      totalWarnings += validated.warnings;
+      totalIssues += validated.issues;
+    }
+  } catch (err) {
+    return parseErrorOutcome(file, err);
+  }
+
+  return { results, errors: totalErrors, warnings: totalWarnings, issues: totalIssues };
+}
+
+function parseErrorOutcome(file: string, err: unknown): SingleFileOutcome {
+  return {
+    results: [{
+      file,
+      error: `Could not parse FHIR input: ${err instanceof Error ? err.message : String(err)}`,
+      issues: [],
+    }],
+    errors: 1,
+    warnings: 0,
+    issues: 0,
+  };
+}
+
+function parseNonNdjsonResources(
   file: string,
   source: string,
   fhirVersion?: string,
@@ -213,9 +232,6 @@ function parseInputResources(
     // adapter's findings have to be carried forward here.
     if (parsed.diagnostics?.length && diagnostics) diagnostics.push(...parsed.diagnostics);
     return requireFhirResources(parsed.resources, 'XML');
-  }
-  if (extension === '.ndjson') {
-    return requireFhirResources(parseFhirNdjson(source).resources, 'NDJSON');
   }
   const parsed = parseJsonWithNumberSources(source);
   if (!isFhirResource(parsed)) {

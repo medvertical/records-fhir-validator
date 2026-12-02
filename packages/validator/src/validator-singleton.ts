@@ -4,7 +4,6 @@ import { fingerprintPinnedCanonicals } from './core/sd-loader-pinned-canonical.j
 import type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
 import { resolveFhirReleaseContext, validateAllResources, type PublicFhirVersion } from './public-validation-api.js';
 import { logger } from './logger.js';
-import type { TerminologyResolutionConfig } from './validators/valueset-validator.js';
 import { ValidatorRuntimeRegistry } from './validator-runtime-registry.js';
 import {
   configurePublicReleaseRuntime,
@@ -21,6 +20,8 @@ export { resolveScopedProfileCacheMaxEntries } from './validator-singleton-defau
 import { mergeConstraintDiagnostics } from './validator-constraint-diagnostics.js';
 import { mergeFHIRPathCacheStats } from './validator-fhirpath-cache-stats.js';
 import { snapshotTerminologyConfig } from './validators/terminology-config-snapshot.js';
+import { DEFAULT_RESOLUTION_CONFIG } from './validators/valueset-types.js';
+import type { TerminologyResolutionWithProviderConfig } from './terminology/terminology-provider.js';
 import { prepareConfiguredRecordsRuntime, resolveConfiguredRecordsBatchRuntime, resolveConfiguredRecordsRuntime } from './validator-configured-runtime.js';
 import type { RecordsValidatorConfig } from './core/validator-engine-config.js';
 import { parseAllowedPackages } from './core/sd-loader-package-config.js';
@@ -32,7 +33,7 @@ export type {
   RecordsValidatorValidation,
 } from './validator-singleton-types.js';
 
-let globalTerminologyResolutionConfig: TerminologyResolutionConfig | undefined;
+let globalTerminologyResolutionConfig: TerminologyResolutionWithProviderConfig | undefined;
 let globalPinnedCanonicals: Map<string, string> | undefined;
 
 async function createRecordsValidator(scoped = false, config?: RecordsValidatorConfig): Promise<RecordsValidator> {
@@ -249,7 +250,8 @@ export const recordsValidator: RecordsValidatorSingleton = {
     return instance.getQuestionnaire(canonicalOrRef);
   },
   async configureTerminologyResolution(config) {
-    const snapshot = snapshotTerminologyConfig(config);
+    const merged: TerminologyResolutionWithProviderConfig = { ...DEFAULT_RESOLUTION_CONFIG, ...config };
+    const snapshot = snapshotTerminologyConfig(merged);
     globalTerminologyResolutionConfig = snapshot;
     await Promise.all(currentOrDefaultValidatorPromises().map(async entry => {
       (await entry).configureTerminologyResolution(snapshotTerminologyConfig(snapshot));

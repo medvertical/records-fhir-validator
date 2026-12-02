@@ -2,7 +2,11 @@ import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
-import { lookupProfilePackageDirectory, recordProfilePackageProvenance } from '../package/canonical-pin-provenance.js';
+import {
+  lookupProfilePackageDirectory,
+  lookupProfilePackageProvenance,
+  recordProfilePackageProvenance,
+} from '../package/canonical-pin-provenance.js';
 import { readStablePackageFile } from '../package/package-file-read-authority.js';
 import {
   currentPreparedPackageBasis,
@@ -12,8 +16,10 @@ import {
 } from './package-catalog-preparation.js';
 import {
   copyPreparedProfileDefinition,
+  isPreparedProfileDefinition,
   preparedProfileBasis,
   prepareFileProfileDefinition,
+  sealPreparedProfileDefinition,
 } from './prepared-profile-definitions.js';
 import type { StructureDefinition } from './structure-definition-types.js';
 
@@ -71,7 +77,9 @@ export class VerifiedLocalProfileCache {
       }
     }
     const copy = copyPreparedProfileDefinition(entry.sd);
-    recordProfilePackageProvenance(copy, entry.packageName, entry.packageDirectory);
+    if (!lookupProfilePackageProvenance(copy)) {
+      recordProfilePackageProvenance(copy, entry.packageName, entry.packageDirectory);
+    }
     return {
       sd: copy,
       packageName: entry.packageName,
@@ -85,18 +93,16 @@ export class VerifiedLocalProfileCache {
     key: string,
     match: LocalProfileMatch & { sha256: string },
     packageSources: readonly string[],
-  ): Promise<void> {
+  ): Promise<StructureDefinition | undefined> {
     const filePath = path.join(match.packageDirectory, match.filename);
     const fileSignature = await safeStatSignature(filePath);
-    if (!fileSignature) return;
+    if (!fileSignature) return undefined;
     const indexPath = path.join(match.packageDirectory, '.index.json');
     const indexSignature = await safeStatSignature(indexPath);
     const sourceDirSignatures = await Promise.all(
       packageSources.map(async dir => ({ dir, signature: await safeStatSignature(dir) })),
     );
-    const cloned = structuredClone(match.sd);
-    recordProfilePackageProvenance(cloned, match.packageName, match.packageDirectory);
-    const prepared = prepareFileProfileDefinition(cloned);
+    const prepared = prepareCachedProfileDefinition(match.sd, match.packageName, match.packageDirectory);
     this.entries.set(key, {
       packageName: match.packageName,
       packageDirectory: match.packageDirectory,
@@ -108,6 +114,7 @@ export class VerifiedLocalProfileCache {
       sha256: match.sha256,
       sd: prepared,
     });
+    return prepared;
   }
 
   clear(): void {
@@ -144,7 +151,10 @@ export async function resolveCachedLocalProfile(
     const cached = await verifiedCache.get(localKey, onStalePackageDirectory);
     if (cached) return cached;
     const match = await search();
-    if (match?.sha256) await verifiedCache.set(localKey, { ...match, sha256: match.sha256 }, packageSources);
+    if (match?.sha256) {
+      const prepared = await verifiedCache.set(localKey, { ...match, sha256: match.sha256 }, packageSources);
+      if (prepared) return { ...match, sd: copyPreparedProfileDefinition(prepared) };
+    }
     return match;
   };
 
@@ -159,9 +169,14 @@ export async function resolveCachedLocalProfile(
     async () => {
       resolvedMatch = await resolveMatch();
       if (!resolvedMatch?.sha256) return resolvedMatch;
-      const cloned = structuredClone(resolvedMatch.sd);
-      recordProfilePackageProvenance(cloned, resolvedMatch.packageName, resolvedMatch.packageDirectory);
-      return { ...resolvedMatch, sd: prepareFileProfileDefinition(cloned) };
+      return {
+        ...resolvedMatch,
+        sd: prepareCachedProfileDefinition(
+          resolvedMatch.sd,
+          resolvedMatch.packageName,
+          resolvedMatch.packageDirectory,
+        ),
+      };
     },
     {
       admit: value => Boolean(value?.sha256),
@@ -175,8 +190,34 @@ export async function resolveCachedLocalProfile(
   );
   if (!entry) return null;
   const copy = copyPreparedProfileDefinition(entry.sd, preparedPackageCatalogBasis(prepKey, entry));
-  recordProfilePackageProvenance(copy, entry.packageName, entry.packageDirectory);
+  if (!lookupProfilePackageProvenance(copy)) {
+    recordProfilePackageProvenance(copy, entry.packageName, entry.packageDirectory);
+  }
   return copy;
+}
+
+function prepareCachedProfileDefinition(
+  sd: StructureDefinition,
+  packageName: string,
+  packageDirectory: string,
+): StructureDefinition {
+  if (isPreparedProfileDefinition(sd)) {
+    const origin = lookupProfilePackageProvenance(sd);
+    if (
+      Object.isFrozen(sd)
+      && origin
+      && lookupProfilePackageDirectory(sd) === packageDirectory
+      && `${origin.name}#${origin.version}` === packageName
+    ) {
+      return sealPreparedProfileDefinition(sd);
+    }
+    const copy = copyPreparedProfileDefinition(sd);
+    recordProfilePackageProvenance(copy, packageName, packageDirectory);
+    return sealPreparedProfileDefinition(copy);
+  }
+  const cloned = structuredClone(sd);
+  recordProfilePackageProvenance(cloned, packageName, packageDirectory);
+  return prepareFileProfileDefinition(cloned);
 }
 
 async function safeStatSignature(targetPath: string): Promise<string | null> {

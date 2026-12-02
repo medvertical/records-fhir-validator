@@ -10,21 +10,21 @@
  */
 
 import fhirpath from 'fhirpath';
-import r4Model from 'fhirpath/fhir-context/r4/index.js';
-import r5Model from 'fhirpath/fhir-context/r5/index.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/index.js';
+import { getFhirPathModel } from '../core/fhirpath-context.js';
+import { buildUserInvocationTable } from './fhirpath-custom-functions.js';
+import { VersionedExpressionCache } from './fhirpath-expression-cache-core.js';
 import type { QuestionnaireItem, QuestionnaireResponseItem } from './questionnaire-types.js';
 import { visitQuestionnaireResponseItems } from './questionnaire-response-traversal.js';
-
-const LAUNCH_CONTEXT_EXT =
-  'http://hl7.org/fhir/uv/sdc/StructureDefinition/sdc-questionnaire-launchContext';
-const ENABLE_WHEN_EXPR_EXT =
-  'http://hl7.org/fhir/uv/sdc/StructureDefinition/sdc-questionnaire-enableWhenExpression';
-const VARIABLE_EXT =
-  'http://hl7.org/fhir/StructureDefinition/variable';
-const TARGET_CONSTRAINT_EXT =
-  'http://hl7.org/fhir/StructureDefinition/targetConstraint';
+import {
+  type LaunchContextDecl,
+  type TargetConstraintDecl,
+  parseEnableWhenExpressions,
+  parseLaunchContextDecls,
+  parseTargetConstraints,
+  parseVariableExtensions,
+} from './questionnaire-sdc-expression-extraction.js';
 
 export type LaunchContextInput =
   | { kind: 'resource'; resource: Record<string, unknown>; source?: string }
@@ -33,21 +33,40 @@ export type LaunchContextInput =
 
 export type LaunchContextMap = Record<string, LaunchContextInput>;
 
-interface LaunchContextDecl {
-  name: string;
-  types: string[];
-}
-
-interface TargetConstraintDecl {
-  key: string;
-  severity: 'error' | 'warning';
-  human: string;
-  expression: string;
-}
-
 const STANDARD_FHIRPATH_VARS = new Set([
   'context', 'resource', 'rootResource', 'questionnaire', 'qitem', 'ucum', 'sct', 'loinc',
 ]);
+
+type InvocationTable = ReturnType<typeof buildUserInvocationTable>;
+let activeUserInvocationTable: InvocationTable | undefined;
+
+function buildDelegatingInvocationTable(): InvocationTable {
+  const base = buildUserInvocationTable(undefined);
+  const delegating: Record<string, unknown> = {};
+  for (const [name, entry] of Object.entries(base)) {
+    const entryObj = entry as { fn: (...args: unknown[]) => unknown; arity?: unknown; internalStructures?: boolean };
+    delegating[name] = {
+      ...entryObj,
+      fn: (...args: unknown[]) => {
+        const active = activeUserInvocationTable?.[name as keyof InvocationTable] as typeof entryObj | undefined;
+        return (active ?? entryObj).fn(...args);
+      },
+    };
+  }
+  return delegating as InvocationTable;
+}
+
+type UserInvocationTable = NonNullable<Parameters<typeof fhirpath.compile>[2]>['userInvocationTable'];
+const DELEGATING_INVOCATION_TABLE = buildDelegatingInvocationTable() as unknown as UserInvocationTable;
+
+const sdcExpressionCache = new VersionedExpressionCache<ReturnType<typeof fhirpath.compile>>({
+  maxSize: 500,
+  compile: (expression, fhirVersion) => fhirpath.compile(
+    expression,
+    getFhirPathModel(fhirVersion),
+    { async: false, userInvocationTable: DELEGATING_INVOCATION_TABLE },
+  ),
+});
 
 export function validateQuestionnaireSdcExpressions(params: {
   response: Record<string, unknown>;
@@ -58,14 +77,17 @@ export function validateQuestionnaireSdcExpressions(params: {
 }): ValidationIssue[] {
   const { response, questionnaire, questionMap, launchContext, fhirVersion = 'R4' } = params;
   const issues: ValidationIssue[] = [];
-  const model = fhirVersion === 'R4' ? r4Model : r5Model;
+  const model = fhirVersion;
+  const previousTable = activeUserInvocationTable;
+  activeUserInvocationTable = buildUserInvocationTable(response);
+  try {
 
-  const env: Record<string, unknown> = {
+  const env: Record<string, unknown> = Object.assign(Object.create(null), {
     resource: response,
     rootResource: response,
     context: response,
     questionnaire,
-  };
+  });
 
   // 1. Validate and bind launchContext entries against Questionnaire declarations.
   const decls = parseLaunchContextDecls(questionnaire.extension);
@@ -88,7 +110,7 @@ export function validateQuestionnaireSdcExpressions(params: {
     visitQuestionnaireResponseItems(responseItems, 'QuestionnaireResponse.item', (item, itemPath) => {
       const question = item.linkId ? questionMap.get(item.linkId) : undefined;
       if (!question) return;
-      const itemEnv = { ...env, context: item, qitem: question };
+      const itemEnv = Object.assign(Object.create(null), env, { context: item, qitem: question });
       evaluateVariableExtensions(question.extension, item, itemEnv, model);
       evaluateItemEnableWhenExpression(item, question, itemPath, itemEnv, model, issues);
       for (const tc of parseTargetConstraints(question.extension)) {
@@ -98,6 +120,9 @@ export function validateQuestionnaireSdcExpressions(params: {
   }
 
   return issues;
+  } finally {
+    activeUserInvocationTable = previousTable;
+  }
 }
 
 function bindLaunchContext(
@@ -154,14 +179,7 @@ function evaluateVariableExtensions(
   env: Record<string, unknown>,
   model: unknown,
 ): void {
-  if (!Array.isArray(extensions)) return;
-  for (const ext of extensions) {
-    if (!isRecord(ext) || ext.url !== VARIABLE_EXT) continue;
-    const expr = isRecord(ext.valueExpression) ? ext.valueExpression : undefined;
-    const name = typeof expr?.name === 'string' ? expr.name : undefined;
-    const body = typeof expr?.expression === 'string' ? expr.expression : undefined;
-    const lang = typeof expr?.language === 'string' ? expr.language : 'text/fhirpath';
-    if (!name || !body || lang !== 'text/fhirpath') continue;
+  for (const { name, expression: body } of parseVariableExtensions(extensions)) {
     if (findMissingEnvVar(body, env)) continue;
     try {
       const result = evalFhirPath(contextNode, body, env, model);
@@ -180,14 +198,7 @@ function evaluateItemEnableWhenExpression(
   model: unknown,
   issues: ValidationIssue[],
 ): void {
-  const exts = Array.isArray(question.extension) ? question.extension : [];
-  for (const ext of exts) {
-    if (!isRecord(ext) || ext.url !== ENABLE_WHEN_EXPR_EXT) continue;
-    const expr = isRecord(ext.valueExpression) ? ext.valueExpression : undefined;
-    const body = typeof expr?.expression === 'string' ? expr.expression : undefined;
-    const lang = typeof expr?.language === 'string' ? expr.language : 'text/fhirpath';
-    if (!body || lang !== 'text/fhirpath') continue;
-
+  for (const body of parseEnableWhenExpressions(question.extension)) {
     const missingVar = findMissingEnvVar(body, env);
     if (missingVar) {
       issues.push(createValidationIssue({
@@ -267,9 +278,11 @@ function evalFhirPath(
   node: unknown,
   expression: string,
   env: Record<string, unknown>,
-  model: unknown,
+  fhirVersion: unknown,
 ): unknown[] {
-  const out = fhirpath.evaluate(node, expression, env, model as Parameters<typeof fhirpath.evaluate>[3]);
+  const version = fhirVersion === 'R5' || fhirVersion === 'R6' ? fhirVersion : 'R4';
+  const compiled = sdcExpressionCache.getOrCompile(expression, version);
+  const out = compiled(node, env);
   return Array.isArray(out) ? out : [out];
 }
 
@@ -285,59 +298,7 @@ function findMissingEnvVar(expression: string, env: Record<string, unknown>): st
   for (const match of matches) {
     const varName = match[1];
     if (STANDARD_FHIRPATH_VARS.has(varName)) continue;
-    if (!(varName in env)) return varName;
+    if (!Object.hasOwn(env, varName)) return varName;
   }
   return undefined;
-}
-
-function parseLaunchContextDecls(extensions: unknown): Map<string, LaunchContextDecl> {
-  const map = new Map<string, LaunchContextDecl>();
-  if (!Array.isArray(extensions)) return map;
-  for (const ext of extensions) {
-    if (!isRecord(ext) || ext.url !== LAUNCH_CONTEXT_EXT || !Array.isArray(ext.extension)) continue;
-    let name: string | undefined;
-    const types: string[] = [];
-    for (const sub of ext.extension) {
-      if (!isRecord(sub)) continue;
-      if (sub.url === 'name') {
-        if (isRecord(sub.valueCoding) && typeof sub.valueCoding.code === 'string') name = sub.valueCoding.code;
-        else if (typeof sub.valueId === 'string') name = sub.valueId;
-      } else if (sub.url === 'type' && typeof sub.valueCode === 'string') {
-        types.push(sub.valueCode);
-      }
-    }
-    if (name) map.set(name, { name, types });
-  }
-  return map;
-}
-
-function parseTargetConstraints(extensions: unknown): TargetConstraintDecl[] {
-  const out: TargetConstraintDecl[] = [];
-  if (!Array.isArray(extensions)) return out;
-  for (const ext of extensions) {
-    if (!isRecord(ext) || ext.url !== TARGET_CONSTRAINT_EXT || !Array.isArray(ext.extension)) continue;
-    let key = '';
-    let severity: 'error' | 'warning' = 'error';
-    let human = '';
-    let expression = '';
-    let language = 'text/fhirpath';
-    for (const sub of ext.extension) {
-      if (!isRecord(sub)) continue;
-      if (sub.url === 'key' && typeof sub.valueId === 'string') key = sub.valueId;
-      else if (sub.url === 'severity' && (sub.valueCode === 'error' || sub.valueCode === 'warning')) severity = sub.valueCode;
-      else if (sub.url === 'human' && typeof sub.valueString === 'string') human = sub.valueString;
-      else if (sub.url === 'expression' && isRecord(sub.valueExpression)) {
-        if (typeof sub.valueExpression.expression === 'string') expression = sub.valueExpression.expression;
-        if (typeof sub.valueExpression.language === 'string') language = sub.valueExpression.language;
-      }
-    }
-    if (key && expression && language === 'text/fhirpath') {
-      out.push({ key, severity, human, expression });
-    }
-  }
-  return out;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

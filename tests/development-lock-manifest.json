@@ -6,23 +6,23 @@
     "publishedTarballsChanged": false
   },
   "candidate": {
-    "validator": "0.11.1",
-    "validationTypes": "0.2.6"
+    "validator": "0.12.0",
+    "validationTypes": "0.2.7"
   },
   "files": {
     "rootPackage": {
-      "sha256": "f310df138a5b0318a5089128b8ffaa8c431babab50487e8cfa047fb909de041d"
+      "sha256": "6f29b554eb38ea6f4f8601fae6a51a8038a07179c6981be4047667c75baddc08"
     },
     "validatorPackage": {
-      "sha256": "78374430378e323c8f0a11c1d423e41f584111942f1a88dadfd71ad9f3dc3315"
+      "sha256": "ec57f03efa0b1e232da6806567a4bfd7f6ef7136add86d85e40959d966477c00"
     },
     "validationTypesPackage": {
-      "sha256": "4d1a323f59d7aaaace6a432744f75c160d59f6fcc952a4d4666ff659b6310fa9"
+      "sha256": "f062804d6732f4261ab53579e8493c0f389fdb8b16b20dbdcc89e7c2a2575f3f"
     },
     "lock": {
       "path": "package-lock.json",
-      "sha256": "0febcf25102431174e3e908065d787811d59d4e618211116b287b23c619555e2",
-      "sizeBytes": 113208
+      "sha256": "024c97a7b8c92869b0a11dcaaa874ae2b9a8e7c3c926c035660e32810e9f4ac3",
+      "sizeBytes": 111155
     }
   }
 }

@@ -12,6 +12,7 @@ import { assessLocalDisplay, displayUnverifiedMessage } from './valueset-display
 import { specialV2Concept } from './v2-special-concepts.js';
 import { hasNonEnumerableCodeGrammar } from './finite-valueset-expansion.js';
 import { assessLocalCodeSystemAuthority } from './local-code-system-authority.js';
+import { resolveInactivePropertyCode, resolveStatusPropertyCode } from './valueset-concept-utils.js';
 import type { FhirVersion } from './valueset-expansion-cache-key.js';
 import type { ValueSetPackageLoader } from './valueset-package-loader.js';
 import type { CodeSystem, CodeSystemConcept } from './valueset-types.js';
@@ -125,28 +126,26 @@ function localConceptLifecycle(
   code: string,
 ): { inactive: boolean; issues: CodeSystemValidationIssue[] } {
   const properties = concept.property ?? [];
-  const { inactive, expression } = localInactiveProperty(concept);
-  const statusCode = codeSystem.property?.find(property =>
-    property.uri === 'http://hl7.org/fhir/concept-properties#status')?.code ?? 'status';
+  const statusCode = resolveStatusPropertyCode(codeSystem);
+  const { inactive, expression } = localInactiveProperty(concept, codeSystem);
   const statusIndex = properties.findIndex(property => property.code === statusCode);
   const status = properties[statusIndex];
   const retired = inactive && (status?.valueCode ?? status?.valueString) === 'retired';
   const issues: CodeSystemValidationIssue[] = [];
-  if (inactive) {
+  if (retired) {
+    issues.push({
+      severity: 'warning',
+      code: 'code-comment',
+      message: `The concept '${code}' has a status of retired and inactive and its use should be reviewed`,
+      expression: [`property[${statusIndex}].${status?.valueCode !== undefined ? 'valueCode' : 'valueString'}`],
+      source: 'local-code-system',
+    });
+  } else if (inactive) {
     issues.push({
       severity: 'warning',
       code: 'code-comment',
       message: `The concept '${code}' has a status of inactive and its use should be reviewed`,
       expression,
-      source: 'local-code-system',
-    });
-  }
-  if (retired) {
-    issues.push({
-      severity: 'warning',
-      code: 'code-retired',
-      message: `The concept '${code}' has a status of retired and its use should be reviewed`,
-      expression: [`property[${statusIndex}].${status?.valueCode !== undefined ? 'valueCode' : 'valueString'}`],
       source: 'local-code-system',
     });
   }
@@ -163,17 +162,20 @@ function localConceptLifecycle(
 
 function localInactiveProperty(
   concept: CodeSystemConcept,
+  codeSystem?: CodeSystem,
 ): { inactive: boolean; expression?: string[] } {
+  const statusCode = resolveStatusPropertyCode(codeSystem);
+  const inactiveCode = resolveInactivePropertyCode(codeSystem);
   // SDK 6.9.11's two-argument isInactive returns at the first recognized property, including false.
   for (const [index, property] of (concept.property ?? []).entries()) {
-    if (property.code === 'status') {
+    if (property.code === 'status' || property.code === statusCode) {
       const status = property.valueCode ?? property.valueString;
       if (typeof status === 'string') return {
         inactive: status === 'inactive' || status === 'retired',
         expression: [`property[${index}].${property.valueCode !== undefined ? 'valueCode' : 'valueString'}`],
       };
     }
-    if (property.code === 'inactive') {
+    if (property.code === 'inactive' || property.code === inactiveCode) {
       if (typeof property.valueBoolean === 'boolean') return {
         inactive: property.valueBoolean,
         expression: [`property[${index}].valueBoolean`],

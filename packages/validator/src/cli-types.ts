@@ -12,6 +12,7 @@ export interface CliOptions {
   igs?: Record<string, string>;
   offline?: boolean;
   persistTerminologyIndex?: boolean;
+  workers?: number;
   fhirVersion: PublicFhirVersion;
   failOn: FailOn;
   format: OutputFormat;
@@ -45,3 +46,23 @@ export interface CliSummary {
   warnings: number;
   issues: number;
 }
+
+export interface CliRunResult {
+  summary: CliSummary;
+  results: FileResult[];
+}
+
+export interface SingleFileOutcome {
+  results: FileResult[];
+  errors: number;
+  warnings: number;
+  issues: number;
+}
+
+export type CliWorkerRequest =
+  | { type: 'validate'; index: number; file: string }
+  | { type: 'shutdown' };
+
+export type CliWorkerResponse =
+  | { type: 'result'; index: number; outcome: SingleFileOutcome }
+  | { type: 'fatal'; error: string };

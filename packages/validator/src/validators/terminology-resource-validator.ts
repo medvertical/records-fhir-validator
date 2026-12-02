@@ -50,6 +50,10 @@ import type { CodeSystem } from './valueset-types.js';
 
 export class TerminologyResourceValidator {
   constructor(private readonly cache: ValueSetCache = new ValueSetCache()) {}
+
+  getCache(): ValueSetCache {
+    return this.cache;
+  }
   /**
    * Validate terminology-specific business rules on a resource.
    * Returns empty array for non-CodeSystem/ValueSet resources.

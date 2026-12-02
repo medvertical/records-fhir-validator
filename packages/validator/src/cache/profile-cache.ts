@@ -119,6 +119,20 @@ export class ProfileCache {
   }
 
   /**
+   * Remove all cache entries whose keys match the predicate
+   */
+  deleteMatching(predicate: (key: string) => boolean): number {
+    let removed = 0;
+    for (const key of this.cache.keys()) {
+      if (predicate(key)) {
+        this.cache.delete(key);
+        removed++;
+      }
+    }
+    return removed;
+  }
+
+  /**
    * Clear entire cache
    */
   clear(): void {

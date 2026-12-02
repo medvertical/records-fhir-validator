@@ -321,6 +321,15 @@ export {
   normalizeMessageText
 } from './dtos.js';
 
+export {
+  buildSecretFreeValidationSettingsCacheProjection, buildNormalizedAspectProjection,
+  buildNormalizedValidationCopyProjection, buildSecretFreeTerminologyAuthProjection,
+  buildNormalizedTerminologyServersProjection, buildNormalizedTerminologyResolutionProjection,
+  buildNormalizedImposedProfilesProjection, buildNormalizedRecursiveReferenceProjection,
+  buildNormalizedPackageDownloadProjection, buildNormalizedHapiConfigProjection,
+  buildNormalizedAdvisorRuleProjection, buildNormalizedResourceTypesProjection,
+} from './settings-cache-projection.js';
+
 export { removeAsciiControlCharacters } from './text-normalization.js';
 
 export { computeValidationIssueId, stableStringify, type ValidationIssueIdentityInput } from './issue-identity.js';

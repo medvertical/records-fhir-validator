@@ -46,6 +46,7 @@ export function createValidatorExecutionComponents(
     coreRuntime.terminologyCache,
     (url, fhirVersion) => core.sdLoader.loadProfile(url, fhirVersion),
     supportingResources,
+    (url, source, fhirVersion) => core.sdLoader.loadReferencedProfile(url, source, fhirVersion),
   );
 
   return {

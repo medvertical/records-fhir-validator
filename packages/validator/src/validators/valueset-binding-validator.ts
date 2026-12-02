@@ -20,7 +20,10 @@ import { validateDisplaysForCodeInfos } from './valueset-display-validator.js';
 import type { ValueSetCache } from './valueset-cache.js';
 import type { ValueSetPackageLoader } from './valueset-package-loader.js';
 import { validateCodeSystemVersions } from './valueset-binding-version-validator.js';
-import { bindingWithoutCodeIssues } from './valueset-binding-no-code-rules.js';
+import {
+  bindingWithoutCodeIssues,
+  inactiveExcludedBindingIssue,
+} from './valueset-binding-no-code-rules.js';
 import { systemlessCodingSatisfiesBinding } from './valueset-systemless-coding.js';
 import { validationFailureMetadata } from '../utils/validation-execution-failure.js';
 import type { UnverifiedBindingDiagnostic } from '../issues/unverified-binding-diagnostic.js';
@@ -190,20 +193,11 @@ async function validateExtractedCodeBindings(
       continue;
     }
     const outcome = await deps.resolveCodeBindingForBinding(
-      codeInfo.code,
-      codeInfo.system,
-      valueSetUrl,
-      binding.strength as BindingStrength,
-      options?.fhirVersion,
-      elementPath,
-      codeInfo.version,
+      codeInfo.code, codeInfo.system, valueSetUrl, binding.strength as BindingStrength,
+      options?.fhirVersion, elementPath, codeInfo.version,
     );
     const resolutionEvidence = deps.getBindingResolutionEvidence?.(
-      codeInfo.code,
-      codeInfo.system,
-      valueSetUrl,
-      options?.fhirVersion,
-      codeInfo.version,
+      codeInfo.code, codeInfo.system, valueSetUrl, options?.fhirVersion, codeInfo.version,
     );
     if (resolutionEvidence) {
       evidenceByCodeInfo.set(codeInfo, resolutionEvidence);
@@ -268,6 +262,12 @@ async function validateExtractedCodeBindings(
 
   if (validCodeInfos.length === 0 && firstCodeInfo
     && (binding.strength === 'required' || binding.strength === 'extensible' || binding.strength === 'preferred')) {
+    if (binding.strength === 'required') {
+      issues.push(...await inactiveExcludedBindingIssue(
+        deps.packageLoader, firstCodeInfo.code, firstCodeInfo.system, valueSetUrl,
+        elementPath, codedDatatypeRequiresSystem, options?.fhirVersion, options?.profileUrl,
+      ));
+    }
     issues.push(createBindingViolation({
       strength: binding.strength as 'required' | 'extensible' | 'preferred' | 'example',
       code: firstCodeInfo.code, system: firstCodeInfo.system,
@@ -292,15 +292,7 @@ async function validateExtractedCodeBindings(
   return issues;
 }
 
-/**
- * A profile may bind `X.coding.code` rather than the CodeableConcept — MII and
- * other IGs do this routinely. The value handed to the binding walk is then the
- * bare primitive, but the system is not unknown: it sits on the sibling
- * `Coding.system`, which this walk simply never looked at. Claiming it could
- * not be determined would be an error-severity finding about the validator's
- * own traversal. A Coding that genuinely carries no system is already reported
- * as `terminology-coding-missing-system`.
- */
+/** Profile bindings on `X.coding.code` inherit `Coding.system` from the sibling field. */
 function extractEvidencedVersions(evidenceByCodeInfo: Map<CodeInfo, BindingResolutionEvidence>): Map<CodeInfo, string> {
   const out = new Map<CodeInfo, string>();
   for (const [info, evidence] of evidenceByCodeInfo) {

@@ -8,6 +8,40 @@ The companion `@records-fhir/validation-types` and
 `@records-fhir/bundled-profiles` packages share this changelog when they
 ship together; package-only changes are noted under each release.
 
+## [0.12.0] — 2026-12-01
+
+Ships with `@records-fhir/validation-types` 0.2.7.
+
+### Added
+
+- Add public `TerminologyProvider` interface (`@records-fhir/validator` and `@records-fhir/validator/host`) with named request objects (`validateCode`, `validateCodeInCodeSystem`, `expandValueSet`, `subsumes`), wired into `configureTerminologyResolution({ provider })` and `new RecordsValidator({ terminologyProvider })` (preserving instance-configured providers across `applySettings()`).
+- Add cached `/metadata` and `/metadata?mode=terminology` (`TerminologyCapabilities`) probing (`terminology-server-capabilities-probe.ts`) for terminology servers without explicit `fhirVersions`/`snomedEditions` (including CLI `--tx-server`).
+- Add cross-release protection for R5/R6 inline `ValueSet` `POST /ValueSet/$validate-code` requests to R4 terminology servers (harmless R5 metadata stripping on a copy, or deterministic `unverified` with `release-incompatible-valueset` for R5-only compose features).
+- Export `withMarkdownValidationPolicy({ allowHtml })` from `@records-fhir/validator/host` to support strict HTML-in-markdown rejection (`FHIR-38714`) alongside default `markdown-embedded-html` warnings.
+- Document release/definition versioning, terminology client protocol, and `@records-fhir/validator/host` embedder hooks (`setProfileSource`, `withTerminologyApiHost`, `withMarkdownValidationPolicy`, `setTerminologyHttpTransport`, `TerminologyProvider`) in `packages/validator/README.md` and the public export README.
+- Add `CodeSystem.property` / `designation` validation (`codesystem-property-rules.ts`) and complete `ValueSet.compose.filter` validation (`valueset-compose-filter-validator.ts`).
+
+### Changed
+
+- Split four oversized validator modules (`questionnaire-sdc-expressions.ts`, `advisor-rules.ts`, `validator-batch-validation.ts`, `valueset-types.ts`) under the 350-line module threshold while preserving all public exports.
+- Resolve transitive package dependency closures for ValueSet/CodeSystem lookups (`valueset-package-closure-pin.ts`, `canonical-pin-context.ts`, `terminology-binding-dependency-pins.ts`).
+- Pre-filter non-product conformance harness categories explicitly (`matchetype`, `json5`, `dsig`, `.ndjson`, `.fml`), remove obsolete normalizers and 55 raw-passing baseline overrides, and isolate `--tx-server none`-only baselines (`LOCAL_ONLY_TX_BASELINE_FIXTURES`).
+
+### Fixed
+
+- Enforce `ValueSet.compose.inactive === false` in local expansion/membership validation and consolidate `retired` + `inactive` concept warnings (including custom `concept-properties#status`/`#inactive` URIs).
+- Validate `ConceptMap` source/target codes against `sourceCanonical`/`sourceUri` (R4) and `sourceScopeCanonical`/`sourceScopeUri` (R5) without mutating shared ValueSet caches.
+- Enforce FHIR extension version-restriction ranges (`extension-context` / `version-specific-use`) and propagate `R4B` release-family context across extension validators.
+- Emit `markdown-embedded-html` warnings (`FHIR-38714`) on `markdown` primitives and align choice-type suffix errors with `value[x]` `min=1` cardinality.
+
+## [0.11.2] — 2026-12-01
+
+### Fixed
+
+- Reconcile and deduplicate `dom-6` patient narrative findings after `governValidationIssues` in `validateRecordsResource` (including recursively validated `Bundle` entries) so single-resource validation does not emit duplicate `dom-6` entries.
+- Re-export `CircuitBreaker`, `CircuitBreakerManager`, and related types from `@records-fhir/validator/host`.
+- Harden `CircuitBreaker` `HALF_OPEN` probe gating (`halfOpenProbeStartedAt`), `CanonicalPinner` (`compose` + `expansion`, `not-present`/`fragment` CodeSystems, unresolved pin errors, `treeShake` `compose.exclude`), `ContentReferenceElementsCache`, `SliceProfileDiscriminatorMatcher` version matching, `validateStructure`, and `settings-cache-projection` ordering.
+
 ## [0.11.1] — 2026-11-30
 
 ### Added

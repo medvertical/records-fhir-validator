@@ -168,6 +168,7 @@ function readCandidate(filePath: string, sourcePackage: string): CanonicalCandid
   };
   if (typeof parsed.content === 'string') result.content = parsed.content;
   if (isRecord(parsed.expansion)) result.hasExpansion = true;
+  if (isRecord(parsed.compose)) result.hasCompose = true;
   return result;
 }
 

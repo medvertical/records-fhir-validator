@@ -8,6 +8,7 @@ import {
 } from '../validators/anomaly-detector.js';
 import { combineFHIRPathCacheStats } from '../validators/fhirpath-cache-diagnostics.js';
 import type { TerminologyResolutionConfig } from '../validators/valueset-validator.js';
+import type { TerminologyProvider, TerminologyResolutionWithProviderConfig } from '../terminology/terminology-provider.js';
 import type { ProfileWarmupCoordinator } from './profile-warmup-coordinator.js';
 import type { StructureDefinitionLoader } from './structure-definition-loader.js';
 import type { RecordsValidatorComponents } from './validator-engine-components.js';
@@ -20,15 +21,30 @@ type FhirVersion = 'R4' | 'R5' | 'R6';
 
 /** Operational controls exposed by RecordsValidator, separate from validation execution. */
 export class ValidatorRuntimeControls {
+  private configuredProvider?: TerminologyProvider;
+  private configuredStrategy?: TerminologyResolutionConfig['strategy'];
+
   constructor(
     private readonly components: RecordsValidatorComponents,
     private readonly profileWarmupCoordinator: ProfileWarmupCoordinator,
-  ) {}
+    initialTerminologyConfig?: Partial<TerminologyResolutionWithProviderConfig>,
+  ) {
+    if (initialTerminologyConfig) {
+      this.configureTerminologyResolution(initialTerminologyConfig);
+    }
+  }
 
   applySettings(settings?: ValidationSettings): void {
     if (!settings) return;
     applyProfileLoadingSettings(this.components.sdLoader, settings);
-    this.configureTerminologyResolution(buildTerminologyResolutionConfig(settings));
+    const txConfig: Partial<TerminologyResolutionWithProviderConfig> = buildTerminologyResolutionConfig(settings);
+    if (this.configuredProvider && !('provider' in txConfig)) {
+      txConfig.provider = this.configuredProvider;
+      if (!settings.terminologyResolution?.snapshot && !settings.terminologyResolution?.strategy && txConfig.strategy === 'local-only') {
+        txConfig.strategy = this.configuredStrategy ?? 'local-first';
+      }
+    }
+    this.components.terminologyAdministration.configure(txConfig);
   }
 
   isProfileSupported(profileUrl: string, fhirVersion: FhirVersion): Promise<boolean> {
@@ -68,7 +84,13 @@ export class ValidatorRuntimeControls {
     return this.components.questionnaireRegistry.get(canonicalOrRef);
   }
 
-  configureTerminologyResolution(config: TerminologyResolutionConfig): void {
+  configureTerminologyResolution(config: Partial<TerminologyResolutionWithProviderConfig>): void {
+    if ('provider' in config) {
+      this.configuredProvider = config.provider;
+    }
+    if (config.strategy) {
+      this.configuredStrategy = config.strategy;
+    }
     this.components.terminologyAdministration.configure(config);
   }
 

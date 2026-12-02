@@ -349,4 +349,57 @@ describe('actual profile inventories within one validation request', () => {
     expect(outer.evidence()).toMatchObject({ status: 'unattested', profileCount: 4096, reason: expect.stringContaining('entry limit') });
   });
 
+  it('skips per-file stat/readdir on warm hits for large watched directories and detects additions, directory symlinks, and watch invalidation', async () => {
+    const root = await directory();
+    const folder = join(root, 'example.large#1.0.0', 'package');
+    await fs.mkdir(folder, { recursive: true });
+    await fs.writeFile(join(folder, 'package.json'), JSON.stringify({ name: 'example.large', version: '1.0.0', fhirVersions: ['4.0.1'] }));
+    for (let i = 0; i < 70; i++) {
+      await fs.writeFile(join(folder, `StructureDefinition-${i}.json`), JSON.stringify(definition(`https://large.test/StructureDefinition/P${i}`, i)));
+    }
+    const first = await readFallbackInventory(folder);
+    expect(first.status).toBe('read');
+    if (first.status !== 'read') return;
+    expect(first.profiles).toHaveLength(70);
+
+    const readdirSpy = vi.spyOn(fs, 'readdir');
+    const lstatSpy = vi.spyOn(fs, 'lstat');
+    const second = await readFallbackInventory(folder);
+    expect(second).toEqual(first);
+    expect(readdirSpy).not.toHaveBeenCalled();
+    expect(lstatSpy).not.toHaveBeenCalled();
+
+    // Adding a file updates directorySignature synchronously and triggers rescan.
+    const addedUrl = 'https://large.test/StructureDefinition/Added';
+    await fs.writeFile(join(folder, 'StructureDefinition-added.json'), JSON.stringify(definition(addedUrl, 1)));
+    const third = await readFallbackInventory(folder);
+    expect(third.status).toBe('read');
+    if (third.status === 'read') {
+      expect(third.profiles).toHaveLength(71);
+      expect(third.profiles.some(p => p.sd.url === addedUrl)).toBe(true);
+    }
+
+    // Replacing the directory with a symlink is detected synchronously via realpath.
+    const oldFolder = join(root, 'old-large');
+    const replacement = await directory();
+    await fs.writeFile(join(replacement, 'StructureDefinition-0.json'), JSON.stringify(definition('https://large.test/StructureDefinition/Replaced', 0)));
+    await fs.rename(folder, oldFolder);
+    await fs.symlink(replacement, folder, 'dir');
+    const fourth = await readFallbackInventory(folder);
+    expect(fourth.status).toBe('read');
+    if (fourth.status === 'read') {
+      expect(fourth.profiles.map(p => p.sd.url)).toEqual(['https://large.test/StructureDefinition/Replaced']);
+    }
+  });
+
+  it('reuses an already-populated cross-batch catalog inside withBatchProfileMetadataCache without re-scanning', async () => {
+    const { loader, parent, targetFolder } = await fixture();
+    const reads = observePackageFileReads();
+    expect(min(await withProfileReferenceInventorySnapshot(() => loader.loadReferencedProfile(firstUrl, parent, 'R4')))).toBe(0);
+    expect(min(await withBatchProfileMetadataCache(() => withProfileReferenceInventorySnapshot(() =>
+      loader.loadReferencedProfile(secondUrl, parent, 'R4'))))).toBe(1);
+    const count = reads.filter(name => resolve(name) === resolve(join(targetFolder, 'Bundle.json'))).length;
+    expect(count).toBe(1);
+  });
+
 });

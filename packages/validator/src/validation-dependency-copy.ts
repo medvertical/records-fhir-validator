@@ -1,3 +1,4 @@
+import { types } from 'node:util';
 import { copyProfilePackageProvenance } from './package/canonical-pin-provenance.js';
 import type { PackageManifestCandidate } from './package/canonical-pin-manifest-candidates.js';
 import { currentPreparedPackageBasis } from './core/package-catalog-preparation.js';
@@ -82,4 +83,56 @@ function cloneMutableValue<T>(value: T, depth: number): T {
     else out[key] = cloned;
   }
   return out as T;
+}
+
+const MAX_IMMUTABLE_INSPECT_NODES = 250_000;
+const MAX_IMMUTABLE_INSPECT_DEPTH = 128;
+
+export function isDeeplyFrozenPlainJson(root: object): boolean {
+  if (!Object.isFrozen(root) || types.isProxy(root)) return false;
+  const seen = new Set<object>();
+  const pending: Array<{ value: unknown; depth: number }> = [{ value: root, depth: 0 }];
+  let nodes = 0;
+  while (pending.length) {
+    const { value, depth } = pending.pop()!;
+    if (value === null || value === undefined) continue;
+    const type = typeof value;
+    if (type === 'string' || type === 'boolean') continue;
+    if (type === 'number') {
+      if (!Number.isFinite(value)) return false;
+      continue;
+    }
+    if (type !== 'object') return false;
+    const obj = value as object;
+    if (seen.has(obj)) return false;
+    if (types.isProxy(obj) || !Object.isFrozen(obj) || depth > MAX_IMMUTABLE_INSPECT_DEPTH) return false;
+    const prototype: unknown = Object.getPrototypeOf(obj);
+    const isArray = Array.isArray(obj);
+    if (isArray ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null) return false;
+    seen.add(obj);
+    if (++nodes > MAX_IMMUTABLE_INSPECT_NODES) return false;
+    for (const key of Reflect.ownKeys(obj)) {
+      if (typeof key !== 'string' || key === 'toJSON') return false;
+      const descriptor = Object.getOwnPropertyDescriptor(obj, key);
+      if (!descriptor || !('value' in descriptor) || (!descriptor.enumerable && !(isArray && key === 'length'))) {
+        return false;
+      }
+      if (isArray && key === 'length') continue;
+      pending.push({ value: descriptor.value, depth: depth + 1 });
+    }
+  }
+  return true;
+}
+
+export function cloneCacheHitValue<T>(value: T, isImmutable: (obj: object) => boolean): T {
+  if (value === null || typeof value !== 'object') return value;
+  if (isImmutable(value)) return value;
+  if (Object.getPrototypeOf(value) === Set.prototype) {
+    const set = value as unknown as Set<unknown>;
+    for (const item of set) {
+      if (item !== null && typeof item === 'object') return structuredClone(value);
+    }
+    return new Set(set) as unknown as T;
+  }
+  return cloneDependency('terminology', value);
 }

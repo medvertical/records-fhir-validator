@@ -2,6 +2,10 @@ import type { ValidationIssue } from '@records-fhir/validation-types';
 import type { Binding } from '../core/structure-definition-types.js';
 import { createValidationIssue } from '../issues/index.js';
 import { resourceTypeFromElementPath } from './valueset-display-utils.js';
+import type { ValueSetPackageLoader } from './valueset-package-loader.js';
+import type { FhirVersion } from './valueset-expansion-cache-key.js';
+import { fhirVersionToPackageMajor } from './valueset-code-system-rules.js';
+import { findConceptInCodeSystem, isConceptInactive } from './valueset-concept-utils.js';
 
 /**
  * A CodeableConcept that carries no code at all against its binding: only
@@ -47,6 +51,64 @@ function isCodeableConceptWithoutCode(value: unknown): value is Record<string, u
   if ('system' in value || 'code' in value) return false;
   return !Array.isArray(value.coding)
     || !value.coding.some(coding => isRecord(coding) && typeof coding.code === 'string');
+}
+
+export async function inactiveExcludedBindingIssue(
+  packageLoader: ValueSetPackageLoader,
+  code: string,
+  system: string | undefined,
+  valueSetUrl: string,
+  elementPath: string,
+  codedDatatypeRequiresSystem: boolean,
+  fhirVersion?: FhirVersion,
+  profileUrl?: string,
+): Promise<ValidationIssue[]> {
+  let resolvedSystem = system;
+  if (!resolvedSystem) {
+    const systems = await packageLoader.getComposeSystems?.(valueSetUrl, fhirVersion);
+    if (systems?.length !== 1) return [];
+    resolvedSystem = systems[0];
+  }
+  if (!await valueSetExcludesInactive(packageLoader, valueSetUrl, fhirVersion, new Set())) return [];
+  const cs = await packageLoader.loadCodeSystem(resolvedSystem, fhirVersionToPackageMajor(fhirVersion));
+  const concept = cs ? findConceptInCodeSystem(cs.concept, code) : null;
+  if (!concept || !isConceptInactive(concept, cs ?? undefined)) return [];
+  return [createValidationIssue({
+    code: 'terminology-code-inactive',
+    severityOverride: 'error',
+    path: codedDatatypeRequiresSystem ? `${elementPath}.code` : elementPath,
+    resourceType: resourceTypeFromElementPath(elementPath),
+    profile: profileUrl,
+    customMessage: `The concept '${code}' is valid but is not active`,
+  })];
+}
+
+async function valueSetExcludesInactive(
+  packageLoader: ValueSetPackageLoader,
+  valueSetUrl: string,
+  fhirVersion: FhirVersion | undefined,
+  visited: Set<string>,
+): Promise<boolean> {
+  if (visited.has(valueSetUrl) || visited.size >= 20) return false;
+  visited.add(valueSetUrl);
+  const vs = await packageLoader.loadValueSetResource(valueSetUrl, fhirVersion);
+  if (!vs?.compose) return false;
+  if (vs.compose.inactive === false) return true;
+  const includes = vs.compose.include ?? [];
+  if (!includes.length) return false;
+  for (const include of includes) {
+    const nestedUrls = include.valueSet ?? [];
+    if (!nestedUrls.length) return false;
+    let nestedExcludes = false;
+    for (const nestedUrl of nestedUrls) {
+      if (await valueSetExcludesInactive(packageLoader, nestedUrl, fhirVersion, visited)) {
+        nestedExcludes = true;
+        break;
+      }
+    }
+    if (!nestedExcludes) return false;
+  }
+  return true;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

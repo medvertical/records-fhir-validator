@@ -2,7 +2,7 @@ import { ImmutableProfileMetadataScope, withBatchProfileMetadataCache, withProfi
 import { createValidationCanonicalAliasContext, withValidationCanonicalAliases } from './validation-canonical-alias-context.js';
 import type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
 import type { StructureDefinitionLoader } from './structure-definition-loader.js';
-import type { TerminologyResolutionConfig } from '../validators/valueset-validator.js';
+import type { TerminologyProvider, TerminologyResolutionWithProviderConfig } from '../terminology/terminology-provider.js';
 import type { FhirClientLike } from './profile-loader-utils.js';
 import type { BatchValidationOptions } from './batch-validator.js';
 import type { AnomalyFinding, AnomalyDetectorConfig } from '../validators/anomaly-detector.js';
@@ -11,7 +11,7 @@ import {
   createRecordsValidatorComponents,
   type RecordsValidatorComponents,
 } from './validator-engine-components.js';
-import { validateResourceStructure } from './validator-structure-validation.js';
+import { validateRecordsResourceStructure } from './validator-structure-validation.js';
 import {
   validateRecordsAspects,
   validateRecordsBatch,
@@ -53,10 +53,10 @@ export class RecordsValidator {
     this.canonicalAliasContext = createValidationCanonicalAliasContext(this.config.canonicalAliases);
 
     this.components = createRecordsValidatorComponents(this.config);
-    this.runtimeControls = new ValidatorRuntimeControls(
-      this.components,
-      this.profileWarmupCoordinator,
-    );
+    const initialTx = this.config.terminologyResolution || this.config.terminologyProvider
+      ? { ...this.config.terminologyResolution, ...(this.config.terminologyProvider ? { provider: this.config.terminologyProvider } : {}) }
+      : undefined;
+    this.runtimeControls = new ValidatorRuntimeControls(this.components, this.profileWarmupCoordinator, initialTx);
 
     this.initializationPromise = this.initialize();
   }
@@ -140,7 +140,7 @@ export class RecordsValidator {
   private async validateWithInput(
     input: RecordsSingleResourceValidationInput,
     recursionDepth: number,
-    options: { skipEmbeddedValidation?: boolean; skipBundleEntries?: boolean } = {},
+    options: { skipEmbeddedValidation?: boolean; skipBundleEntries?: boolean; skipGovernance?: boolean } = {},
     conformanceSession?: SingleResourceConformanceFactory,
   ): Promise<ValidationIssue[]> {
     await this.waitForInitialization();
@@ -170,6 +170,7 @@ export class RecordsValidator {
       questionnaireRegistry: this.components.questionnaireRegistry,
       strictMode: this.config.strictMode || false,
       validationPackPolicy: this.config.validationPackPolicy,
+      skipGovernance: options.skipGovernance,
       createProfileConformance: conformanceInput => conformance(conformanceInput, recursionDepth),
       validateBundleEntriesIfNeeded: (target, version) =>
         options.skipEmbeddedValidation || options.skipBundleEntries
@@ -178,7 +179,7 @@ export class RecordsValidator {
         recursionDepth, maxDepth: RecordsValidator.BUNDLE_ENTRY_MAX_DEPTH,
         skipEmbeddedValidation: options.skipEmbeddedValidation,
         validate: (embeddedInput, nextDepth, skipEmbeddedValidation = false) =>
-          this.validateWithInput(embeddedInput, nextDepth, { skipEmbeddedValidation }, conformance),
+          this.validateWithInput(embeddedInput, nextDepth, { skipEmbeddedValidation, skipGovernance: true }, conformance),
       }),
     });
   }
@@ -205,17 +206,17 @@ export class RecordsValidator {
     launchContext?: LaunchContextMap,
   ): Promise<ValidationIssue[]> {
     await this.waitForInitialization();
-    return withProfileReferenceInventorySnapshot(() => validateResourceStructure(resource, fhirVersion, recursionDepth, {
-      sdLoader: this.components.sdLoader,
-      profileCache: this.components.profileCache,
-      snapshotGenerator: this.components.snapshotGenerator,
-      structuralExecutor: this.components.structuralExecutor,
-      questionnaireRegistry: this.components.questionnaireRegistry,
-      maxBundleEntryDepth: RecordsValidator.BUNDLE_ENTRY_MAX_DEPTH,
-      launchContext,
-      validateBundleEntries: (bundle, version, nextDepth) =>
-        this.validateBundleEntries(bundle, version, nextDepth),
-    }));
+    return withProfileReferenceInventorySnapshot(() =>
+      validateRecordsResourceStructure(resource, fhirVersion, recursionDepth, {
+        sdLoader: this.components.sdLoader,
+        profileCache: this.components.profileCache,
+        snapshotGenerator: this.components.snapshotGenerator,
+        structuralExecutor: this.components.structuralExecutor,
+        questionnaireRegistry: this.components.questionnaireRegistry,
+        maxBundleEntryDepth: RecordsValidator.BUNDLE_ENTRY_MAX_DEPTH,
+        launchContext,
+      }),
+    );
   }
 
   private async validateBundleEntries(
@@ -237,7 +238,7 @@ export class RecordsValidator {
         this.validateWithInput(
           { ...input, resource, profileUrl, fhirVersion: version, referenceResolver, bundleCanonicalResolver,
             bundleReferenceIndexCache, enclosingBundle: bundle, containingResource: resource },
-          nextDepth, { skipEmbeddedValidation, skipBundleEntries: true }, conformance,
+          nextDepth, { skipEmbeddedValidation, skipBundleEntries: true, skipGovernance: true }, conformance,
         ),
     }, input?.bundleReferenceIndexCache);
   }
@@ -282,7 +283,9 @@ export class RecordsValidator {
   }
   getQuestionnaire(canonicalOrRef: string | undefined | null): FhirResourceRecord | null { return this.runtimeControls.getQuestionnaire(canonicalOrRef); }
 
-  configureTerminologyResolution(config: TerminologyResolutionConfig): void { this.runtimeControls.configureTerminologyResolution(config); }
+  configureTerminologyResolution(config: Partial<TerminologyResolutionWithProviderConfig> & { provider: TerminologyProvider }): void;
+  configureTerminologyResolution(config: TerminologyResolutionWithProviderConfig): void;
+  configureTerminologyResolution(config: Partial<TerminologyResolutionWithProviderConfig>): void { this.runtimeControls.configureTerminologyResolution(config); }
   clearTerminologyCache(): void { this.runtimeControls.clearTerminologyCache(); }
 
   registerTerminologyResource(

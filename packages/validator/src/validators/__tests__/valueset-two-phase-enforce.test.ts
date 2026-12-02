@@ -226,4 +226,40 @@ describe('Two-Phase Terminology enforce mode casePolicy=unknown and server-first
     await expect(validator.isCodeInValueSet('alpha', SYSTEM, VS_URL, 'R4')).resolves.toBe(false);
     expect(expandSpy).toHaveBeenCalled();
   });
+
+  it('never enforces partial expansions and does not count expected partial-coverage misses as shadow mismatches', async () => {
+    const partialVs: ValueSet = {
+      resourceType: 'ValueSet',
+      url: 'https://example.test/ValueSet/partial-snomed',
+      status: 'active',
+      compose: {
+        include: [{
+          system: 'http://snomed.info/sct',
+          filter: [{ property: 'concept', op: 'is-a', value: '404684003' }],
+        }],
+      },
+    };
+    const loader = createPackageLoader(partialVs, null);
+    const shadow = new TwoPhaseShadowEvaluator(loader as never, {
+      enabled: true,
+      mode: 'enforce',
+      logMismatches: true,
+    });
+
+    const lookup = await shadow.lookup('260385009', 'http://snomed.info/sct', partialVs.url, 'R4');
+    expect(lookup).toMatchObject({ status: 'unknown', coverage: 'partial' });
+    expect(shadow.getEnforcedResult(lookup)).toBeUndefined();
+    expect(shadow.finish(lookup, true, {
+      code: '260385009',
+      system: 'http://snomed.info/sct',
+      valueSetUrl: partialVs.url,
+    })).toBe(true);
+    expect(shadow.getStats()).toMatchObject({
+      lookups: 1,
+      misses: 0,
+      unknown: 1,
+      enforced: 0,
+      mismatches: 0,
+    });
+  });
 });

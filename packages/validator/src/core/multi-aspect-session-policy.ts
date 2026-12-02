@@ -1,7 +1,6 @@
-import { applyAdvisorRules, type AdvisorRule } from '../advisor/index.js';
+import type { AdvisorRule } from '../advisor/index.js';
 import {
-  applyPublicationEscalation,
-  applyStrictnessByIssueAspect,
+  governValidationIssues,
   isForPublication,
   resolveStrictnessConfig,
 } from '../strictness/index.js';
@@ -12,10 +11,7 @@ import type { AspectResult, MultiAspectValidateResult } from './multi-aspect-typ
 import { shouldRunCustomRules, shouldValidateBundleEntryResources } from './validation-settings-predicates.js';
 import type { StructureDefinition } from './structure-definition-types.js';
 import { annotateIssueCausalEvidence, issueCausalBasis } from './issue-causal-evidence.js';
-import {
-  applyValidationPackIssuePolicies,
-  type ValidationPackPolicyConfig,
-} from '../validation-pack/validation-pack-policy.js';
+import type { ValidationPackPolicyConfig } from '../validation-pack/validation-pack-policy.js';
 
 interface MultiAspectSessionRunnerOptions {
   collectedAspects: AspectResult[];
@@ -91,18 +87,14 @@ export class MultiAspectSessionPolicy {
   applyProfileIssuePolicies(issues: ValidationIssue[]): {
     resultIssues: ValidationIssue[]; evidenceIssues: ValidationIssue[];
   } {
-    const rawIssues = issues.map(issue => ({ ...issue,
-      rawSeverity: issue.rawSeverity ?? issue.severity, rawMessage: issue.rawMessage ?? issue.message,
-    }));
-    const afterStrictness = applyStrictnessByIssueAspect(
-      rawIssues, this.strictnessConfig.strictness, this.strictnessConfig.aspectSeverityFor, 'profile',
-    );
-    const packGoverned = applyValidationPackIssuePolicies(afterStrictness, this.validationPackPolicy);
-    const governed = applyAdvisorRules(packGoverned.resultIssues, this.advisorRules);
-    const suppressedByPack = packGoverned.evidenceIssues.filter(issue => issue.disposition === 'suppressed');
-    return {
-      resultIssues: applyPublicationEscalation(governed.resultIssues, this.forPublication),
-      evidenceIssues: applyPublicationEscalation([...suppressedByPack, ...governed.evidenceIssues], this.forPublication),
-    };
+    return governValidationIssues(issues, {
+      advisorRules: this.advisorRules,
+      aspectSeverityFor: this.strictnessConfig.aspectSeverityFor,
+      bestPracticeSeverity: this.bestPracticeSeverity,
+      fallbackAspect: 'profile',
+      forPublication: this.forPublication,
+      strictness: this.strictnessConfig.strictness,
+      validationPackPolicy: this.validationPackPolicy,
+    });
   }
 }

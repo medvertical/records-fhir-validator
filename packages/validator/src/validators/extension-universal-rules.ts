@@ -2,7 +2,7 @@ import { ProfileReferenceUnavailableError, profileReferenceUnavailableIssue } fr
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/index.js';
 import { isRecord, resourceTypeOf } from '../core/fhir-resource.js';
-import type { ExtensionUsageSite, NormalizedExtensionContext } from './extension-context-matching.js';
+import type { ExtensionUsageSite, ExtensionVersionRestriction, NormalizedExtensionContext } from './extension-context-matching.js';
 import { validateExtensionContextUsage } from './extension-context-usage.js';
 import {
   isAbsoluteExtensionUrl,
@@ -13,6 +13,7 @@ import {
 import { validateExampleUrl } from './example-url-rule.js';
 import type { ExtensionValidationContext } from './extension-types.js';
 import { isKnownCrossVersionExtensionUrl, unsupportedCrossVersionRelease } from './extension-xver-urls.js';
+import type { FhirReleaseFamily } from './version-specific-use.js';
 
 interface ValidateUniversalExtensionRulesParams {
   extension: unknown;
@@ -26,12 +27,16 @@ interface ValidateUniversalExtensionRulesParams {
   isNested?: boolean;
   resolveExtensionUrl: (
     url: string,
-    fhirVersion: 'R4' | 'R5' | 'R6',
+    fhirVersion: FhirReleaseFamily,
   ) => Promise<'resolvable' | 'unresolvable' | 'undetermined'>;
   getDeclaredContexts: (
     url: string,
-    fhirVersion: 'R4' | 'R5' | 'R6',
+    fhirVersion: FhirReleaseFamily,
   ) => Promise<NormalizedExtensionContext[] | null>;
+  getVersionRestriction?: (
+    url: string,
+    fhirVersion: FhirReleaseFamily,
+  ) => Promise<ExtensionVersionRestriction | null>;
   resolveLogicalPaths?: (site: ExtensionUsageSite) => Promise<readonly string[] | null>;
   /**
    * Checks an extension the profile does not slice against its own
@@ -57,6 +62,7 @@ export async function validateUniversalExtensionRules({
   isNested = false,
   resolveExtensionUrl,
   getDeclaredContexts,
+  getVersionRestriction,
   resolveLogicalPaths,
   validateAgainstDefinition,
   site,
@@ -88,8 +94,9 @@ export async function validateUniversalExtensionRules({
       path,
       site,
       resourceType: resourceTypeOf(context.resource, 'Unknown'),
-      fhirVersion: context.fhirVersion,
+      fhirVersion: context.selectedRelease ?? context.fhirVersion,
       getDeclaredContexts,
+      getVersionRestriction,
       resolveLogicalPaths,
     }), path));
     if (validateAgainstDefinition && !isNested && !knownUrls.has(url) && isAbsoluteExtensionUrl(url) && !url.includes('|')) {
@@ -126,6 +133,7 @@ export async function validateUniversalExtensionRules({
         isNested: true,
         resolveExtensionUrl,
         getDeclaredContexts,
+        getVersionRestriction,
         site: nestedSite,
       });
       issues.push(...nestedIssues);
@@ -170,7 +178,7 @@ async function validateExtensionUrlRules({
     issues.push(...createVersionedUrlIssues(url, path, resourceType));
   } else if (!isNested && !knownUrls.has(url) && shouldReportUnresolvableExtensionUrl(url)) {
     // A failed lookup establishes neither absence nor successful validation.
-    const resolution = await resolveExtensionUrl(url, context.fhirVersion);
+    const resolution = await resolveExtensionUrl(url, context.selectedRelease ?? context.fhirVersion);
     const unsupportedRelease = resolution === 'unresolvable' ? unsupportedCrossVersionRelease(url) : undefined;
     const resolvable = resolution === 'resolvable'
       || isKnownCrossVersionExtensionUrl(url, extensionType);

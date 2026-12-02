@@ -17,6 +17,7 @@ import type { SupportingResourceRegistry } from '../supporting-resource-registry
 import type { TerminologyValidationPort } from './terminology-validation-port.js';
 import {
   TerminologyValidationPipeline,
+  type ReferencedStructureDefinitionLoad,
   type StructureDefinitionLoad,
   type TerminologyValidationContext,
 } from './terminology-validation-pipeline.js';
@@ -33,6 +34,7 @@ export class TerminologyExecutor {
     valueSetCache: ValueSetCache = new ValueSetCache(),
     loadStructureDefinition?: StructureDefinitionLoad,
     supportingResources?: SupportingResourceRegistry,
+    loadReferencedStructureDefinition?: ReferencedStructureDefinitionLoad,
   ) {
     this.supportingResources = supportingResources;
     this.valuesetValidator = valuesetValidator ?? new ValueSetValidator(valueSetCache);
@@ -41,6 +43,7 @@ export class TerminologyExecutor {
       valueSetCache,
       loadStructureDefinition,
       supportingResources,
+      loadReferencedStructureDefinition,
     );
   }
 
@@ -48,7 +51,7 @@ export class TerminologyExecutor {
     return this.supportingResources?.getAll('ConceptMap') ?? [];
   }
 
-  configureResolution(config: Partial<TerminologyResolutionConfig>): void {
+  configureResolution(config: Partial<import('../../terminology/terminology-provider.js').TerminologyResolutionWithProviderConfig>): void {
     this.valuesetValidator.setResolutionConfig(config);
     logger.debug(`[TerminologyExecutor] Resolution configured: strategy=${config.strategy}`);
   }

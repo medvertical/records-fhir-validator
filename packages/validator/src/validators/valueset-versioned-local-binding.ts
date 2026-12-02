@@ -8,6 +8,7 @@ import { codeSystemCodesEquivalent, fhirVersionToPackageMajor, isAssertableCodeS
 import { assessLocalCodeSystemAuthority } from './local-code-system-authority.js';
 import { qualifiedExpansionMembership } from './qualified-expansion-membership.js';
 import { isV2YesNoSystemEquivalent } from './v2-special-concepts.js';
+import { findConceptInCodeSystem, isConceptInactive } from './valueset-concept-utils.js';
 
 import { createConceptFilterEvaluator, hasUnknownTerminologyModifiers, type ConceptMembership } from './valueset-concept-filter-membership.js';
 
@@ -66,6 +67,10 @@ export async function resolveVersionedLocalBinding(
       || hasUnknownTerminologyModifiers(valueSet as unknown as Record<string, unknown>)
       || hasUnknownTerminologyModifiers(valueSet.compose as unknown as Record<string, unknown>)) return null;
     if (!valueSet.compose?.include?.length) return null;
+    if (valueSet.compose.inactive === false && codeSystem) {
+      const concept = findConceptInCodeSystem(codeSystem.concept, code);
+      if (concept && isConceptInactive(concept, codeSystem)) return false;
+    }
     // Named-code absence closes simple compose clauses, not unresolved filters or edition alternatives.
     if (namedRejected && [...valueSet.compose.include, ...(valueSet.compose.exclude ?? [])].some(entry => {
       const pinned = entry.version ?? entry.system?.split('|')[1];

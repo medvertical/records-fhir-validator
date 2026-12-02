@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createValidationDependencySnapshot, captureValidationDependency, capturedValidationDependencyBasis, markValidationDependencyUnattested,
+import { createValidationDependencySnapshot, captureValidationDependency, captureValidationDependencyCacheHit,
+  capturedValidationDependencyBasis, markValidationDependencyUnattested,
   withBatchProfileMetadataCache, withProfileReferenceBatchSnapshot,
   withProfileReferenceInventorySnapshot } from './validation-dependency-snapshot';
 import { getProfileSource, setProfileSource } from './persistence/profile-source';
@@ -306,5 +307,87 @@ describe('private dependency reuse scopes and stable evidence', () => {
     });
     expect(lookup).toHaveBeenCalledTimes(1);
     expect(snapshot.evidence()).toMatchObject({ status: 'unattested' });
+  });
+});
+
+describe('terminology cache hit memoization and isolation', () => {
+  const deepFreeze = <T>(value: T): T => {
+    if (value && typeof value === 'object') {
+      Object.freeze(value);
+      for (const child of Object.values(value)) deepFreeze(child);
+    }
+    return value;
+  };
+
+  it('reuses deeply frozen terminology entries without cloning while preserving evidence and byte limits', async () => {
+    const frozen = deepFreeze({
+      resourceType: 'CodeSystem',
+      url: 'https://example.org/cs',
+      concept: [{ code: 'a', display: 'Alpha' }],
+    });
+    const mutable = structuredClone(frozen);
+    const frozenSnapshot = createValidationDependencySnapshot({ requireProfileLookup: false });
+    const mutableSnapshot = createValidationDependencySnapshot({ requireProfileLookup: false });
+    const resolveFrozen = vi.fn(() => frozen);
+
+    await frozenSnapshot.run(async () => {
+      const first = captureValidationDependencyCacheHit('codesystem', 'cs', resolveFrozen);
+      const second = captureValidationDependencyCacheHit('codesystem', 'cs', resolveFrozen);
+      expect(first).toBe(frozen);
+      expect(second).toBe(frozen);
+    });
+    await mutableSnapshot.run(async () => {
+      const first = captureValidationDependencyCacheHit('codesystem', 'cs', () => mutable);
+      expect(first).not.toBe(mutable);
+      expect(first).toEqual(frozen);
+    });
+
+    expect(resolveFrozen).toHaveBeenCalledTimes(1);
+    expect(frozenSnapshot.evidence()).toEqual(mutableSnapshot.evidence());
+    expect(frozenSnapshot.comparisonEvidence()).toEqual(mutableSnapshot.comparisonEvidence());
+
+    const oversized = deepFreeze({
+      resourceType: 'CodeSystem',
+      url: 'https://example.org/huge',
+      description: 'x'.repeat(65 * 1024 * 1024),
+    });
+    const bounded = createValidationDependencySnapshot({ requireProfileLookup: false, retainResultsOnLimit: true });
+    await bounded.run(async () => {
+      expect(captureValidationDependencyCacheHit('codesystem', 'huge', () => oversized)).toBe(oversized);
+    });
+    expect(bounded.evidence()).toMatchObject({ status: 'unattested', reason: expect.stringContaining('memory or entry limit') });
+  });
+
+  it('isolates partially frozen and mutable terminology entries on repeated hits', async () => {
+    const partiallyFrozen = Object.freeze({
+      resourceType: 'CodeSystem',
+      url: 'https://example.org/partial',
+      concept: [{ code: 'original' }],
+    });
+    const snapshot = createValidationDependencySnapshot({ requireProfileLookup: false });
+    await snapshot.run(async () => {
+      const first = captureValidationDependencyCacheHit('codesystem', 'partial', () => partiallyFrozen);
+      first.concept[0].code = 'consumer-mutated';
+      partiallyFrozen.concept[0].code = 'source-mutated';
+      const second = captureValidationDependencyCacheHit('codesystem', 'partial', () => partiallyFrozen);
+      expect(second.concept[0].code).toBe('original');
+    });
+  });
+
+  it('records comparison evidence when an earlier hit was nested inside an outer terminology capture', async () => {
+    const resource = deepFreeze({ resourceType: 'CodeSystem', url: 'https://example.org/nested', concept: [{ code: 'one' }] });
+    const snapshot = createValidationDependencySnapshot({ requireProfileLookup: false });
+    const direct = createValidationDependencySnapshot({ requireProfileLookup: false });
+    await snapshot.run(async () => {
+      await captureValidationDependency('terminology', 'loadCodeSystem', 'nested', async () => {
+        captureValidationDependencyCacheHit('codesystem-file', 'nested', () => resource);
+        return { codeSystem: resource, blocked: false };
+      });
+      captureValidationDependencyCacheHit('codesystem-file', 'nested', () => resource);
+    });
+    await direct.run(async () => {
+      captureValidationDependencyCacheHit('codesystem-file', 'nested', () => resource);
+    });
+    expect(snapshot.comparisonEvidence()).toEqual(direct.comparisonEvidence());
   });
 });

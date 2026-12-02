@@ -7,6 +7,7 @@ import { withIssuesSchemaVersion } from './issue-schema-version.js';
 import { getDeclaredProfiles } from './declared-profile-utils.js';
 import { createSafeValidationFailureMessage } from '../utils/validation-execution-failure.js';
 import { isFhirResource, type FhirResource } from './fhir-resource.js';
+import { mapBundleEntryIssues } from './bundle-entry-validation-output.js';
 import {
   validateStructureProfile,
   type StructureProfileValidationDeps,
@@ -21,6 +22,35 @@ interface ValidateStructureDeps extends StructureProfileValidationDeps {
     fhirVersion: 'R4' | 'R5' | 'R6',
     recursionDepth: number
   ): Promise<ValidationIssue[]>;
+}
+
+export async function validateRecordsResourceStructure(
+  resource: unknown,
+  fhirVersion: 'R4' | 'R5' | 'R6',
+  recursionDepth: number,
+  deps: Omit<ValidateStructureDeps, 'validateBundleEntries'>,
+): Promise<ValidationIssue[]> {
+  const runStructure = (target: unknown, version: 'R4' | 'R5' | 'R6', depth: number): Promise<ValidationIssue[]> =>
+    validateResourceStructure(target, version, depth, {
+      ...deps,
+      validateBundleEntries: async (bundle, entryVersion, nextDepth) => {
+        const entries = Array.isArray(bundle.entry) ? bundle.entry : [];
+        const out: ValidationIssue[] = [];
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i];
+          const entryResource = entry && typeof entry === 'object' ? (entry as Record<string, unknown>).resource : undefined;
+          if (!isFhirResource(entryResource)) continue;
+          const entryIssues = await runStructure(entryResource, entryVersion, nextDepth);
+          out.push(...mapBundleEntryIssues(entryIssues, {
+            entryIndex: i,
+            resourceType: entryResource.resourceType,
+            resourceId: typeof entryResource.id === 'string' && entryResource.id ? entryResource.id : undefined,
+          }).parentIssues);
+        }
+        return out;
+      },
+    });
+  return runStructure(resource, fhirVersion, recursionDepth);
 }
 
 export async function validateResourceStructure(

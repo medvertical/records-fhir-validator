@@ -59,7 +59,7 @@ export class MultiAspectValidationSession {
     this.typedSettings = options.settings as ValidationSettings | undefined;
     this.aspectPlan = resolveSemanticAspectPlan(options.aspects);
     this.conformanceReuse = createOfflineProfileConformanceReuse({
-      hasLiveInputs: Boolean(this.typedSettings?.terminologyResolution?.snapshot),
+      hasLiveInputs: false,
       executors: this.aspectPlan.executors,
     });
     this.policy = new MultiAspectSessionPolicy(this.typedSettings, options.deps.validationPackPolicy);

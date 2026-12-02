@@ -13,6 +13,8 @@ export class CircuitBreaker {
   private state: CircuitBreakerState;
   private totalFailures: number = 0;
   private totalSuccesses: number = 0;
+  private halfOpenProbeInFlight: boolean = false;
+  private halfOpenProbeStartedAt: number | null = null;
 
   constructor(serverId: string, config?: Partial<CircuitBreakerConfig>) {
     this.serverId = serverId;
@@ -48,6 +50,11 @@ export class CircuitBreaker {
         return false;
 
       case 'HALF_OPEN':
+        if (this.halfOpenProbeInFlight) {
+          return false;
+        }
+        this.halfOpenProbeInFlight = true;
+        this.halfOpenProbeStartedAt = Date.now();
         logger.info(
           '[CircuitBreaker] Circuit half-open; allowing test request',
           sensitiveValueMetadata(this.serverId),
@@ -71,6 +78,8 @@ export class CircuitBreaker {
         break;
 
       case 'HALF_OPEN':
+        this.halfOpenProbeInFlight = false;
+        this.halfOpenProbeStartedAt = null;
         this.state.successCount++;
         logger.info('[CircuitBreaker] Half-open request succeeded', {
           ...sensitiveValueMetadata(this.serverId),
@@ -111,6 +120,8 @@ export class CircuitBreaker {
         break;
 
       case 'HALF_OPEN':
+        this.halfOpenProbeInFlight = false;
+        this.halfOpenProbeStartedAt = null;
         logger.warn(
           '[CircuitBreaker] Half-open test failed; reopening circuit',
           sensitiveValueMetadata(this.serverId),
@@ -128,6 +139,7 @@ export class CircuitBreaker {
   }
 
   getStats(): CircuitBreakerStats {
+    this.checkTimeouts();
     const now = Date.now();
 
     return {
@@ -162,10 +174,17 @@ export class CircuitBreaker {
       if (timeSinceOpen >= this.config.resetTimeout) {
         this.transitionToHalfOpen();
       }
+    } else if (this.state.state === 'HALF_OPEN' && this.halfOpenProbeInFlight) {
+      if (now - (this.halfOpenProbeStartedAt ?? this.state.lastStateChange) >= this.config.halfOpenTimeout) {
+        this.halfOpenProbeInFlight = false;
+        this.halfOpenProbeStartedAt = null;
+      }
     }
   }
 
   private transitionToClosed(): void {
+    this.halfOpenProbeInFlight = false;
+    this.halfOpenProbeStartedAt = null;
     logger.info('[CircuitBreaker] Transitioning to closed', {
       ...sensitiveValueMetadata(this.serverId),
       totalSuccesses: this.totalSuccesses,
@@ -182,6 +201,8 @@ export class CircuitBreaker {
   }
 
   private transitionToOpen(): void {
+    this.halfOpenProbeInFlight = false;
+    this.halfOpenProbeStartedAt = null;
     logger.warn('[CircuitBreaker] Transitioning to open', {
       ...sensitiveValueMetadata(this.serverId),
       failureCount: this.state.failureCount,
@@ -198,6 +219,7 @@ export class CircuitBreaker {
   }
 
   private transitionToHalfOpen(): void {
+    this.halfOpenProbeInFlight = false;
     logger.info(
       '[CircuitBreaker] Transitioning to half-open',
       sensitiveValueMetadata(this.serverId),

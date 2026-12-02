@@ -1,6 +1,12 @@
 import { namesElement } from './extension-logical-paths.js';
 import type { StructureDefinition } from '../core/structure-definition-types.js';
 import { isRecord } from '../core/fhir-resource.js';
+import {
+  getVersionSpecificRange,
+  isVersionSpecificEntryApplicable,
+  releaseToMajorMinor,
+  type FhirReleaseFamily,
+} from './version-specific-use.js';
 
 /**
  * Where an extension instance is attached, relative to the nearest enclosing
@@ -29,14 +35,52 @@ export type ExtensionContextVerdict = 'allowed' | 'violation' | 'indeterminate';
 
 type EntryVerdict = 'match' | 'no-match' | 'unknown';
 
+export interface ExtensionVersionRestriction {
+  kind: 'too-early' | 'too-late';
+  bound: string;
+  current: string;
+}
+
+function formatMajorMinorLabel(version: { major: number; minor: number }): string {
+  if (version.major === 4 && version.minor === 0) return 'R4 (v4.0)';
+  if (version.major === 4 && version.minor === 3) return 'R4B (v4.3)';
+  if (version.major === 5 && version.minor === 0) return 'R5 (v5.0.0)';
+  if (version.major === 6 && version.minor === 0) return 'R6 (v6.0)';
+  return `v${version.major}.${version.minor}`;
+}
+
+/**
+ * Checks root-level `version-specific-use` on an extension StructureDefinition
+ * against the active FHIR release.
+ */
+export function checkExtensionVersionRestriction(
+  sd: StructureDefinition,
+  fhirVersion: FhirReleaseFamily,
+): ExtensionVersionRestriction | null {
+  const range = getVersionSpecificRange(sd);
+  if (!range) return null;
+  const current = releaseToMajorMinor(fhirVersion);
+  const cmp = (a: { major: number; minor: number }, b: { major: number; minor: number }) =>
+    a.major !== b.major ? a.major - b.major : a.minor - b.minor;
+  if (range.start && cmp(current, range.start) < 0) {
+    return { kind: 'too-early', bound: formatMajorMinorLabel(range.start), current: formatMajorMinorLabel(current) };
+  }
+  if (range.end && cmp(current, range.end) > 0) {
+    return { kind: 'too-late', bound: formatMajorMinorLabel(range.end), current: formatMajorMinorLabel(current) };
+  }
+  return null;
+}
+
 /**
  * Reads the declared usage contexts from an extension StructureDefinition.
  * Supports the R4/R5 shape (`context[].type` + `expression`) and the legacy
  * DSTU3 shape (`contextType` + `context: string[]`) still found in converted
- * packages. Returns null when the definition declares no contexts.
+ * packages. Filters `context[].extension` `version-specific-use` entries when
+ * `fhirVersion` is provided. Returns null when the definition declares no contexts.
  */
 export function extractExtensionContexts(
   sd: StructureDefinition,
+  fhirVersion?: FhirReleaseFamily,
 ): NormalizedExtensionContext[] | null {
   const rawContext = sd.context;
   if (!Array.isArray(rawContext) || rawContext.length === 0) return null;
@@ -48,7 +92,11 @@ export function extractExtensionContexts(
     return rawContext.map(expression => ({ type: legacyType, expression: expression as string }));
   }
 
-  return rawContext.map((entry): NormalizedExtensionContext => {
+  const applicable = fhirVersion
+    ? rawContext.filter(entry => isVersionSpecificEntryApplicable(entry, fhirVersion))
+    : rawContext;
+
+  return applicable.map((entry): NormalizedExtensionContext => {
     if (!isRecord(entry) || typeof entry.expression !== 'string') {
       return { type: 'unknown', expression: '' };
     }

@@ -2299,15 +2299,11 @@ describe("SlicingValidator", () => {
       };
 
       const validator = new SlicingValidator();
-      validator.setReferenceResolver((ref: string) => {
-        if (ref === "Patient/p1") return referencedPatient;
-        return null;
-      });
-
       const issues = await validator.validateSlicing(
         [{ reference: "Patient/p1" }],
         "Encounter.subject",
         encounterProfile,
+        (ref: string) => (ref === "Patient/p1" ? referencedPatient : null),
       );
 
       // The miiPatient slice should be matched — no min-cardinality error
@@ -2343,15 +2339,11 @@ describe("SlicingValidator", () => {
       };
 
       const validator = new SlicingValidator();
-      validator.setReferenceResolver((ref: string) => {
-        if (ref === "Patient/p1") return referencedPatient;
-        return null;
-      });
-
       const issues = await validator.validateSlicing(
         [{ reference: "Patient/p1" }],
         "Encounter.subject",
         versionedEncounterProfile,
+        (ref: string) => (ref === "Patient/p1" ? referencedPatient : null),
       );
 
       expect(
@@ -2367,15 +2359,11 @@ describe("SlicingValidator", () => {
       };
 
       const validator = new SlicingValidator();
-      validator.setReferenceResolver((ref: string) => {
-        if (ref === "Patient/p1") return referencedPatient;
-        return null;
-      });
-
       const issues = await validator.validateSlicing(
         [{ reference: "Patient/p1" }],
         "Encounter.subject",
         encounterProfile,
+        (ref: string) => (ref === "Patient/p1" ? referencedPatient : null),
       );
 
       const minErrors = issues.filter(
@@ -2406,27 +2394,27 @@ describe("SlicingValidator", () => {
 
     it("does not crash when the resolver throws", async () => {
       const validator = new SlicingValidator();
-      validator.setReferenceResolver(() => {
-        throw new Error("boom");
-      });
 
       await expect(
         validator.validateSlicing(
           [{ reference: "Patient/broken" }],
           "Encounter.subject",
           encounterProfile,
+          () => {
+            throw new Error("boom");
+          },
         ),
       ).resolves.toBeDefined();
     });
 
     it("warns rather than reporting a missing profile slice for an unavailable reference target", async () => {
       const validator = new SlicingValidator();
-      validator.setReferenceResolver(() => null);
 
       const issues = await validator.validateSlicing(
         [{ reference: "Patient/unknown" }],
         "Encounter.subject",
         encounterProfile,
+        () => null,
       );
 
       expect(

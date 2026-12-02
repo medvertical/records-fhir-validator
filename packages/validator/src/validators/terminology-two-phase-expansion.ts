@@ -20,14 +20,16 @@ export interface TwoPhaseLookupResult {
 }
 
 interface ExpansionBuildResult {
-  codes: Set<string>;
+  codesBySystem: Map<string, Set<string>>;
+  bareCodes: Set<string>;
   conceptCount: number;
   coverage: TwoPhaseExpansionCoverage;
   source: 'expansion' | 'compose' | 'none';
 }
 
 interface CachedExpansion {
-  codes: Set<string>;
+  codesBySystem: Map<string, Set<string>>;
+  bareCodes: Set<string>;
   conceptCount: number;
   coverage: TwoPhaseExpansionCoverage;
   source: 'expansion' | 'compose' | 'none';
@@ -74,15 +76,25 @@ export class TwoPhaseTerminologyExpansion {
       };
     }
 
-    const alternate = v2YesNoAlternateSystem(system, code, fhirVersion);
-    const systems = system
-      ? [...codeSystemCanonicalCandidates(system), ...(alternate ? [alternate] : [])]
-      : [];
-    const keys = system ? systems.map(candidate => JSON.stringify([candidate, code]))
-      : [JSON.stringify([null, code])];
-    const hit = keys.some(key => expansion.codes.has(key));
+    let hit = false;
+    if (system) {
+      for (const candidate of codeSystemCanonicalCandidates(system)) {
+        if (expansion.codesBySystem.get(candidate)?.has(code)) {
+          hit = true;
+          break;
+        }
+      }
+      if (!hit) {
+        const alternate = v2YesNoAlternateSystem(system, code, fhirVersion);
+        if (alternate) {
+          hit = expansion.codesBySystem.get(alternate)?.has(code) ?? false;
+        }
+      }
+    } else {
+      hit = expansion.bareCodes.has(code);
+    }
     return {
-      status: hit ? 'hit' : 'miss',
+      status: hit ? 'hit' : expansion.coverage === 'complete' ? 'miss' : 'unknown',
       coverage: expansion.coverage,
       source: expansion.source,
       codeCount: expansion.conceptCount,
@@ -120,7 +132,13 @@ export class TwoPhaseTerminologyExpansion {
     const valueSet = await this.packageLoader.loadValueSetResource(valueSetUrl, fhirVersion);
     const built = valueSet
       ? await this.buildExpansion(valueSet, new Set(), 0, fhirVersion)
-      : { codes: new Set<string>(), conceptCount: 0, coverage: 'none' as const, source: 'none' as const };
+      : {
+          codesBySystem: new Map<string, Set<string>>(),
+          bareCodes: new Set<string>(),
+          conceptCount: 0,
+          coverage: 'none' as const,
+          source: 'none' as const,
+        };
 
     if (
       this.cacheRevision === cacheRevision
@@ -152,9 +170,26 @@ export class TwoPhaseTerminologyExpansion {
       valueSet: reference => this.packageLoader.loadValueSetResource(reference, fhirVersion),
       codeSystem: (system, version) => this.packageLoader.loadCodeSystem(system, fhirVersionToMajor(fhirVersion), version),
     }, this.maxCachedCodesPerExpansion, visited);
-    const codes = new Set(result.concepts.flatMap(concept => [JSON.stringify([concept.system ?? null, concept.code]), JSON.stringify([null, concept.code])]));
-    return { codes, conceptCount: result.concepts.length, coverage: result.coverage,
-      source: result.concepts.length || result.coverage === 'complete' ? result.source : 'none' };
+    const codesBySystem = new Map<string, Set<string>>();
+    const bareCodes = new Set<string>();
+    for (const concept of result.concepts) {
+      if (concept.system != null) {
+        let systemCodes = codesBySystem.get(concept.system);
+        if (!systemCodes) {
+          systemCodes = new Set<string>();
+          codesBySystem.set(concept.system, systemCodes);
+        }
+        systemCodes.add(concept.code);
+      }
+      bareCodes.add(concept.code);
+    }
+    return {
+      codesBySystem,
+      bareCodes,
+      conceptCount: result.concepts.length,
+      coverage: result.coverage,
+      source: result.concepts.length || result.coverage === 'complete' ? result.source : 'none',
+    };
   }
 }
 

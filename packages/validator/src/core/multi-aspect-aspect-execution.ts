@@ -8,6 +8,7 @@ import {
 } from '@records-fhir/validation-types';
 import { validateBestPractices } from '../validators/best-practice-validator.js';
 import { loadConceptMapCodeSystems } from '../validators/conceptmap-resource-validator.js';
+import { loadValueSetFilterCodeSystems } from '../validators/valueset-compose-filter-validator.js';
 import type { ReferenceTargetValidator } from '../validators/reference-target-validator.js';
 import type { SDFHIRPathExecutor } from '../validators/sd-fhirpath-executor.js';
 import { loadExtensionTargetDefinition, targetProfileResolver, validateReferenceTargetProfileConformance } from './multi-aspect-target-profile-conformance.js';
@@ -123,15 +124,18 @@ async function executeSelectedAspectsScoped(options: ExecuteSelectedAspectsOptio
           bindingEvidence = dedupeTerminologyBindingEvidence([...bindingEvidence, ...evidence]);
         },
       }),
-      ...deps.terminologyResourceValidator.validate(
-        ctx.resource,
-        ctx.fhirVersion,
-        await loadConceptMapCodeSystems(ctx.resource, ctx.fhirVersion),
-        {
+      ...await (async () => {
+        const cache = (ctx.resourceType === 'ValueSet' || ctx.resourceType === 'ConceptMap')
+          && typeof deps.terminologyResourceValidator.getCache === 'function'
+          ? deps.terminologyResourceValidator.getCache() : undefined;
+        if (ctx.resourceType === 'ValueSet' && cache) await loadValueSetFilterCodeSystems(ctx.resource, ctx.fhirVersion, cache);
+        const cmSystems = ctx.resourceType === 'ConceptMap' && cache
+          ? await loadConceptMapCodeSystems(ctx.resource, ctx.fhirVersion, cache) : undefined;
+        return deps.terminologyResourceValidator.validate(ctx.resource, ctx.fhirVersion, cmSystems, {
           noTerminologyServer: deps.terminologyExecutor.getResolutionConfig?.().strategy === 'local-only',
           otherConceptMaps: deps.supportingResources?.getAll('ConceptMap'),
-        },
-      ),
+        });
+      })(),
       ...await validateValueSetIncludeSystemOids(ctx.resource),
     ]).then(() => {
       if (!bindingEvidenceRecorded) return;
@@ -237,6 +241,7 @@ function scheduleParallelAspects(
           enclosingBundle: ctx.enclosingBundle ?? (ctx.resourceType === 'Bundle' ? ctx.resource : undefined),
           containingResource: options.containingResource ?? ctx.resource,
           reuse: options.conformanceReuse, settings: options.settings, throwIfStopped: options.throwIfStopped,
+          supportingResources: deps.supportingResources, valuesetValidator: deps.valuesetValidator,
         }),
         onIncomplete: issue => incompleteIssues.push(issue),
         loadReferenceTargetDefinition: (url, source) => deps.sdLoader.loadReferencedProfile(url, source, ctx.fhirVersion),
@@ -253,6 +258,10 @@ function scheduleParallelAspects(
       structureDef: ctx.structureDef,
       profileUrl: ctx.profileUrl,
       existingIssues: options.collectedAspects.flatMap(aspect => aspect.issues),
+      forPublication: Boolean(
+        typeof options.settings === 'object' && options.settings !== null
+        && 'forPublication' in options.settings && options.settings.forPublication,
+      ),
     })));
   }
 

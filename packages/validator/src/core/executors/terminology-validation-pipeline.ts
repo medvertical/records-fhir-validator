@@ -38,6 +38,12 @@ export type StructureDefinitionLoad = (
   fhirVersion: 'R4' | 'R5' | 'R6',
 ) => Promise<StructureDefinition | null>;
 
+export type ReferencedStructureDefinitionLoad = (
+  url: string,
+  source: StructureDefinition,
+  fhirVersion: 'R4' | 'R5' | 'R6',
+) => Promise<StructureDefinition | null>;
+
 /** Coordinates terminology validation rules and their runtime caches. */
 export class TerminologyValidationPipeline {
   private readonly elementPlanCache = new TerminologyElementPlanCache();
@@ -50,6 +56,7 @@ export class TerminologyValidationPipeline {
     private readonly valueSetCache: ValueSetCache,
     private readonly loadStructureDefinition?: StructureDefinitionLoad,
     private readonly supportingResources?: SupportingResourceRegistry,
+    private readonly loadReferencedStructureDefinition?: ReferencedStructureDefinitionLoad,
   ) {}
 
   clearCache(): void {
@@ -75,9 +82,13 @@ export class TerminologyValidationPipeline {
     const fhirVersion = context.fhirVersion ?? 'R4';
     const ucumVersion = resolveCodeSystemVersion(this.valueSetValidator.getResolutionConfig?.() ?? {}, UCUM_SYSTEM_URL);
 
-    const load = this.loadStructureDefinition;
+    const load = this.loadReferencedStructureDefinition
+      ? (url: string) => this.loadReferencedStructureDefinition!(url, structureDef, fhirVersion)
+      : this.loadStructureDefinition
+        ? (url: string) => this.loadStructureDefinition!(url, fhirVersion)
+        : undefined;
     const contentReferenceSources = load
-      ? await loadContentReferenceSources(structureDef, url => load(url, fhirVersion))
+      ? await loadContentReferenceSources(structureDef, load)
       : undefined;
     const elementPlan = this.elementPlanCache.get(structureDef, instanceElementPaths(resource), contentReferenceSources);
     for (const elementDef of elementPlan) {

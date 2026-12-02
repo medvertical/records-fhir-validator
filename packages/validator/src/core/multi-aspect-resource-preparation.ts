@@ -10,6 +10,8 @@ import type { ValidationIssue, ValidationSettings } from '@records-fhir/validati
 import type { ReferenceResolver } from '../validators/slicing-validator.js';
 import { resolveContextQuestionnaire } from './context-questionnaire-resolution.js';
 import { withIssuesSchemaVersion } from './issue-schema-version.js';
+import { governValidationIssues } from '../strictness/index.js';
+import type { ValidationPackPolicyConfig } from '../validation-pack/validation-pack-policy.js';
 import {
   BundleReferenceIndexCache,
   createBundleCanonicalResolver,
@@ -110,17 +112,24 @@ export class MultiAspectResourcePreparation {
         this.options.deps.validationPackPolicy,
       );
       if (unsupportedIssue) {
-        const versioned = withIssuesSchemaVersion([unsupportedIssue], fhirVersion);
+        const governed = governValidationIssues([unsupportedIssue], {
+          settings: this.typedSettings,
+          fallbackAspect: 'profile',
+          validationPackPolicy: this.options.deps.validationPackPolicy,
+        });
+        const issues = withIssuesSchemaVersion(governed.resultIssues, fhirVersion);
+        const evidenceIssues = withIssuesSchemaVersion(governed.evidenceIssues, fhirVersion);
+        const isValid = !issues.some(i => i.severity === 'error' || i.severity === 'fatal');
         return {
           kind: 'missing-profile',
           result: {
-            isValid: false,
+            isValid,
             aspects: [{
               aspect: 'profile',
-              issues: versioned,
-              evidenceIssues: versioned,
+              issues,
+              evidenceIssues,
               validationTime: 0,
-              isValid: false,
+              isValid,
             }],
           },
         };
@@ -143,7 +152,7 @@ export class MultiAspectResourcePreparation {
         result: createMissingProfileResult(resourceRecord, profileUrl, fhirVersion, [
           ...(profileFallbackIssue ? [profileFallbackIssue] : []),
           ...(loadResult.baseLoadIssue ? [loadResult.baseLoadIssue] : []),
-        ]),
+        ], this.typedSettings, this.options.deps.validationPackPolicy),
       };
     }
 
@@ -268,6 +277,8 @@ function createMissingProfileResult(
   profileUrl: string,
   fhirVersion: 'R4' | 'R5' | 'R6',
   preparationIssues: ValidationIssue[] = [],
+  settings?: ValidationSettings,
+  validationPackPolicy?: ValidationPackPolicyConfig,
 ): MultiAspectValidateResult {
   const issue = createValidationErrorIssue(
     'profile',
@@ -276,14 +287,23 @@ function createMissingProfileResult(
     { profile: profileUrl },
     'meta.profile',
   );
+  const governed = governValidationIssues([issue, ...preparationIssues], {
+    settings,
+    fallbackAspect: 'profile',
+    validationPackPolicy,
+  });
+  const issues = withIssuesSchemaVersion(governed.resultIssues, fhirVersion);
+  const evidenceIssues = withIssuesSchemaVersion(governed.evidenceIssues, fhirVersion);
+  const isValid = !issues.some(i => i.severity === 'error' || i.severity === 'fatal');
   const aspect = {
     aspect: 'profile',
-    issues: withIssuesSchemaVersion([issue, ...preparationIssues], fhirVersion),
+    issues,
+    evidenceIssues,
     validationTime: 0,
-    isValid: false,
+    isValid,
   };
   return {
-    isValid: false,
+    isValid,
     aspects: preparationIssues.length > 0 ? normalizeIssuesByAspect([aspect]) : [aspect],
   };
 }

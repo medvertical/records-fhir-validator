@@ -57,14 +57,6 @@ export class SlicingValidator {
   private readonly preparedDefinitions = new PreparedProfileDefinitions();
   private readonly preparedPlans = new PreparedSlicingPlanCache();
   private typeProfileConstraintValidator = new ConstraintValidator();
-  private mustSupportSeverity: 'warning' | 'information' = 'warning';
-
-  /**
-   * Optional reference resolver used by the discriminator-by-profile matcher
-   * to chase references inside Bundles / contained resources. Set via
-   * `setReferenceResolver` from whichever validator owns the bundle context.
-   */
-  private referenceResolver: ReferenceResolver | null = null;
 
   /**
    * Optional profile resolver for looking up type profiles on slice elements.
@@ -92,14 +84,6 @@ export class SlicingValidator {
   }
 
   /**
-   * Provide a resolver so `matchProfileDiscriminator` can follow references
-   * to check the referenced resource's `meta.profile`. Pass `null` to clear.
-   */
-  public setReferenceResolver(resolver: ReferenceResolver | null): void {
-    this.referenceResolver = resolver;
-  }
-
-  /**
    * Provide a resolver for type profiles on slice elements.
    */
   public setTypeProfileResolver(resolver: TypeProfileResolver | null): void {
@@ -117,10 +101,6 @@ export class SlicingValidator {
     if (isPreparedProfileDefinition(profileSD)) return profileSD;
     if (!(isFullValidationDependencySnapshotActive() || currentPreparedPackageBasis())) return profileSD;
     return this.preparedDefinitions.prepare(profileSD);
-  }
-
-  public setMustSupportSeverity(severity: 'warning' | 'information'): void {
-    this.mustSupportSeverity = severity;
   }
 
   /** A value set's codes as the slice matchers read them; null when it cannot be expanded. */
@@ -169,7 +149,7 @@ export class SlicingValidator {
 
         logSlicingValidationStart(elements.length, compatibleSlices.length, instancePath);
 
-        const effectiveReferenceResolver = referenceResolverOverride ?? this.referenceResolver ?? null;
+        const effectiveReferenceResolver = referenceResolverOverride ?? null;
         issues.push(
           ...(await validateResolvedSlicing({
             elements,
@@ -180,7 +160,7 @@ export class SlicingValidator {
             slices: compatibleSlices,
             slicing: slicingInfo.slicing,
             referenceResolver: effectiveReferenceResolver,
-            mustSupportSeverity: mustSupportSeverity ?? currentSlicingMustSupportSeverity() ?? this.mustSupportSeverity,
+            mustSupportSeverity: mustSupportSeverity ?? currentSlicingMustSupportSeverity() ?? 'warning',
             fhirVersion,
             typeProfileResolver,
             typeProfileConstraintValidator: this.typeProfileConstraintValidator,

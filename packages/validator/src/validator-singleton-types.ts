@@ -9,7 +9,7 @@ import type {
 } from './public-validation-api.js';
 import type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
 import type { AnomalyDetectorConfig, AnomalyFinding } from './validators/anomaly-detector.js';
-import type { TerminologyResolutionConfig } from './validators/valueset-validator.js';
+import type { TerminologyProvider, TerminologyResolutionWithProviderConfig } from './terminology/terminology-provider.js';
 import type { CustomRuleSelectedRelease } from './custom-rules/applicability.js';
 import type { RecordsValidatorConfig } from './core/validator-engine-config.js';
 import type { LaunchContextMap } from './validators/questionnaire-sdc-expressions.js';
@@ -122,7 +122,8 @@ export interface RecordsValidatorInspection {
 }
 
 export interface RecordsValidatorAdministration {
-  configureTerminologyResolution(config: TerminologyResolutionConfig): Promise<ReturnType<RecordsValidator['configureTerminologyResolution']>>;
+  configureTerminologyResolution(config: Partial<TerminologyResolutionWithProviderConfig> & { provider: TerminologyProvider }): Promise<void>;
+  configureTerminologyResolution(config: TerminologyResolutionWithProviderConfig): Promise<void>;
   /** Scoped invalidation retires matching runtimes; in-flight leases stay isolated on the old instances. */
   clearTerminologyCache(options?: { runtimeScopePrefix: string }): Promise<ReturnType<RecordsValidator['clearTerminologyCache']>>;
   registerTerminologyResource(
