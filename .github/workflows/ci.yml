@@ -12,17 +12,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: ['20.20.2', '24.21.0']
+        node: ['22.23.5', '24.21.0']
     steps:
       - uses: actions/checkout@v6
       - name: Install minimum consumer runtime
-        if: matrix.node == '20.20.2'
+        if: matrix.node == '22.23.5'
         uses: actions/setup-node@v6
         with:
-          node-version: '20.0.0'
+          node-version: '22.0.0'
           package-manager-cache: false
       - name: Record minimum consumer runtime
-        if: matrix.node == '20.20.2'
+        if: matrix.node == '22.23.5'
         run: echo "RECORDS_PACKAGE_SMOKE_NODE=$(command -v node)" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v6
         with:
