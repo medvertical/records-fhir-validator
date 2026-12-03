@@ -35,6 +35,7 @@ import {
   validatePrimitiveStringFormat,
 } from './primitive-string-format-validator.js';
 import { validateDecimalRange } from './decimal-range-validator.js';
+import { validateIntegerRange } from './integer-range-validator.js';
 
 type FhirVersion = 'R4' | 'R5' | 'R6';
 
@@ -135,6 +136,11 @@ export class TypeValidator {
           if (rangeIssue) {
             issues.push(rangeIssue);
           }
+        }
+
+        const integerRangeIssue = validateIntegerRange(value, effectiveType, path, profileUrl);
+        if (integerRangeIssue) {
+          issues.push(integerRangeIssue);
         }
 
         break;

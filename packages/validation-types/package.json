@@ -1,6 +1,6 @@
 {
   "name": "@records-fhir/validation-types",
-  "version": "0.2.7",
+  "version": "0.3.0",
   "description": "Validation-domain types and runtime schemas, settings policies and fix suggestions for the Records FHIR validator. No database coupling.",
   "type": "module",
   "license": "Apache-2.0",
@@ -38,14 +38,6 @@
     "./validation/aspect-aliases": {
       "types": "./dist/validation/aspect-aliases.d.ts",
       "import": "./dist/validation/aspect-aliases.js"
-    },
-    "./validation/quality-assessment": {
-      "types": "./dist/validation/quality-assessment.d.ts",
-      "import": "./dist/validation/quality-assessment.js"
-    },
-    "./validation/quality-document-assertion": {
-      "types": "./dist/validation/quality-document-assertion.d.ts",
-      "import": "./dist/validation/quality-document-assertion.js"
     },
     "./validation/aspect-enums": {
       "types": "./dist/validation/aspect-enums.d.ts",
@@ -85,7 +77,7 @@
     }
   },
   "scripts": {
-    "build": "node ../../scripts/run-typescript-native.mjs -p tsconfig.build.json",
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && node ../../scripts/run-typescript-native.mjs -p tsconfig.build.json",
     "typecheck": "node ../../scripts/run-typescript-native.mjs -p tsconfig.json --noEmit",
     "prepack": "npm run build",
     "pack:dry": "npm pack --dry-run"

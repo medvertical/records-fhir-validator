@@ -69,14 +69,17 @@ export class MetadataExecutor {
         return issues;
       }
       const meta = resourceRecord.meta;
-      if (meta.lastUpdated) observeLiveConformanceInput();
-
-      issues.push(...this.fieldRules.validate(
+      const fieldIssues = this.fieldRules.validate(
         resourceRecord,
         meta,
         resourceType,
         profileUrl,
-      ));
+      );
+      if (fieldIssues.some(issue =>
+        issue.code === 'metadata-last-updated-future' || issue.code === 'metadata-last-updated-old')) {
+        observeLiveConformanceInput();
+      }
+      issues.push(...fieldIssues);
 
       logger.debug(`[MetadataExecutor] Metadata validation found ${issues.length} issues`);
       return issues;

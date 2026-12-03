@@ -15,6 +15,22 @@
 export type ValidationAspect = 'structural' | 'profile' | 'terminology' | 'reference' | 'invariant' | 'custom_rule' | 'metadata' | 'anomaly';
 
 /**
+ * The 7 resource-level validation aspects executed by `@records-fhir/validator`.
+ * Batch anomaly detection runs separately at the platform/batch orchestration layer.
+ */
+export type EngineValidationAspect = Exclude<ValidationAspect, 'anomaly'>;
+
+export const ENGINE_VALIDATION_ASPECTS: readonly EngineValidationAspect[] = [
+  'structural',
+  'profile',
+  'terminology',
+  'reference',
+  'invariant',
+  'custom_rule',
+  'metadata',
+] as const;
+
+/**
  * Validation severity levels
  * 
  * Maps to FHIR OperationOutcome.issue.severity codes:

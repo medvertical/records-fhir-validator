@@ -20,6 +20,11 @@ import type {
   ValueSet,
 } from '../validators/valueset-types.js';
 
+export interface TerminologyProviderContext {
+  organizationId?: number;
+  serverId?: number;
+}
+
 export interface TerminologyProviderValidateCodeRequest {
   code: string;
   system?: string;
@@ -30,6 +35,7 @@ export interface TerminologyProviderValidateCodeRequest {
   bindingStrength?: 'required' | 'extensible' | 'preferred' | 'example';
   displayLanguage?: string;
   fhirVersion?: FhirVersion;
+  context?: TerminologyProviderContext;
 }
 
 export interface TerminologyProviderValidateCodeInCodeSystemRequest {
@@ -39,12 +45,14 @@ export interface TerminologyProviderValidateCodeInCodeSystemRequest {
   codeSystemVersion?: string;
   displayLanguage?: string;
   fhirVersion?: FhirVersion;
+  context?: TerminologyProviderContext;
 }
 
 export interface TerminologyProviderExpandValueSetRequest {
   valueSetUrl: string;
   valueSetVersion?: string;
   fhirVersion?: FhirVersion;
+  context?: TerminologyProviderContext;
 }
 
 export interface TerminologyProviderSubsumesRequest {
@@ -52,6 +60,7 @@ export interface TerminologyProviderSubsumesRequest {
   codeA: string;
   codeB: string;
   fhirVersion?: FhirVersion;
+  context?: TerminologyProviderContext;
 }
 
 export type TerminologyProviderExpansionResult =
@@ -168,10 +177,23 @@ function normalizeCodeSystemResult(result: CodeSystemValidationResult): CodeSyst
   return normalized;
 }
 
+function toProviderContext(
+  requestContext: TerminologyApiRequest<TerminologyApiMethod>['context'],
+): TerminologyProviderContext | undefined {
+  if (!requestContext) return undefined;
+  const { organizationId, serverId } = requestContext;
+  if (organizationId === undefined && serverId === undefined) return undefined;
+  return {
+    ...(organizationId !== undefined ? { organizationId } : {}),
+    ...(serverId !== undefined ? { serverId } : {}),
+  };
+}
+
 function executeProviderExpand(
   provider: TerminologyProvider,
   valueSetUrl: string,
   fhirVersion: FhirVersion | undefined,
+  context: TerminologyProviderContext | undefined,
 ): Promise<TerminologyProviderExpansionResult> {
   if (!provider.expandValueSet) return Promise.resolve(null);
   const { url, version } = splitCanonicalVersion(valueSetUrl);
@@ -179,6 +201,7 @@ function executeProviderExpand(
     valueSetUrl: url,
     ...(version ? { valueSetVersion: version } : {}),
     fhirVersion,
+    ...(context ? { context } : {}),
   });
 }
 
@@ -193,6 +216,7 @@ export function createTerminologyProviderHost(provider: TerminologyProvider): Te
     ): TerminologyApiResult<M> {
       const fhirVersion = request.context?.fhirVersion;
       const displayLanguage = request.config.displayLanguage;
+      const context = toProviderContext(request.context);
 
       switch (request.method) {
         case 'validateCode': {
@@ -211,6 +235,7 @@ export function createTerminologyProviderHost(provider: TerminologyProvider): Te
             bindingStrength,
             displayLanguage,
             fhirVersion,
+            ...(context ? { context } : {}),
           }).then(res => normalizeValidateCodeResult(res).accepted) as TerminologyApiResult<M>;
         }
         case 'validateCodeAttempt': {
@@ -234,6 +259,7 @@ export function createTerminologyProviderHost(provider: TerminologyProvider): Te
             bindingStrength,
             displayLanguage,
             fhirVersion,
+            ...(context ? { context } : {}),
           }).then(normalizeValidateCodeResult) as TerminologyApiResult<M>;
         }
         case 'validateCodeInCodeSystem': {
@@ -252,16 +278,17 @@ export function createTerminologyProviderHost(provider: TerminologyProvider): Te
             codeSystemVersion,
             displayLanguage: argDisplayLanguage ?? displayLanguage,
             fhirVersion,
+            ...(context ? { context } : {}),
           }).then(normalizeCodeSystemResult) as TerminologyApiResult<M>;
         }
         case 'expandValueSet': {
           const [valueSetUrl] = request.args as [string, ...unknown[]];
-          return executeProviderExpand(provider, valueSetUrl, fhirVersion)
+          return executeProviderExpand(provider, valueSetUrl, fhirVersion, context)
             .then(extractCodesFromExpansion) as TerminologyApiResult<M>;
         }
         case 'expandValueSetWithProvenance': {
           const [valueSetUrl] = request.args as [string, ...unknown[]];
-          return executeProviderExpand(provider, valueSetUrl, fhirVersion)
+          return executeProviderExpand(provider, valueSetUrl, fhirVersion, context)
             .then((res): RemoteValueSetExpansionWithProvenance | null => {
               const codes = extractCodesFromExpansion(res);
               return codes ? { codes, provenance: { origin: 'live-expand' } } : null;
@@ -269,7 +296,7 @@ export function createTerminologyProviderHost(provider: TerminologyProvider): Te
         }
         case 'expandValueSetResource': {
           const [valueSetUrl] = request.args as [string];
-          return executeProviderExpand(provider, valueSetUrl, fhirVersion)
+          return executeProviderExpand(provider, valueSetUrl, fhirVersion, context)
             .then(res => toValueSetResource(valueSetUrl, res)) as TerminologyApiResult<M>;
         }
         case 'subsumes': {
@@ -282,6 +309,7 @@ export function createTerminologyProviderHost(provider: TerminologyProvider): Te
             codeA,
             codeB,
             fhirVersion,
+            ...(context ? { context } : {}),
           }) as TerminologyApiResult<M>;
         }
         case 'isValueSetNotResolvable':

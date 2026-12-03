@@ -79,22 +79,18 @@ const PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
   ['profile-min-value-violation', 'invalid'],
   ['profile-max-value-violation', 'invalid'],
   ['profile-slice-', 'structure'],
-  // Java emits `structure` for unresolvable / non-absolute extension URLs
-  // (see R4.uuid-extension-base, R4.patient-extension-bad baselines). Keep
-  // these on `structure` so category overlap with the baseline scores.
+  // Java emits `structure` for unresolvable / non-absolute extension URLs (R4.uuid-extension-base, R4.patient-extension-bad).
   ['profile-extension-not-found', 'structure'],
   ['profile-extension-url-not-absolute', 'structure'],
   ['profile-extension-url-missing', 'structure'],
-  // Versioned extension URL and its companion fixed-URL mismatch — map
-  // to the same OperationOutcome codes Java emits (invalid / value).
+  // Versioned extension URL and fixed-URL mismatch match Java's invalid / value codes.
   ['profile-extension-url-version', 'invalid'],
   ['profile-extension-url-fixed-mismatch', 'value'],
-  // Java emits `structure` for "definition allows for the types […] but
-  // found type X" (see ips-htmlrefs-backwards baseline).
+  // Java emits `structure` for extension value-type, context, and modifier mismatches.
   ['profile-extension-wrong-value-type', 'structure'],
-  // Extension used outside its declared contexts — Java emits `structure`
-  // (see R4.ext-ctxt-bad-active-base baseline).
   ['profile-extension-context-wrong', 'structure'],
+  ['profile-extension-modifier-mismatch', 'structure'],
+  ['profile-extension-definition-unavailable', 'not-found'],
   ['profile-extension-subextension-invalid', 'invalid'],
   ['profile-extension-', 'extension'],
   ['profile-slicing-', 'structure'],

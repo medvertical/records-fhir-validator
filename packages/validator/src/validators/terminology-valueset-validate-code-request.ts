@@ -294,6 +294,9 @@ export async function executeValueSetValidateCodeRequest(
       serverUrl,
       startedAt,
     );
+    if (result.reason === 'value-set-not-found') {
+      operationCache.storeValueSetNotResolvable(request.valueSetNotResolvableKey);
+    }
     if (result.reason !== 'server-failure') operationCache.storeValidateCode(cacheKey, result);
     return result;
   } catch (error: unknown) {

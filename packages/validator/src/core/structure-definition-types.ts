@@ -18,6 +18,7 @@ export interface StructureDefinition {
   abstract: boolean;
   type: string;
   baseDefinition?: string;
+  contextInvariant?: string[];
   extension?: StructureDefinitionExtension[];
   differential?: {
     element: ElementDefinition[];

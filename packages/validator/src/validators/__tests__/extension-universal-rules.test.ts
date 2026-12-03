@@ -53,9 +53,37 @@ describe('validateUniversalExtensionRules — unresolved URL severity', () => {
     ]]);
   });
 
-  it('accepts a cross-version extension URL for a covered release', async () => {
-    const issues = await runRules('extension', false, 'http://hl7.org/fhir/5.0/StructureDefinition/extension-Patient.gender');
+  it('warns when a cross-version extension URL for a covered release has no loaded package', async () => {
+    const url = 'http://hl7.org/fhir/5.0/StructureDefinition/extension-Patient.gender';
+    const issues = await runRules('extension', false, url);
+    expect(issues).toEqual([expect.objectContaining({
+      code: 'profile-extension-definition-unavailable',
+      severity: 'warning',
+      path: 'Patient.extension[0]',
+      message: expect.stringContaining('hl7.fhir.uv.xver-r5.r4'),
+      details: expect.objectContaining({
+        checkOutcome: 'unverified',
+        validationComplete: false,
+        reason: 'extension-package-not-loaded',
+        expectedPackage: 'hl7.fhir.uv.xver-r5.r4',
+        url,
+      }),
+    })]);
+  });
+
+  it('stays silent when a cross-version extension URL resolves from a loaded package', async () => {
+    const issues = await runRules('extension', true, 'http://hl7.org/fhir/5.0/StructureDefinition/extension-Patient.gender');
     expect(issues).toEqual([]);
+  });
+
+  it('reports modifier mismatch and unloaded-package warning when a cross-version modifier is used as a plain extension', async () => {
+    const url = 'http://hl7.org/fhir/5.0/StructureDefinition/extension-Patient.active';
+    const issues = await runRules('extension', false, url);
+    expect(issues.map(issue => [issue.code, issue.severity])).toEqual([
+      ['profile-extension-modifier-mismatch', 'error'],
+      ['profile-extension-definition-unavailable', 'warning'],
+    ]);
+    expect(issues[0].message).toContain("must not be used as an extension (it's a modifierExtension)");
   });
 
   it('retains the error while marking an unavailable private extension definition as unverified', async () => {
@@ -175,7 +203,7 @@ describe('validateUniversalExtensionRules — definition of an unsliced extensio
   it('checks an extension the profile does not slice against its own definition', async () => {
     const url = 'http://example.org/fhir/StructureDefinition/ext';
 
-    expect(await run(url, new Set())).toHaveBeenCalledWith(expect.objectContaining({ url }), url, 'Patient.extension[0]');
+    expect(await run(url, new Set())).toHaveBeenCalledWith(expect.objectContaining({ url }), url, 'Patient.extension[0]', 'extension');
   });
 
   it('leaves extensions the profile slices, and versioned URLs, to the other checks', async () => {

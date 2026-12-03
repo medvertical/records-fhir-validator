@@ -12,7 +12,7 @@ import type {
 import { getValidationTargets } from '../business-rules/element-validation-targets.js';
 import { createValidationIssue } from '../issues/index.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
-import { targetMatchesSliceDefinition } from './constraint-slice-targets.js';
+import { createSliceDefinitionMatcher } from './constraint-slice-targets.js';
 import {
   extractResourceTypeFromCanonical,
   extractTargetTypeFromReference,
@@ -68,6 +68,9 @@ export class ReferenceTargetValidator {
     if (elements.length === 0) return [];
 
     const rules = buildAllowedTargetRules(elements, this.profileTypeResolver, targetProfileTypeResolver);
+    const matchesSlice = rules.some(rule => rule.allowed !== null && rule.allowed.size > 0)
+      ? createSliceDefinitionMatcher(elements)
+      : undefined;
 
     const issues: ValidationIssue[] = [];
     const resourceType = typeof resource.resourceType === 'string'
@@ -77,7 +80,7 @@ export class ReferenceTargetValidator {
     for (const { element, allowed } of rules) {
       if (allowed === null || allowed.size === 0) continue;
 
-      for (const hit of collectReferenceHits(resource, element, elements)) {
+      for (const hit of collectReferenceHits(resource, element, matchesSlice)) {
         const targetType = extractTargetTypeFromReference(hit.reference) ??
           resolveTargetTypeViaResolver(hit.reference, resolveReference) ??
           resolveContainedTargetType(hit.reference, resource);
@@ -175,6 +178,7 @@ export class ReferenceTargetValidator {
   ): ProfiledTargetHit[] {
     if (!isRecord(resource)) return [];
     const elements = getSnapshotElements(structureDef);
+    let matchesSlice: ReturnType<typeof createSliceDefinitionMatcher> | undefined;
     const hits: ProfiledTargetHit[] = [];
 
     for (const element of elements) {
@@ -185,7 +189,9 @@ export class ReferenceTargetValidator {
         .filter(isProfiledCanonical).map(profile => ({ profile, referencingProfile: elementTypeTargetProfileSource(type) })));
       const profileCandidates = candidates.some(candidate => candidate.referencingProfile) ? candidates : undefined;
 
-      for (const hit of collectReferenceHits(resource, element, elements, selectedSlices?.get(element))) {
+      const selectedPaths = selectedSlices?.get(element);
+      const sliceMatcher = selectedPaths ? undefined : (matchesSlice ??= createSliceDefinitionMatcher(elements));
+      for (const hit of collectReferenceHits(resource, element, sliceMatcher, selectedPaths)) {
         hits.push({
           path: hit.path,
           reference: hit.reference,
@@ -246,13 +252,13 @@ function buildAllowedTargetRules(
 function collectReferenceHits(
   resource: Record<string, unknown>,
   element: ElementDefinition,
-  elements: ElementDefinition[],
+  matchesSlice: ReturnType<typeof createSliceDefinitionMatcher> | undefined,
   selectedPaths?: ReadonlySet<string>,
 ): ReferenceHit[] {
   return getValidationTargets(resource, element.path).flatMap(target => {
     if (
       !(selectedPaths ? selectedPaths.has(target.fullPath)
-        : targetMatchesSliceDefinition(target.value, element, elements, { resource, target })) ||
+        : matchesSlice ? matchesSlice(target.value, element, { resource, target }) : false) ||
       !isRecord(target.value) ||
       typeof target.value.reference !== 'string' ||
       target.value.reference.length === 0

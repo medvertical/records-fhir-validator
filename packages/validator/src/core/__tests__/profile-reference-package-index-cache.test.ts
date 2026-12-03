@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   clearProfileReferencePackageIndexCache,
   readPackageReference,
+  setProfileReferencePackageIndexCacheMaxEntriesForTesting,
 } from '../profile-reference-package-inventory';
 import { clearProfileReferenceFallbackCatalog } from '../profile-reference-fallback-catalog';
 import type { StructureDefinition } from '../structure-definition-types';
@@ -80,6 +81,7 @@ function observeIndexOpens(targetIndexPath?: string): { count: () => number; pat
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  setProfileReferencePackageIndexCacheMaxEntriesForTesting();
   clearProfileReferencePackageIndexCache();
   clearProfileReferenceFallbackCatalog();
   await Promise.all(roots.splice(0).map(root => fs.rm(root, { recursive: true, force: true })));
@@ -509,10 +511,11 @@ describe('profile-reference-package-inventory .index.json cache and canonical in
     expect(warmEvidence.status).toBe('captured');
     expect(warmEvidence.hash).toBe(coldEvidence.hash);
 
-    // 2. Verify LRU eviction when exceeding 256 cached package directories.
+    // 2. Verify bounded LRU eviction cleanly evicts the oldest entry when exceeding capacity.
     clearProfileReferencePackageIndexCache();
+    setProfileReferencePackageIndexCacheMaxEntriesForTesting(16);
     const folders: string[] = [];
-    for (let i = 0; i < 260; i++) {
+    for (let i = 0; i < 20; i++) {
       const folder = await createPackageDir(
         root,
         `lru-pkg-${i}#1.0.0`,
@@ -526,14 +529,42 @@ describe('profile-reference-package-inventory .index.json cache and canonical in
     for (const folder of folders) {
       expect((await readPackageReference(folder, firstUrl, 'R4', undefined, false)).status).toBe('found');
     }
-    expect(opens.count()).toBe(260);
+    expect(opens.count()).toBe(20);
 
-    // Most recently used entry (259) is still cached -> 0 new opens.
-    expect((await readPackageReference(folders[259], firstUrl, 'R4', undefined, false)).status).toBe('found');
-    expect(opens.count()).toBe(260);
+    // Most recently used entry (19) is still cached -> 0 new opens.
+    expect((await readPackageReference(folders[19], firstUrl, 'R4', undefined, false)).status).toBe('found');
+    expect(opens.count()).toBe(20);
 
     // Oldest entry (0) was evicted -> 1 new open.
     expect((await readPackageReference(folders[0], firstUrl, 'R4', undefined, false)).status).toBe('found');
-    expect(opens.count()).toBe(261);
+    expect(opens.count()).toBe(21);
+  });
+
+  it('skips fallback scans on misses when .index.json accounts for all files, and falls back once an unlisted file appears', async () => {
+    const root = await createTempRoot();
+    const folder = await createPackageDir(
+      root,
+      'example.complete-index#1.0.0',
+      [
+        { resourceType: 'StructureDefinition', url: firstUrl, version: '1.0.0', filename: 'SD-first.json' },
+        { resourceType: 'CodeSystem', url: 'https://index-cache.test/CodeSystem/cs', version: '1.0.0', filename: 'CS.json' },
+      ],
+      [
+        { filename: 'SD-first.json', sd: definition(firstUrl, 0) },
+        { filename: 'CS.json', sd: { resourceType: 'CodeSystem', url: 'https://index-cache.test/CodeSystem/cs' } as unknown as StructureDefinition },
+      ],
+    );
+
+    const opens = observeIndexOpens(join(folder, 'CS.json'));
+    const miss = await readPackageReference(folder, secondUrl, 'R4', undefined, false);
+    expect(miss).toEqual({ status: 'absent' });
+    expect(opens.count()).toBe(0);
+
+    // Adding an unlisted file changes directorySignature, invalidates completeness, and discovers it via fallback.
+    await fs.writeFile(join(folder, 'SD-unlisted.json'), JSON.stringify(definition(secondUrl, 1)));
+    const added = await readPackageReference(folder, secondUrl, 'R4', undefined, false);
+    expect(added.status).toBe('found');
+    if (added.status === 'found') expect(activeMin(added.profile)).toBe(1);
+    expect(opens.count()).toBeGreaterThanOrEqual(1);
   });
 });

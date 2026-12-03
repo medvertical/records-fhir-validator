@@ -1,14 +1,9 @@
 /**
- * Validation Settings Zod Schemas
- * 
- * Single source of truth for validation settings structure.
- * TypeScript types are derived from these schemas via z.infer<>.
- * 
- * Benefits:
- * - Runtime validation with detailed error messages
- * - Auto-generated TypeScript types
- * - Explicit sparse update contracts, with atomic replacement collections
- * - Consistent validation across client and server
+ * Engine Validation Settings Zod Schemas
+ *
+ * Single source of truth for pure validation-engine settings structure.
+ * Platform UI, HAPI process-pool, and workspace fields extend these schemas
+ * inside the Records application (`shared/validation-settings-schema.ts`).
  */
 
 import { z } from 'zod';
@@ -17,10 +12,9 @@ import { PERFORMANCE_LIMITS } from './settings-performance.js';
 import {
     AdvisorRuleSchema,
     CacheConfigSchema,
+    EnginePackageDownloadConfigSchema,
     FHIRVersionSchema,
-    HapiConfigSchema,
     ImposedProfilesConfigSchema,
-    PackageDownloadConfigSchema,
     ProfileSourcesConfigSchema,
     RecursiveReferenceValidationSchema,
     ValidationAspectConfigSchema,
@@ -45,37 +39,32 @@ export {
     TerminologyServerSchema,
 } from './settings-terminology-schema.js';
 
-// ============================================================================
-// Main ValidationSettings Schema
-// ============================================================================
+export const EngineAspectsSchema = z.object({
+    structural: ValidationAspectConfigSchema,
+    profile: ValidationAspectConfigSchema,
+    terminology: ValidationAspectConfigSchema,
+    reference: ValidationAspectConfigSchema,
+    invariant: ValidationAspectConfigSchema,
+    custom_rule: ValidationAspectConfigSchema,
+    metadata: ValidationAspectConfigSchema,
+}).strict();
 
-const ValidationSettingsObjectSchema = z.object({
-    // Core aspects
-    aspects: z.object({
-        structural: ValidationAspectConfigSchema,
-        profile: ValidationAspectConfigSchema,
-        terminology: ValidationAspectConfigSchema,
-        reference: ValidationAspectConfigSchema,
-        invariant: ValidationAspectConfigSchema,
-        custom_rule: ValidationAspectConfigSchema,
-        metadata: ValidationAspectConfigSchema,
-        anomaly: ValidationAspectConfigSchema,
-    }).strict(),
+export const EnginePerformanceConfigSchema = z.object({
+    maxConcurrent: z.number().min(PERFORMANCE_LIMITS.maxConcurrent.min).max(PERFORMANCE_LIMITS.maxConcurrent.max),
+    batchSize: z.number().min(PERFORMANCE_LIMITS.batchSize.min).max(PERFORMANCE_LIMITS.batchSize.max),
+}).strict();
 
-    // Performance
-    performance: z.object({
-        maxConcurrent: z.number().min(PERFORMANCE_LIMITS.maxConcurrent.min).max(PERFORMANCE_LIMITS.maxConcurrent.max),
-        batchSize: z.number().min(PERFORMANCE_LIMITS.batchSize.min).max(PERFORMANCE_LIMITS.batchSize.max),
-        enableDeltaSearch: z.boolean().optional(),
-    }).strict(),
+export const ResourceTypesConfigSchema = z.object({
+    enabled: z.boolean(),
+    includedTypes: z.array(z.string()),
+    excludedTypes: z.array(z.string()),
+    fhirVersion: FHIRVersionSchema.optional(),
+}).strict();
 
-    // Resource type filtering
-    resourceTypes: z.object({
-        enabled: z.boolean(),
-        includedTypes: z.array(z.string()),
-        excludedTypes: z.array(z.string()),
-        fhirVersion: FHIRVersionSchema.optional(),
-    }).strict(),
+export const EngineValidationSettingsObjectSchema = z.object({
+    aspects: EngineAspectsSchema,
+    performance: EnginePerformanceConfigSchema,
+    resourceTypes: ResourceTypesConfigSchema,
     fhirVersion: FHIRVersionSchema.optional(),
 
     // Explicit normalization of the transient validation input, never the source.
@@ -83,7 +72,6 @@ const ValidationSettingsObjectSchema = z.object({
         omittedMetaExtensionUrls: z.array(z.string().url()).max(32),
     }).strict().optional(),
 
-    // Optional settings
     terminologyServers: z.array(TerminologyServerSchema).optional(),
     mii: MiiValidationSettingsSchema.optional(),
     terminologyResolution: TerminologyResolutionSchema.optional(),
@@ -100,15 +88,9 @@ const ValidationSettingsObjectSchema = z.object({
     profileSources: ProfileSourcesConfigSchema.optional(),
     imposedProfiles: ImposedProfilesConfigSchema.optional(),
     advancedTerminology: AdvancedTerminologyConfigSchema.optional(),
-    packageDownload: PackageDownloadConfigSchema.optional(),
-    autoRevalidateAfterEdit: z.boolean().optional(),
-    autoRevalidateOnVersionChange: z.boolean().optional(),
-    listViewPollingInterval: z.number().optional(),
+    packageDownload: EnginePackageDownloadConfigSchema.optional(),
     enableBestPracticeChecks: z.boolean().optional(),
     bestPracticeSeverity: z.enum(['warning', 'info']).optional(),
-    // FHIR IG-Publisher "for-publication" mode also requires a workgroup for
-    // HL7 canonical metadata outside the SID exception. Escalate surviving warnings to
-    // errors (and best-practice hints to warnings) so a published IG is clean.
     // Applied after strictness + advisor rules — see publication-escalation.ts.
     forPublication: z.boolean().optional(),
     validationStrictness: ValidationStrictnessSchema.optional(),
@@ -121,14 +103,19 @@ const ValidationSettingsObjectSchema = z.object({
             { message: 'Filesystem cache directory must not contain null bytes or parent-directory traversal (..)' },
         ).optional(),
     }).strict().optional(),
-    hapiConfig: HapiConfigSchema.optional(),
     autoApplyCustomRules: z.boolean().optional(),
     engine: z.string().optional(),
     excludedPaths: z.array(z.string()).optional(),
     advisorRules: z.array(AdvisorRuleSchema).optional(),
 }).strict();
 
-export const ValidationSettingsSchema = ValidationSettingsObjectSchema.superRefine((settings, context) => {
+export function applySettingsCrossFieldRules(
+    settings: {
+        aspects: Record<string, { enabled: boolean }>;
+        resourceTypes: { includedTypes: string[]; excludedTypes: string[] };
+    },
+    context: z.RefinementCtx,
+): void {
     const includedTypes = settings.resourceTypes.includedTypes;
     const excludedTypes = new Set(settings.resourceTypes.excludedTypes);
     const conflicts = includedTypes.filter(resourceType => excludedTypes.has(resourceType));
@@ -139,7 +126,6 @@ export const ValidationSettingsSchema = ValidationSettingsObjectSchema.superRefi
             message: `Resource types cannot be both included and excluded: ${conflicts.join(', ')}`,
         });
     }
-
     if (new Set(includedTypes).size !== includedTypes.length) {
         context.addIssue({
             code: z.ZodIssueCode.custom,
@@ -154,7 +140,6 @@ export const ValidationSettingsSchema = ValidationSettingsObjectSchema.superRefi
             message: 'Excluded resource types must not contain duplicates',
         });
     }
-
     if (!Object.values(settings.aspects).some(aspect => aspect.enabled)) {
         context.addIssue({
             code: z.ZodIssueCode.custom,
@@ -162,17 +147,14 @@ export const ValidationSettingsSchema = ValidationSettingsObjectSchema.superRefi
             message: 'At least one validation aspect must be enabled',
         });
     }
-});
+}
 
-// ============================================================================
-// Update Schema (Deep Partial)
-// ============================================================================
+export const EngineValidationSettingsSchema = EngineValidationSettingsObjectSchema.superRefine(
+    applySettingsCrossFieldRules,
+);
 
-/**
- * Sparse settings updates retain nested omission semantics. Lists of servers,
- * advisor rules and imposed policies remain validated replacement objects.
- */
-export const ValidationSettingsUpdateSchema = ValidationSettingsObjectSchema.partial().extend({
+/** Sparse update contract for engine validation settings. */
+export const EngineValidationSettingsUpdateSchema = EngineValidationSettingsObjectSchema.partial().extend({
     aspects: z.object({
         structural: ValidationAspectConfigSchema.partial().optional(),
         profile: ValidationAspectConfigSchema.partial().optional(),
@@ -181,13 +163,12 @@ export const ValidationSettingsUpdateSchema = ValidationSettingsObjectSchema.par
         invariant: ValidationAspectConfigSchema.partial().optional(),
         custom_rule: ValidationAspectConfigSchema.partial().optional(),
         metadata: ValidationAspectConfigSchema.partial().optional(),
-        anomaly: ValidationAspectConfigSchema.partial().optional(),
     }).strict().optional(),
-    performance: ValidationSettingsObjectSchema.shape.performance.partial().optional(),
-    resourceTypes: ValidationSettingsObjectSchema.shape.resourceTypes.partial().optional(),
+    performance: EnginePerformanceConfigSchema.partial().optional(),
+    resourceTypes: ResourceTypesConfigSchema.partial().optional(),
     mii: MiiValidationSettingsSchema.partial().optional(),
-    terminologyFallback: ValidationSettingsObjectSchema.shape.terminologyFallback.unwrap().partial().optional(),
-    offlineConfig: ValidationSettingsObjectSchema.shape.offlineConfig.unwrap().partial().optional(),
+    terminologyFallback: EngineValidationSettingsObjectSchema.shape.terminologyFallback.unwrap().partial().optional(),
+    offlineConfig: EngineValidationSettingsObjectSchema.shape.offlineConfig.unwrap().partial().optional(),
     terminologyResolution: TerminologyResolutionSchema.partial().extend({
         snapshot: TerminologyResolutionSchema.shape.snapshot.unwrap().partial().optional(),
         serverDelegation: TerminologyResolutionSchema.shape.serverDelegation.unwrap().partial().optional(),
@@ -201,14 +182,10 @@ export const ValidationSettingsUpdateSchema = ValidationSettingsObjectSchema.par
                 .unwrap().element.partial()).optional(),
         }).optional(),
     }).optional(),
-    packageDownload: PackageDownloadConfigSchema.partial().extend({
-        workspaceTemplates: z.array(PackageDownloadConfigSchema.shape.workspaceTemplates.unwrap().element.partial())
-            .max(32).optional(),
-    }).optional(),
+    packageDownload: EnginePackageDownloadConfigSchema.partial().optional(),
     recursiveReferenceValidation: RecursiveReferenceValidationSchema.partial().optional(),
     cacheConfig: CacheConfigSchema.partial().optional(),
-    caching: ValidationSettingsObjectSchema.shape.caching.unwrap().partial().optional(),
-    hapiConfig: HapiConfigSchema.partial().optional(),
+    caching: EngineValidationSettingsObjectSchema.shape.caching.unwrap().partial().optional(),
     terminologyServers: z.array(TerminologyServerSchema).optional(),
     circuitBreaker: CircuitBreakerConfigSchema.optional(),
     profileSources: ProfileSourcesConfigSchema.optional(),
@@ -216,52 +193,48 @@ export const ValidationSettingsUpdateSchema = ValidationSettingsObjectSchema.par
     advisorRules: z.array(AdvisorRuleSchema).optional(),
 }).strict();
 
-// ============================================================================
-// Type Exports (derived from schemas)
-// ============================================================================
-
-export type ValidationSettingsZod = z.infer<typeof ValidationSettingsSchema>;
-export type ValidationSettingsUpdateZod = z.infer<typeof ValidationSettingsUpdateSchema>;
+export type EngineValidationSettingsZod = z.infer<typeof EngineValidationSettingsSchema>;
+export type EngineValidationSettingsUpdateZod = z.infer<typeof EngineValidationSettingsUpdateSchema>;
 export type ValidationAspectConfigZod = z.infer<typeof ValidationAspectConfigSchema>;
 export type ProfileSourcesConfigZod = z.infer<typeof ProfileSourcesConfigSchema>;
 export type AdvancedTerminologyConfigZod = z.infer<typeof AdvancedTerminologyConfigSchema>;
 export type TerminologyServerZod = z.infer<typeof TerminologyServerSchema>;
 
-// ============================================================================
-// Validation Utilities
-// ============================================================================
-
-export function parseSettings(data: unknown): ValidationSettingsZod {
-    return ValidationSettingsSchema.parse(normalizeValidationSettings(data as Record<string, unknown>));
+export function parseEngineSettings(data: unknown): EngineValidationSettingsZod {
+    return EngineValidationSettingsSchema.parse(normalizeValidationSettings(data as Record<string, unknown>));
 }
 
-export function safeParseSettings(data: unknown) {
-    return ValidationSettingsSchema.safeParse(normalizeValidationSettings(data as Record<string, unknown>));
+export function safeParseEngineSettings(data: unknown) {
+    return EngineValidationSettingsSchema.safeParse(normalizeValidationSettings(data as Record<string, unknown>));
 }
 
-/**
- * Parse and validate a settings update payload.
- * Throws ZodError if validation fails.
- */
-export function parseSettingsUpdate(data: unknown): ValidationSettingsUpdateZod {
-    return ValidationSettingsUpdateSchema.parse(normalizeValidationSettings(data as Record<string, unknown>));
+export function parseEngineSettingsUpdate(data: unknown): EngineValidationSettingsUpdateZod {
+    return EngineValidationSettingsUpdateSchema.parse(normalizeValidationSettings(data as Record<string, unknown>));
 }
 
-/**
- * Safe parse that returns success/error instead of throwing.
- */
-export function safeParseSettingsUpdate(data: unknown) {
-    return ValidationSettingsUpdateSchema.safeParse(normalizeValidationSettings(data as Record<string, unknown>));
+export function safeParseEngineSettingsUpdate(data: unknown) {
+    return EngineValidationSettingsUpdateSchema.safeParse(normalizeValidationSettings(data as Record<string, unknown>));
 }
 
-/**
- * Check if an object has any valid settings fields.
- * Used to reject empty updates.
- */
 export function hasValidSettingsFields(data: unknown): boolean {
     if (!data || typeof data !== 'object') return false;
-    const result = ValidationSettingsUpdateSchema.safeParse(normalizeValidationSettings(data as Record<string, unknown>));
-    if (!result.success) return false;
-    // Check if at least one field was provided
-    return Object.keys(result.data).length > 0;
+    const result = EngineValidationSettingsUpdateSchema.safeParse(normalizeValidationSettings(data as Record<string, unknown>));
+    return result.success && Object.keys(result.data).length > 0;
 }
+
+/** @deprecated Use EngineValidationSettingsSchema (or Records' platform schema). */
+export const ValidationSettingsSchema = EngineValidationSettingsSchema;
+/** @deprecated Use EngineValidationSettingsUpdateSchema (or Records' platform schema). */
+export const ValidationSettingsUpdateSchema = EngineValidationSettingsUpdateSchema;
+/** @deprecated Use EngineValidationSettingsZod. */
+export type ValidationSettingsZod = EngineValidationSettingsZod;
+/** @deprecated Use EngineValidationSettingsUpdateZod. */
+export type ValidationSettingsUpdateZod = EngineValidationSettingsUpdateZod;
+/** @deprecated Use parseEngineSettings. */
+export const parseSettings = parseEngineSettings;
+/** @deprecated Use safeParseEngineSettings. */
+export const safeParseSettings = safeParseEngineSettings;
+/** @deprecated Use parseEngineSettingsUpdate. */
+export const parseSettingsUpdate = parseEngineSettingsUpdate;
+/** @deprecated Use safeParseEngineSettingsUpdate. */
+export const safeParseSettingsUpdate = safeParseEngineSettingsUpdate;

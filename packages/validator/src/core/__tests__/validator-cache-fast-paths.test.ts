@@ -463,4 +463,36 @@ describe('validator cache fast paths', () => {
     expect(infoSpy.mock.calls.some(([msg]) =>
       typeof msg === 'string' && (msg.includes('Validator not available') || msg.includes('Package sources configured')))).toBe(false);
   });
+
+  it('coalesces concurrent local package loads for the same profile across parallel callers', async () => {
+    const root = await createTempPackageRoot();
+    const coreDir = path.join(root, 'hl7.fhir.r4.core#4.0.1', 'package');
+    await mkdir(coreDir, { recursive: true });
+    await writeFile(path.join(coreDir, 'package.json'), JSON.stringify({ name: 'hl7.fhir.r4.core', version: '4.0.1', fhirVersions: ['4.0.1'] }));
+    await writeFile(path.join(coreDir, 'StructureDefinition-Patient.json'), JSON.stringify(makeCorePatient('Concurrent V1')));
+
+    const loader = new StructureDefinitionLoader(root, null, {
+      autoDownload: false,
+      prewarmProfileSource: false,
+      preloadPackageInventory: false,
+    });
+    const loaderB = new StructureDefinitionLoader(root, null, {
+      autoDownload: false,
+      prewarmProfileSource: false,
+      preloadPackageInventory: false,
+    });
+    await Promise.all([loader.waitForInitialization(), loaderB.waitForInitialization()]);
+
+    const infoSpy = vi.spyOn(logger, 'info');
+    const localLoadLogs = () => infoSpy.mock.calls.filter(([msg]) => msg === '[SDLoader] Loaded profile from local package source').length;
+
+    const results = await Promise.all([
+      ...Array.from({ length: 4 }, () => loader.loadProfile('http://hl7.org/fhir/StructureDefinition/Patient', 'R4')),
+      ...Array.from({ length: 4 }, () => loaderB.loadProfile('http://hl7.org/fhir/StructureDefinition/Patient', 'R4')),
+    ]);
+
+    expect(results.every(profile => profile?.description === 'Concurrent V1')).toBe(true);
+    expect(new Set(results).size).toBe(2);
+    expect(localLoadLogs()).toBe(1);
+  });
 });

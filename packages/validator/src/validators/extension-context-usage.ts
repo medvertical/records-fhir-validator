@@ -6,7 +6,9 @@ import {
   type ExtensionVersionRestriction,
   type NormalizedExtensionContext,
 } from './extension-context-matching.js';
+import { evaluateExtensionContextInvariants } from './extension-context-invariant.js';
 import { isAbsoluteExtensionUrl } from './extension-structure-rules.js';
+import { unsupportedCrossVersionRelease } from './extension-xver-urls.js';
 import type { FhirReleaseFamily } from './version-specific-use.js';
 
 export interface ExtensionContextCheckInput {
@@ -15,10 +17,18 @@ export interface ExtensionContextCheckInput {
   site: ExtensionUsageSite;
   resourceType: string;
   fhirVersion: FhirReleaseFamily;
+  extension?: Record<string, unknown>;
+  parentElement?: unknown;
+  resource?: unknown;
+  rootResource?: unknown;
   getDeclaredContexts: (
     url: string,
     fhirVersion: FhirReleaseFamily,
   ) => Promise<NormalizedExtensionContext[] | null>;
+  getContextInvariants?: (
+    url: string,
+    fhirVersion: FhirReleaseFamily,
+  ) => Promise<readonly string[] | null>;
   getVersionRestriction?: (
     url: string,
     fhirVersion: FhirReleaseFamily,
@@ -61,29 +71,49 @@ export async function validateExtensionContextUsage(
     : null;
   const site = logicalPaths ? { ...input.site, logicalPaths } : input.site;
   const verdict = checkExtensionContextUsage(contexts, site);
-  if (verdict !== 'violation') return [];
+  if (verdict === 'violation') {
+    return [createValidationIssue({
+      code: 'profile-extension-context-wrong',
+      path: input.path,
+      resourceType: input.resourceType,
+      customMessage: crossVersion
+        ? `The extension ${input.url} from FHIR version ${crossVersion.release} is not allowed to be used at this point `
+          + `(this element is [${input.site.elementPath}]; allowed for this version = ${formatDeclaredContexts(contexts)}; `
+          + 'this is a warning since contexts may be renamed between FHIR versions)'
+        : `The extension ${input.url} is not allowed to be used at this point `
+          + `(this element is [${input.site.elementPath}]; `
+          + `allowed = ${formatDeclaredContexts(contexts)})`,
+      ...(crossVersion ? { severityOverride: 'warning' as const } : {}),
+      details: {
+        url: input.url,
+        elementPath: input.site.elementPath,
+        declaredContexts: formatDeclaredContexts(contexts),
+      },
+    })];
+  }
 
-  return [createValidationIssue({
-    code: 'profile-extension-context-wrong',
-    path: input.path,
-    resourceType: input.resourceType,
-    customMessage: crossVersion
-      ? `The extension ${input.url} from FHIR version ${crossVersion.release} is not allowed to be used at this point `
-        + `(this element is [${input.site.elementPath}]; allowed for this version = ${formatDeclaredContexts(contexts)}; `
-        + 'this is a warning since contexts may be renamed between FHIR versions)'
-      : `The extension ${input.url} is not allowed to be used at this point `
-        + `(this element is [${input.site.elementPath}]; `
-        + `allowed = ${formatDeclaredContexts(contexts)})`,
-    ...(crossVersion ? { severityOverride: 'warning' as const } : {}),
-    details: {
-      url: input.url,
-      elementPath: input.site.elementPath,
-      declaredContexts: formatDeclaredContexts(contexts),
-    },
-  })];
+  if (input.getContextInvariants && input.extension && input.parentElement !== undefined) {
+    const invariants = await input.getContextInvariants(input.url, input.fhirVersion);
+    if (invariants && invariants.length > 0) {
+      const engineVersion = input.fhirVersion === 'R4B' ? 'R4' : input.fhirVersion;
+      return evaluateExtensionContextInvariants({
+        url: input.url,
+        path: input.path,
+        elementPath: input.site.elementPath,
+        resourceType: input.resourceType,
+        fhirVersion: engineVersion,
+        invariants,
+        parentElement: input.parentElement,
+        extension: input.extension,
+        resource: input.resource,
+        rootResource: input.rootResource,
+      });
+    }
+  }
+  return [];
 }
 
-const CROSS_VERSION_ELEMENT = /^http:\/\/hl7\.org\/fhir\/(\d\.\d)\/StructureDefinition\/extension-([A-Z][A-Za-z0-9]*(?:\.[a-z][A-Za-z0-9]*)+)$/;
+const CROSS_VERSION_ELEMENT = /^https?:\/\/hl7\.org\/fhir\/(\d\.\d)\/StructureDefinition\/extension-([A-Z][A-Za-z0-9]*(?:\.[a-z][A-Za-z0-9]*(?:\[x\])?)+)$/;
 
 /**
  * A cross-version extension stands for an element of another FHIR release
@@ -92,6 +122,7 @@ const CROSS_VERSION_ELEMENT = /^http:\/\/hl7\.org\/fhir\/(\d\.\d)\/StructureDefi
  * mismatch since contexts may be renamed between releases.
  */
 function crossVersionElementContext(url: string): { release: string; context: NormalizedExtensionContext } | null {
+  if (unsupportedCrossVersionRelease(url)) return null;
   const match = url.match(CROSS_VERSION_ELEMENT);
   if (!match) return null;
   const parent = match[2].slice(0, match[2].lastIndexOf('.'));

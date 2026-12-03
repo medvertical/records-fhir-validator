@@ -173,29 +173,27 @@ export class ResourceSpecificConstraintsValidator {
       return issues;
     }
 
-    observeLiveConformanceInput();
     const birthDate = new Date(resource.birthDate);
-    const hasProfileMaxValueIssue = existingIssues.some(issue =>
-      isRecord(issue) &&
-      issue.code === 'profile-max-value-duration-violation' &&
-      issue.path === 'Patient.birthDate'
-    );
-    if (
-      !Number.isNaN(birthDate.getTime()) &&
-      birthDate.getTime() > Date.now() &&
-      !hasProfileMaxValueIssue
-    ) {
-      issues.push(createValidationIssue({
-        code: 'business-future-birth-date',
-        path: 'Patient.birthDate',
-        resourceType: 'Patient',
-        customMessage:
-          `Patient.birthDate is in the future (${resource.birthDate}). ` +
-          'This is almost always a data-entry or timezone bug; age-based ' +
-          'dosage and cohort queries will mis-classify the patient.',
-        severityOverride: 'warning',
-        aspectOverride: 'invariant',
-      }));
+    if (!Number.isNaN(birthDate.getTime()) && birthDate.getTime() > Date.now()) {
+      observeLiveConformanceInput();
+      const hasProfileMaxValueIssue = existingIssues.some(issue =>
+        isRecord(issue) &&
+        issue.code === 'profile-max-value-duration-violation' &&
+        issue.path === 'Patient.birthDate'
+      );
+      if (!hasProfileMaxValueIssue) {
+        issues.push(createValidationIssue({
+          code: 'business-future-birth-date',
+          path: 'Patient.birthDate',
+          resourceType: 'Patient',
+          customMessage:
+            `Patient.birthDate is in the future (${resource.birthDate}). ` +
+            'This is almost always a data-entry or timezone bug; age-based ' +
+            'dosage and cohort queries will mis-classify the patient.',
+          severityOverride: 'warning',
+          aspectOverride: 'invariant',
+        }));
+      }
     }
 
     return issues;

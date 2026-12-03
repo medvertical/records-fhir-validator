@@ -47,18 +47,18 @@ export function configurePublicReleaseRuntime(
 }
 
 /** Request settings stay authoritative except for the selected release identity. */
-export function settingsWithPublicRelease(
-  settings: ValidationSettings,
+export function settingsWithPublicRelease<T extends ValidationSettings>(
+  settings: T,
   context: FhirReleaseContext,
-): ValidationSettings;
-export function settingsWithPublicRelease(
-  settings: ValidationSettings | undefined,
+): T;
+export function settingsWithPublicRelease<T extends ValidationSettings>(
+  settings: T | undefined,
   context: FhirReleaseContext,
-): ValidationSettings | undefined;
-export function settingsWithPublicRelease(
-  settings: ValidationSettings | undefined,
+): T | undefined;
+export function settingsWithPublicRelease<T extends ValidationSettings>(
+  settings: T | undefined,
   context: FhirReleaseContext,
-): ValidationSettings | undefined {
+): T | undefined {
   const packageDownload = settings?.packageDownload;
   if (!settings || !packageDownload) return settings;
 

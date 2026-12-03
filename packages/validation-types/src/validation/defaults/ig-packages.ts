@@ -1,6 +1,6 @@
 // FHIR IG package pins for the MII 2026 and HL7 Europe EHDS 2026 presets.
 
-import type { ValidationSettings } from '../settings.js';
+import type { EngineValidationSettings } from '../settings.js';
 
 export type MiiTerminologyMode = 'mii-local-blaze' | 'mii-ontoserver' | 'mii-hybrid';
 
@@ -103,18 +103,17 @@ export const HL7_EU_EHDS_2026_PACKAGE_SET: FhirPackagePin[] = Object.entries(
   HL7_EU_EHDS_2026_PACKAGE_VERSIONS,
 ).map(([id, version]) => ({ id, version }));
 
-// Overrides accepted by the MII/EHDS settings factories.
+// Overrides accepted by the MII/EHDS engine settings factories.
 export type Mii2026ValidationSettingsOverrides = Omit<
-  Partial<ValidationSettings>,
-  'packageDownload' | 'profileSources' | 'hapiConfig' | 'mii'
+  Partial<EngineValidationSettings>,
+  'packageDownload' | 'profileSources' | 'mii'
 > & {
-  packageDownload?: Partial<NonNullable<ValidationSettings['packageDownload']>>;
-  profileSources?: Partial<NonNullable<ValidationSettings['profileSources']>>;
-  hapiConfig?: Partial<NonNullable<ValidationSettings['hapiConfig']>>;
-  mii?: Partial<NonNullable<ValidationSettings['mii']>>;
+  packageDownload?: Partial<NonNullable<EngineValidationSettings['packageDownload']>>;
+  profileSources?: Partial<NonNullable<EngineValidationSettings['profileSources']>>;
+  mii?: Partial<NonNullable<EngineValidationSettings['mii']>>;
 };
 
-// Pre-rendered `id#version` lists for hapiConfig.igPackages.
+// Pre-rendered `id#version` lists for Records HAPI parity (`hapiConfig.igPackages`).
 export const MII_2026_IG_PACKAGES = MII_2026_PACKAGE_SET.map(({ id, version }) => `${id}#${version}`);
 export const HL7_EU_EHDS_2026_IG_PACKAGES = HL7_EU_EHDS_2026_PACKAGE_SET.map(
   ({ id, version }) => `${id}#${version}`

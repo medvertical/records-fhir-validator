@@ -57,6 +57,16 @@ export function validateBundleFullUrls(
             }));
         }
 
+        if (fullUrl.includes('#')) {
+            issues.push(createValidationIssue({
+                code: 'structural-bundle-fullurl-invalid',
+                path,
+                resourceType: 'Bundle',
+                customMessage: `The fullUrl cannot contain a '#' fragment (${fullUrl})`,
+                severityOverride: 'error',
+            }));
+        }
+
         if (bundleType === 'history') continue;
 
         const resource = toRecord(entry?.resource);

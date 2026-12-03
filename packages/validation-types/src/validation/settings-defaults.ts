@@ -36,9 +36,15 @@ export {
 
 export {
   VALIDATION_CONFIGS,
+  DEFAULT_ENGINE_VALIDATION_SETTINGS_R4,
+  DEFAULT_ENGINE_VALIDATION_SETTINGS_R5,
   DEFAULT_VALIDATION_SETTINGS_R4,
   DEFAULT_VALIDATION_SETTINGS_R5,
 } from './defaults/base-settings.js';
+export {
+  MII_2026_IG_PACKAGES,
+  HL7_EU_EHDS_2026_IG_PACKAGES,
+} from './defaults/ig-packages.js';
 
 export {
   createMii2026ValidationSettings,

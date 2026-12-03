@@ -1,4 +1,5 @@
 export type {
+  EngineValidationAspect,
   ValidationAspect,
   ValidationSeverity,
   ValidationStrictness,
@@ -26,6 +27,7 @@ export {
 
 export {
   DEFAULT_VALIDATION_STRICTNESS,
+  ENGINE_VALIDATION_ASPECTS,
   VALIDATION_ASPECTS,
   VALIDATION_ASPECT_LABELS,
   VALIDATION_ASPECT_DESCRIPTIONS,
@@ -59,19 +61,6 @@ export type {
 } from './results.js';
 
 export type {
-  ValidationRunActivityEventSnapshot,
-  ValidationRunInFlightResourceTypeSnapshot,
-  ValidationRunLifecycleStatus,
-  ValidationRunOutcome,
-  ValidationRunResourceTypeSnapshot,
-  ValidationRunSnapshotV1,
-  ValidationRunTerminationCause,
-} from './run-snapshot.js';
-
-export type { EvaluationPlanSnapshot, EvaluationScopeRequirement } from './evaluation-plan.js';
-export type { EvaluationAssessmentSnapshot, EvaluationLaneStatus } from './evaluation-assessment.js';
-
-export type {
   ValidationIssueResourceTypeMetricsV1,
   ValidationIssueSeverityMetricsV1,
   ValidationIssueSummaryMetrics,
@@ -81,38 +70,14 @@ export type {
 } from './issue-summary.js';
 
 export type {
-  ValidationQualityMetrics,
-  ValidationAccuracyMetrics,
-  ValidationConsistencyMetrics,
-  ValidationPerformanceMetrics,
-  ValidationReliabilityMetrics,
-  ValidationAspectQuality,
-  ValidationQualityTrend,
-  ValidationAspectQualityTrend,
-  ValidationQualityRecommendation,
-  ValidationQualityConfig,
-  ValidationQualityReport,
-  ValidationConfidenceFactors,
-  ValidationConfidenceIssue,
-  ValidationConfidenceMetrics,
-  ValidationResultWithConfidence,
-  ValidationConfidenceAction,
-  ValidationCompletenessFactors,
-  ValidationCoverageMetrics,
-  MissingValidationArea,
-  ValidationGap,
-  ValidationCompletenessMetrics,
-  ValidationResultWithCompleteness,
-  ValidationCompletenessAction,
-} from './validation-advanced-metrics.js';
-
-export type {
   ProfileSourcesConfig,
   ValidationAspectConfig,
   TerminologyServer,
   TerminologyServerCapabilities,
   TerminologyAuthConfig,
   CircuitBreakerConfig,
+  EngineValidationSettings,
+  EngineValidationSettingsUpdate,
   ValidationSettings,
   ValidationSettingsUpdate,
   ValidationSettingsValidationResult,
@@ -133,6 +98,7 @@ export type {
   CredentialPresenceHints,
   PublicTerminologyAuthConfig,
   PublicTerminologyServer,
+  PublicEngineValidationSettings,
   PublicValidationSettings,
 } from './settings-public.js';
 
@@ -149,6 +115,8 @@ export {
 } from './settings-types.js';
 
 export {
+  DEFAULT_ENGINE_VALIDATION_SETTINGS_R4,
+  DEFAULT_ENGINE_VALIDATION_SETTINGS_R5,
   DEFAULT_VALIDATION_SETTINGS_R4,
   DEFAULT_VALIDATION_SETTINGS_R5,
   DEFAULT_ADVANCED_TERMINOLOGY,
@@ -164,10 +132,12 @@ export {
   FHIR_CORE_EXTENSION_PACKAGE_VERSIONS,
   FHIR_CORE_TERMINOLOGY_PACKAGE_SET,
   FHIR_CORE_TERMINOLOGY_PACKAGE_VERSIONS,
+  HL7_EU_EHDS_2026_IG_PACKAGES,
   HL7_EU_EHDS_2026_PACKAGE_SET,
   HL7_EU_EHDS_2026_PACKAGE_VERSIONS,
   HL7_EU_EPS_XTEHR_REFERENCE_PACKAGE,
   IPS_PACKAGE_VERSION,
+  MII_2026_IG_PACKAGES,
   MII_2026_PACKAGE_SET,
   MII_2026_PACKAGE_VERSIONS,
   type FhirPackagePin,
@@ -192,10 +162,22 @@ export {
 } from './settings-validators.js';
 
 export {
+  applySettingsCrossFieldRules,
   DEFAULT_PROFILE_SOURCES_CONFIG,
+  EngineAspectsSchema,
+  EnginePackageDownloadConfigSchema,
+  EnginePerformanceConfigSchema,
+  EngineValidationSettingsObjectSchema,
+  EngineValidationSettingsSchema,
+  EngineValidationSettingsUpdateSchema,
   normalizeProfileSourcesConfig,
+  parseEngineSettings,
+  parseEngineSettingsUpdate,
   parseSettings,
   parseSettingsUpdate,
+  ResourceTypesConfigSchema,
+  safeParseEngineSettings,
+  safeParseEngineSettingsUpdate,
   safeParseSettings,
   safeParseSettingsUpdate,
   ValidationSettingsSchema,
@@ -214,20 +196,11 @@ export {
 } from './settings-transformers.js';
 
 export {
-  decideResourceValidationEligibility,
-  planResourceValidation,
-  type PlannedResourceValidation,
-  type PlannedResourceValidationSkip,
-  type ResourceTypeValidationPolicy,
-  type ResourceValidationEligibilityDecision,
-  type ResourceValidationEligibilityReason,
-  type ResourceValidationOperation,
-  type ResourceValidationPolicyAnnotation,
-} from './resource-validation-eligibility.js';
-
-export {
   getDefaultPerformanceSettings,
   getDefaultResourceTypeSettings,
+  getDefaultEngineValidationSettingsForVersion,
+  getDefaultEngineValidationSettings,
+  createDefaultEngineValidationSettings,
   getDefaultValidationSettingsForVersion,
   getDefaultValidationSettings,
   createDefaultValidationSettings,
@@ -237,69 +210,6 @@ export {
   isAspectEnabled,
   getAspectSeverity,
 } from './settings-utils.js';
-
-// ============================================================================
-// Versioned quality rule packs
-// ============================================================================
-
-export {
-  QUALITY_NORMATIVE_STATUSES,
-  QUALITY_ADVISORY_ACTIONS,
-  QUALITY_FINDING_DISPOSITIONS,
-  QUALITY_RULE_OUTCOMES,
-  QUALITY_RULE_SCOPES,
-  QUALITY_RULE_SEVERITIES,
-  parseQualityRulePackManifest,
-  qualityPolicyLayerSchema,
-  qualityAdvisoryRuleDefinitionSchema,
-  qualityRuleDefinitionSchema,
-  qualityRuleImplementationSchema,
-  qualityRulePackManifestSchema,
-  qualityReferenceSetDefinitionSchema,
-  qualityRuleOverrideSchema,
-  type QualityComparisonClass,
-  type QualityAdvisoryAction,
-  type QualityAdvisoryRuleDefinition,
-  type QualityFindingDisposition,
-  type QualityNormativeStatus,
-  type QualityPolicyLayer,
-  type QualityRuleDefinition,
-  type QualityRuleImplementation,
-  type QualityRuleOutcome,
-  type QualityRuleOverride,
-  type QualityRulePackManifest,
-  type QualityReferenceSetDefinition,
-  type QualityRuleScope,
-  type QualityRuleSeverity,
-} from './quality-rule-pack.js';
-export type {
-  EffectiveQualityAdvisoryRule,
-  EffectiveQualityPolicyLayerReference,
-  EffectiveQualityPolicySnapshot,
-  EffectiveQualityRule,
-} from './effective-quality-policy.js';
-export type {
-  QualityAdvisoryApplication,
-  QualityAdvisoryConflict,
-  QualityAdvisorySummary,
-  QualityAssessmentSnapshot,
-  QualityMetric,
-  QualityRuleFinding,
-} from './quality-assessment.js';
-export {
-  parseQualityRulePackDraftManifest,
-  qualityRulePackDraftManifestSchema,
-  type QualityRulePackDraftManifest,
-  type QualityRulePackDraftTestSummary,
-} from './quality-rule-pack-draft.js';
-export { EXTERNAL_QUALITY_LICENSE_STATUSES, EXTERNAL_QUALITY_SOURCE_STATES,
-  externalQualitySourceSchema, parseExternalQualitySource,
-  type ExternalQualityLicenseStatus, type ExternalQualitySource, type ExternalQualitySourceState,
-} from './external-quality-source.js';
-
-// ============================================================================
-// DTOs and Utility Functions
-// ============================================================================
 
 export type {
   MessageSignatureComponents,
@@ -322,12 +232,20 @@ export {
 } from './dtos.js';
 
 export {
-  buildSecretFreeValidationSettingsCacheProjection, buildNormalizedAspectProjection,
-  buildNormalizedValidationCopyProjection, buildSecretFreeTerminologyAuthProjection,
-  buildNormalizedTerminologyServersProjection, buildNormalizedTerminologyResolutionProjection,
-  buildNormalizedImposedProfilesProjection, buildNormalizedRecursiveReferenceProjection,
-  buildNormalizedPackageDownloadProjection, buildNormalizedHapiConfigProjection,
-  buildNormalizedAdvisorRuleProjection, buildNormalizedResourceTypesProjection,
+  buildSecretFreeEngineSettingsCacheProjection,
+  buildSecretFreeValidationSettingsCacheProjection,
+  buildNormalizedEngineAspectProjection,
+  buildNormalizedAspectProjection,
+  buildNormalizedValidationCopyProjection,
+  buildSecretFreeTerminologyAuthProjection,
+  buildNormalizedTerminologyServersProjection,
+  buildNormalizedTerminologyResolutionProjection,
+  buildNormalizedImposedProfilesProjection,
+  buildNormalizedRecursiveReferenceProjection,
+  buildNormalizedEnginePackageDownloadProjection,
+  buildNormalizedPackageDownloadProjection,
+  buildNormalizedAdvisorRuleProjection,
+  buildNormalizedResourceTypesProjection,
 } from './settings-cache-projection.js';
 
 export { removeAsciiControlCharacters } from './text-normalization.js';

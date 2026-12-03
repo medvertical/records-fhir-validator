@@ -73,7 +73,7 @@ type ParsedIdentityResult = Exclude<ProfileFileResult, { status: 'read' }>
 type ProfileIdentityResult = Exclude<ParsedIdentityResult, { status: 'read' | 'not-profile' }>
   | { status: 'read'; profile: ProfileFileIdentity; sha256: string; signature: string }
   | { status: 'not-profile'; signature: string };
-const parsedIdentities = new BoundedLruCache<string, ParsedIdentityResult>(6_144);
+const parsedIdentities = new BoundedLruCache<string, ParsedIdentityResult>(16_384);
 export function clearPackageProfileIdentityCache(): void { parsedIdentities.clear(); }
 
 /** Memoize syntax projection by actual bytes, never the availability or ownership of a file. */

@@ -1,3 +1,5 @@
+import type { FhirReleaseFamily } from './version-specific-use.js';
+
 /**
  * Cross-version extension URL recognition, mirroring the HL7 Java validator's
  * XVerExtensionManager: URLs of the form
@@ -47,6 +49,16 @@ function modifierPathsFor(version: string): Set<string> {
   return paths;
 }
 
+const XVER_RELEASE_PACKAGE_SUFFIX: Record<string, string> = {
+  '1.0': 'r2',
+  '1.4': 'r2b',
+  '3.0': 'r3',
+  '4.0': 'r4',
+  '4.3': 'r4b',
+  '5.0': 'r5',
+  '6.0': 'r6',
+};
+
 /** The releases the xver-extensions dataset describes; its `other/xver-paths-<version>.json` files. */
 const XVER_DATASET_RELEASES = new Set(['1.0', '1.4', '3.0', '4.0', '5.0']);
 const XVER_URL_SHAPE = /^http:\/\/hl7\.org\/fhir\/(\d\.\d)\/StructureDefinition\/extension-./;
@@ -59,6 +71,25 @@ const XVER_URL_SHAPE = /^http:\/\/hl7\.org\/fhir\/(\d\.\d)\/StructureDefinition\
 export function unsupportedCrossVersionRelease(url: string): string | undefined {
   const release = XVER_URL_SHAPE.exec(url)?.[1];
   return release && !XVER_DATASET_RELEASES.has(release) ? release : undefined;
+}
+
+export function isKnownCrossVersionModifierExtensionUrl(url: string): boolean {
+  const match = XVER_EXTENSION_URL_PATTERN.exec(url);
+  if (!match) return false;
+  const [, version, elementPath] = match;
+  return modifierPathsFor(version).has(elementPath.replace(/\[x\]$/, ''));
+}
+
+export function expectedCrossVersionPackage(
+  url: string,
+  targetRelease: FhirReleaseFamily,
+): string | undefined {
+  const match = XVER_EXTENSION_URL_PATTERN.exec(url);
+  if (!match) return undefined;
+  const sourceSuffix = XVER_RELEASE_PACKAGE_SUFFIX[match[1]];
+  const targetSuffix = targetRelease.toLowerCase();
+  if (!sourceSuffix || sourceSuffix === targetSuffix) return undefined;
+  return `hl7.fhir.uv.xver-${sourceSuffix}.${targetSuffix}`;
 }
 
 export function isKnownCrossVersionExtensionUrl(

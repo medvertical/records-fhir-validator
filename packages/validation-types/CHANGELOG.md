@@ -9,6 +9,20 @@ This package ships in lockstep with `@records-fhir/validator`; cross-
 package changes are noted in that package's CHANGELOG. This file
 captures changes that affect type-package consumers directly.
 
+## [0.3.0] — 2026-12-03
+
+Ships with `@records-fhir/validator` 0.13.0 (`0.2.7` shipped with `@records-fhir/validator` 0.12.0; contains pre-`1.0` breaking cleanup moving platform-only modules out of the OSS package).
+
+### Changed
+
+- **Split `EngineValidationSettings` vs platform `ValidationSettings`:** Core validation schemas (`EngineValidationSettingsSchema`, `EngineValidationSettings`, `EngineValidationSettingsUpdate`, `DEFAULT_ENGINE_VALIDATION_SETTINGS_R4` / `R5`, `createMii2026ValidationSettings`, `createEhds2026ValidationSettings`) now model only engine-relevant settings (`ENGINE_VALIDATION_ASPECTS` excluding `'anomaly'`). Deprecated `ValidationSettings` / `ValidationSettingsUpdate` aliases remain temporarily on `EngineValidationSettings`.
+- Removed platform-only UI/ops/HAPI/workspace fields (`listViewPollingInterval`, `autoRevalidateAfterEdit`, `autoRevalidateOnVersionChange`, `performance.enableDeltaSearch`, `hapiConfig`, `aspects.anomaly`, and `packageDownload.{workspaceModules, rootPackagePins, serverBindings, workspaceTemplates}`) from the OSS package; Records platform consumers should import them from `@shared/validation-settings`.
+- Retained `./validation/finding-verification` and `./workflows/fsh-project-review` as shared `@records-fhir/cli` wire contracts.
+
+### Removed
+
+- **Breaking (platform-only modules moved out of OSS types):** Removed quality/DQA, evaluation, `run-snapshot`, `resource-validation-eligibility`, `workspace-modules`, and dead metric modules from `@records-fhir/validation-types`, along with the `./validation/quality-assessment` and `./validation/quality-document-assertion` subpath exports. Records platform code imports these contracts from `shared/`.
+
 ## [0.2.6] — 2026-11-25
 
 Ships with `@records-fhir/validator` 0.11.0 and `@records-fhir/cli` 0.2.0,

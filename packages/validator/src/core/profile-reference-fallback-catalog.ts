@@ -12,8 +12,8 @@ interface FileStamp { filename: string; signature: string }
 interface CatalogEntry { inventory: Extract<FallbackInventory, { status: 'read' }>; directorySignature: string;
   files: FileStamp[]; bytes: number; watcher?: FSWatcher; watchFailed?: boolean; dirty?: boolean }
 
-const MAX_CATALOG_BYTES = 32 * 1024 * 1024;
-const MAX_CATALOG_ENTRIES = 128;
+const MAX_CATALOG_BYTES = 64 * 1024 * 1024;
+const MAX_CATALOG_ENTRIES = 1024;
 const LARGE_DIRECTORY_WATCH_THRESHOLD = 64;
 const catalog = new Map<string, CatalogEntry>();
 let catalogBytes = 0;

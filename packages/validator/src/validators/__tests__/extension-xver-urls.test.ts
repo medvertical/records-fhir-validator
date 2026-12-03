@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { isKnownCrossVersionExtensionUrl, unsupportedCrossVersionRelease } from '../extension-xver-urls';
+import {
+  expectedCrossVersionPackage,
+  isKnownCrossVersionExtensionUrl,
+  isKnownCrossVersionModifierExtensionUrl,
+  unsupportedCrossVersionRelease,
+} from '../extension-xver-urls';
 
 describe('cross-version extension URLs', () => {
   it('accepts a plain cross-version extension for any covered version', () => {
@@ -53,5 +58,36 @@ describe('cross-version extension URLs', () => {
     expect(unsupportedCrossVersionRelease('http://hl7.org/fhir/5.0/StructureDefinition/extension-Patient.gender')).toBeUndefined();
     expect(unsupportedCrossVersionRelease('https://hl7.org/fhir/6.0/StructureDefinition/extension-Patient.gender')).toBeUndefined();
     expect(unsupportedCrossVersionRelease('http://hl7.org/fhir/6.0/StructureDefinition/patient-birthPlace')).toBeUndefined();
+  });
+
+  it('identifies cross-version modifier elements independently of placement', () => {
+    expect(isKnownCrossVersionModifierExtensionUrl(
+      'http://hl7.org/fhir/5.0/StructureDefinition/extension-DeviceRequest.doNotPerform',
+    )).toBe(true);
+    expect(isKnownCrossVersionModifierExtensionUrl(
+      'http://hl7.org/fhir/5.0/StructureDefinition/extension-Observation.bodyStructure',
+    )).toBe(false);
+    expect(isKnownCrossVersionModifierExtensionUrl(
+      'http://hl7.org/fhir/StructureDefinition/bodySite',
+    )).toBe(false);
+  });
+
+  it('computes the expected cross-version extension package for a target release', () => {
+    expect(expectedCrossVersionPackage(
+      'http://hl7.org/fhir/5.0/StructureDefinition/extension-Observation.bodyStructure',
+      'R4',
+    )).toBe('hl7.fhir.uv.xver-r5.r4');
+    expect(expectedCrossVersionPackage(
+      'http://hl7.org/fhir/4.0/StructureDefinition/extension-AuditEvent.entity.type',
+      'R5',
+    )).toBe('hl7.fhir.uv.xver-r4.r5');
+    expect(expectedCrossVersionPackage(
+      'http://hl7.org/fhir/3.0/StructureDefinition/extension-Patient.animal.species',
+      'R4',
+    )).toBe('hl7.fhir.uv.xver-r3.r4');
+    expect(expectedCrossVersionPackage(
+      'http://hl7.org/fhir/5.0/StructureDefinition/extension-Observation.bodyStructure',
+      'R5',
+    )).toBeUndefined();
   });
 });

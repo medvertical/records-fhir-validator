@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import { promises as fs, type BigIntStats } from 'node:fs';
 import * as path from 'node:path';
 import type { FhirVersion } from './valueset-package-utils.js';
 
@@ -16,19 +16,27 @@ export interface PackageResourcePublication {
     fhirVersion?: FhirVersion;
 }
 
+interface StoredPublication extends PackageResourcePublication {
+    definitionStatSignature?: string;
+    manifestStatSignature?: string;
+}
+
 /** Publication evidence follows the actual parsed object, never its business version. */
 export class ValueSetPackagePublicationContexts {
-    private readonly origins = new WeakMap<object, PackageResourcePublication>();
+    private readonly origins = new WeakMap<object, StoredPublication>();
 
     readonly observe: PackageResourceReadObserver = async (resource, sourcePath, bytes) => {
         if (!resource || typeof resource !== 'object' || !('resourceType' in resource) || resource.resourceType !== 'ValueSet') return;
-        const publication: PackageResourcePublication = {
+        const manifestPath = path.join(path.dirname(sourcePath), 'package.json');
+        const publication: StoredPublication = {
             sourcePath, definitionSha256: sha256(bytes),
-            packageManifestPath: path.join(path.dirname(sourcePath), 'package.json'), declaredFhirVersions: [],
+            packageManifestPath: manifestPath, declaredFhirVersions: [],
+            definitionStatSignature: await readStatSignature(sourcePath),
         };
         try {
-            const manifestBytes = await fs.readFile(publication.packageManifestPath, 'utf8');
+            const manifestBytes = await fs.readFile(manifestPath, 'utf8');
             publication.packageManifestSha256 = sha256(manifestBytes);
+            publication.manifestStatSignature = await readStatSignature(manifestPath);
             const manifest: unknown = JSON.parse(manifestBytes);
             if (manifest && typeof manifest === 'object' && !Array.isArray(manifest)) {
                 const fields = manifest as Record<string, unknown>;
@@ -48,14 +56,47 @@ export class ValueSetPackagePublicationContexts {
     async get(resource: object): Promise<PackageResourcePublication | undefined> {
         const origin = this.origins.get(resource);
         if (!origin) return undefined;
-        const publication = { ...origin, declaredFhirVersions: [...origin.declaredFhirVersions] };
-        try {
-            // Both source files belong to the read epoch of this cached object.
-            const definitionCurrent = sha256(await fs.readFile(origin.sourcePath, 'utf8')) === origin.definitionSha256;
-            const manifestCurrent = sha256(await fs.readFile(origin.packageManifestPath, 'utf8')) === origin.packageManifestSha256;
-            if (!definitionCurrent || !manifestCurrent) publication.fhirVersion = undefined;
-        } catch { publication.fhirVersion = undefined; }
+        const { definitionStatSignature, manifestStatSignature, ...publicOrigin } = origin;
+        const publication: PackageResourcePublication = { ...publicOrigin, declaredFhirVersions: [...origin.declaredFhirVersions] };
+        const [definitionCurrent, manifestCurrent] = await Promise.all([
+            matchesEpochFile(origin.sourcePath, origin.definitionSha256, definitionStatSignature),
+            matchesEpochFile(origin.packageManifestPath, origin.packageManifestSha256, manifestStatSignature),
+        ]);
+        if (!definitionCurrent || !manifestCurrent) publication.fhirVersion = undefined;
         return publication;
+    }
+}
+
+function formatStatSignature(stat: BigIntStats): string {
+    return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
+async function readStatSignature(filePath: string): Promise<string | undefined> {
+    try {
+        const stat = await fs.stat(filePath, { bigint: true });
+        return stat.isFile() ? formatStatSignature(stat) : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+async function matchesEpochFile(
+    filePath: string,
+    expectedSha256: string | undefined,
+    expectedStatSignature: string | undefined,
+): Promise<boolean> {
+    if (!expectedSha256) return false;
+    try {
+        if (expectedStatSignature) {
+            const stat = await fs.stat(filePath, { bigint: true });
+            // Skip re-reading/hashing unmodified files outside the 1s racy-clean filesystem window.
+            if (stat.isFile() && formatStatSignature(stat) === expectedStatSignature && Date.now() - Number(stat.mtimeMs) > 1_000) {
+                return true;
+            }
+        }
+        return sha256(await fs.readFile(filePath, 'utf8')) === expectedSha256;
+    } catch {
+        return false;
     }
 }
 

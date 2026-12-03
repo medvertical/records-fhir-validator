@@ -1,6 +1,6 @@
-// Baseline validation settings (R4/R5) and quick-setup config presets.
+// Baseline engine validation settings (R4/R5) and quick-setup config presets.
 
-import type { ValidationSettings } from '../settings.js';
+import type { EngineValidationSettings } from '../settings.js';
 import { PERFORMANCE_LIMITS } from '../settings-performance.js';
 import { R4_DEFAULT_INCLUDED_RESOURCE_TYPES, R5_DEFAULT_INCLUDED_RESOURCE_TYPES } from '../settings-types.js';
 import {
@@ -12,7 +12,6 @@ import {
 
 // Common validation configurations for quick setup
 export const VALIDATION_CONFIGS = {
-  // Strict validation - all aspects enabled with error severity
   STRICT: {
     aspects: {
       structural: { enabled: true, severity: 'error' as const, engine: 'schema' },
@@ -22,7 +21,6 @@ export const VALIDATION_CONFIGS = {
       invariant: { enabled: true, severity: 'error' as const, engine: 'fhirpath' },
       custom_rule: { enabled: true, severity: 'error' as const, engine: 'custom' },
       metadata: { enabled: true, severity: 'error' as const, engine: 'schema' },
-      anomaly: { enabled: true, severity: 'warning' as const, engine: 'records' }
     },
     performance: {
       maxConcurrent: 3,
@@ -30,7 +28,6 @@ export const VALIDATION_CONFIGS = {
     }
   },
 
-  // Balanced validation - mix of error and warning severity
   BALANCED: {
     aspects: {
       structural: { enabled: true, severity: 'error' as const, engine: 'schema' },
@@ -40,7 +37,6 @@ export const VALIDATION_CONFIGS = {
       invariant: { enabled: true, severity: 'warning' as const, engine: 'fhirpath' },
       custom_rule: { enabled: true, severity: 'warning' as const, engine: 'custom' },
       metadata: { enabled: true, severity: 'error' as const, engine: 'schema' },
-      anomaly: { enabled: true, severity: 'info' as const, engine: 'records' }
     },
     performance: {
       maxConcurrent: 4,
@@ -48,7 +44,6 @@ export const VALIDATION_CONFIGS = {
     }
   },
 
-  // Fast validation - only critical aspects with higher concurrency
   FAST: {
     aspects: {
       structural: { enabled: true, severity: 'error' as const, engine: 'schema' },
@@ -58,7 +53,6 @@ export const VALIDATION_CONFIGS = {
       invariant: { enabled: false, severity: 'warning' as const, engine: 'fhirpath' },
       custom_rule: { enabled: true, severity: 'warning' as const, engine: 'custom' },
       metadata: { enabled: false, severity: 'info' as const, engine: 'schema' },
-      anomaly: { enabled: false, severity: 'info' as const, engine: 'records' }
     },
     performance: {
       maxConcurrent: 10,
@@ -67,11 +61,7 @@ export const VALIDATION_CONFIGS = {
   }
 } as const;
 
-// ============================================================================
-// Default Settings
-// ============================================================================
-
-export const DEFAULT_VALIDATION_SETTINGS_R4: ValidationSettings = {
+export const DEFAULT_ENGINE_VALIDATION_SETTINGS_R4: EngineValidationSettings = {
   fhirVersion: 'R4',
   aspects: {
     structural: { enabled: true, severity: 'inherit', engine: 'records' },
@@ -81,12 +71,10 @@ export const DEFAULT_VALIDATION_SETTINGS_R4: ValidationSettings = {
     invariant: { enabled: true, severity: 'inherit', engine: 'fhirpath' },
     custom_rule: { enabled: true, severity: 'inherit', engine: 'custom' },
     metadata: { enabled: true, severity: 'inherit', engine: 'records' },
-    anomaly: { enabled: true, severity: 'inherit', engine: 'records' }
   },
   performance: {
     maxConcurrent: PERFORMANCE_LIMITS.maxConcurrent.default,
     batchSize: PERFORMANCE_LIMITS.batchSize.default,
-    enableDeltaSearch: true
   },
   resourceTypes: {
     enabled: true,
@@ -127,61 +115,44 @@ export const DEFAULT_VALIDATION_SETTINGS_R4: ValidationSettings = {
     versionPolicy: 'prefer-stable',
     pinnedVersions: {},
     approvedPackages: [
-      // Core FHIR
       'hl7.fhir.r4.core',
-      // Germany: gematik ISiK / ePA / E-Rezept / TI
       'de.gematik.*',
-      // Germany: MII Core Data Set (37 university hospitals)
       'de.medizininformatikinitiative.*',
       'de.medizininformatik-initiative.*',
-      // ConsentManagement is a separate German package used by MII consent.
       'de.einwilligungsmanagement',
-      // Germany: KBV (ambulatory care)
       'kbv.*',
-      // Germany: HL7 Germany base & medication profiles
       'de.basisprofil.*',
       'de.fhir.*',
-      // Germany: ABDA, GKV-SV, DVMD, RKI
       'de.abda.*',
       'de.gkvsv.*',
       'dvmd.*',
       'rki.demis.*',
-      // HL7 Europe (EHDS) & cross-border EU
       'hl7.eu.*',
       'hl7.fhir.eu.*',
       'xtehr.eu.*',
       'myhealth.eu.*',
-      // DACH & Benelux / European national profiles
       'ch.fhir.*',
       'nictiz.fhir.*',
       'hl7.at.fhir.*',
       'hl7.fhir.at.*',
       'hl7.fhir.fr.*',
       'ans.fr.*',
-      // US Core + US realm
       'hl7.fhir.us.*',
-      // UK Core
       'uk.nhsdigital.*',
       'fhir.r4.ukcore.*',
       'hl7.fhir.uk.*',
       'uk.core',
-      // Australia & Japan
       'hl7.fhir.au.*',
       'jp-core.*',
       'jpfhir-*',
-      // IHE + international
       'ihe.*',
       'hl7.fhir.uv.*',
-      // Saudi Arabia: NPHIES healthcare financial services
       'nphies-fs'
     ],
     requireApproval: false,
     autoDownload: true
   },
-  autoRevalidateAfterEdit: false,
-  autoRevalidateOnVersionChange: true,
   autoApplyCustomRules: false,
-  listViewPollingInterval: 30000,
   enableBestPracticeChecks: true,
   bestPracticeSeverity: 'info',
   excludedPaths: [],
@@ -193,16 +164,10 @@ export const DEFAULT_VALIDATION_SETTINGS_R4: ValidationSettings = {
     validateBundleEntries: true,
   },
   cacheConfig: DEFAULT_CACHE_CONFIG,
-  hapiConfig: {
-    enabled: false,
-    timeout: 30000,
-    igPackages: [],
-    enableBestPractice: true
-  },
   validationStrictness: 'standard'
 };
 
-export const DEFAULT_VALIDATION_SETTINGS_R5: ValidationSettings = {
+export const DEFAULT_ENGINE_VALIDATION_SETTINGS_R5: EngineValidationSettings = {
   fhirVersion: 'R5',
   aspects: {
     structural: { enabled: true, severity: 'inherit', engine: 'records' },
@@ -212,12 +177,10 @@ export const DEFAULT_VALIDATION_SETTINGS_R5: ValidationSettings = {
     invariant: { enabled: true, severity: 'inherit', engine: 'fhirpath' },
     custom_rule: { enabled: true, severity: 'inherit', engine: 'custom' },
     metadata: { enabled: true, severity: 'inherit', engine: 'records' },
-    anomaly: { enabled: true, severity: 'inherit', engine: 'records' }
   },
   performance: {
     maxConcurrent: PERFORMANCE_LIMITS.maxConcurrent.default,
     batchSize: PERFORMANCE_LIMITS.batchSize.default,
-    enableDeltaSearch: true
   },
   resourceTypes: {
     enabled: true,
@@ -287,10 +250,7 @@ export const DEFAULT_VALIDATION_SETTINGS_R5: ValidationSettings = {
     requireApproval: false,
     autoDownload: true
   },
-  autoRevalidateAfterEdit: false,
-  autoRevalidateOnVersionChange: true,
   autoApplyCustomRules: false,
-  listViewPollingInterval: 30000,
   enableBestPracticeChecks: true,
   bestPracticeSeverity: 'info',
   excludedPaths: [],
@@ -303,10 +263,9 @@ export const DEFAULT_VALIDATION_SETTINGS_R5: ValidationSettings = {
   },
   cacheConfig: DEFAULT_CACHE_CONFIG,
   validationStrictness: 'standard',
-  hapiConfig: {
-    enabled: false,
-    timeout: 30000,
-    igPackages: [],
-    enableBestPractice: true
-  }
 };
+
+/** @deprecated Use DEFAULT_ENGINE_VALIDATION_SETTINGS_R4. */
+export const DEFAULT_VALIDATION_SETTINGS_R4 = DEFAULT_ENGINE_VALIDATION_SETTINGS_R4;
+/** @deprecated Use DEFAULT_ENGINE_VALIDATION_SETTINGS_R5. */
+export const DEFAULT_VALIDATION_SETTINGS_R5 = DEFAULT_ENGINE_VALIDATION_SETTINGS_R5;

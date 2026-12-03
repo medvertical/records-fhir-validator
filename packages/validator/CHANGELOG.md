@@ -8,6 +8,53 @@ The companion `@records-fhir/validation-types` and
 `@records-fhir/bundled-profiles` packages share this changelog when they
 ship together; package-only changes are noted under each release.
 
+## [0.13.0] — 2026-12-03
+
+Ships with `@records-fhir/validation-types` 0.3.0 (contains pre-`1.0` breaking API/export cleanup per SemVer `0.x` minor-bump policy alongside post-`0.12.1` validation fixes).
+
+### Added
+
+- Export `mapToHl7IssueType` from `@records-fhir/validator/conformance`.
+- Export `UCUM_SYSTEM_URL`, `UcumCodeValidator`, `getDefaultUcumCodeValidator`, `type UcumValidationResult`, and `type TerminologyProviderContext` from `@records-fhir/validator/terminology`, and accept optional multi-tenant `context` (`organizationId`, `serverId`) on all `TerminologyProvider*Request` contracts (forwarded by `createTerminologyProviderHost`).
+
+### Changed
+
+- **Generic release settings helper:** `settingsWithPublicRelease<T extends ValidationSettings>` preserves app-extended settings fields at the type level while updating core package pins/approvals.
+- **Slim `@records-fhir/validator/host` surface (178 → 125 exports):** Reduced `/host` to genuine embedder hooks and active host utilities. Migrated server/tooling helpers should import `dedupeIssues`, `createValidationIssue`, `CreateIssueParams`, `ElementDefinition`, and `StructureDefinition` from `@records-fhir/validator`; `CircuitBreaker*` from `@records-fhir/validator/terminology`; `compareVersions` from `@records-fhir/validator/package-resolver`; and `mapToHl7IssueType` from `@records-fhir/validator/conformance`.
+- **Settings contract alignment:** Validator internals consume `EngineValidationSettings` (`@records-fhir/validation-types`); platform UI/operational/HAPI/workspace fields are excluded from the core engine schema.
+
+### Removed
+
+- **Breaking (migration required if importing internal paths):** Removed all 12 deprecated subpath exports from `package.json`:
+  - `./business-rules/rule-registry`
+  - `./core/batch-utils`, `./core/executors/custom-rule-executor`, `./core/executors/structural-executor-helpers`, `./core/operation-outcome-converter`, `./core/structure-definition-loader`, `./core/validation-utils`, `./core/validator-engine`
+  - `./package/package-downloader`
+  - `./validators/constraint-validator`, `./validators/invariant-registry`, `./validators/valueset-cache`
+  Use `@records-fhir/validator` (main entry), `@records-fhir/validator/host`, `@records-fhir/validator/terminology`, `@records-fhir/validator/conformance`, `@records-fhir/validator/package-resolver`, or `@records-fhir/validator/strictness`.
+- Removed 52 dead/duplicate `/host` exports including `HAPI_MESSAGE_ID_TO_RECORDS_CODES`, `resolveHapiMessageIdCodes`, `RuleRegistry`, `ProfileWarmupCoordinator`, `resetWarmupState`, and `isKnownSecurityLabelCode`.
+
+### Fixed
+
+- Check Bundle entry full URLs, primitive integer bounds, choice types, and extension contexts against the applicable FHIR release.
+- Preserve authoritative CodeSystem validation results across persistent terminology-cache reads.
+
+## [0.12.1] — 2026-12-02
+
+### Added
+
+- Persist stat-validated disk indexes for unindexed FHIR package directories (`.records-unindexed-profile-dirs.json` v2 with `url|version` keys) and package-defined NamingSystem/CodeSystem URLs (`.package-defined-urls-index.json`), skipping parent-directory scans when `<pkg>/package/` exists.
+- Add opt-in persistent remote terminology operation and knowledge cache (`terminology-operation-cache-store.ts`, `.records-tx-operation-cache.json` v2) for `$validate-code`, `CodeSystem/$validate-code`, `$subsumes`, `value-set-not-found`, LOINC/SNOMED concept lookups, and lateralizability checks, preserving `WeakSet` parser-authority marks (`verifiedResults`, `rejectedDisplays`) while bypassing immutable snapshot scopes (`terminologySnapshotSha256`) and skipping transient `server-failure` responses; export host cache configuration helpers via `@records-fhir/validator/host/preparation`.
+
+### Changed
+
+- Skip expensive unindexed fallback directory scans on complete `.index.json` misses, raise package profile index and `preparedPackageCatalog` LRU capacities (`256 → 1024`), chunk parallel directory and index scans (`NamingSystem`, unindexed package directories, `canonicalIndexFingerprint`, `PackageCanonicalIndex.buildIndex`), and share single-flight ValueSet probe coalescing (`validateCodeViaTerminologyServerResult`).
+- Parallelize Bundle Composition target assessment (`CONCURRENCY = 16`), coded terminology element validation (`CONCURRENCY = 8`), and slice conformance preparation (`CONCURRENCY = 16`) with deterministic ordering, plus `TxKnowledgeLookupClient` single-flight deduplication and broker concurrency throttling.
+- Deep-freeze `ValueSet` payloads alongside `CodeSystem` metadata for `WeakMap` memoization in `finiteTerminologyAuthorityFailure`, and switch `FhirPathDecimalInput.visit()` to copy-on-write with cycle fallback.
+
+### Fixed
+
+- Cache HTTP 200 `value-set-not-found` responses in `TerminologyOperationCache` so missing ValueSets do not trigger repeated remote `$validate-code` round-trips.
+
 ## [0.12.0] — 2026-12-01
 
 Ships with `@records-fhir/validation-types` 0.2.7.

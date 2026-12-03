@@ -30,7 +30,7 @@ interface PreparationOptions<T> {
 }
 
 const active = new AsyncLocalStorage<Preparation | undefined>();
-const MAX_ENTRIES = 256;
+const MAX_ENTRIES = 1024;
 const MAX_BYTES = 32 * 1024 * 1024;
 const MAX_ENTRY_BYTES = 2 * 1024 * 1024;
 const VERIFY_CONCURRENCY = 32;
@@ -134,6 +134,7 @@ export async function preparedPackageCatalog<T>(
   const value = await read();
   if (options.currentScope && options.currentScope() !== options.scope) preparation.changed = true;
   if (preparation.closed || !(options.admit?.(value) ?? value != null)) return value;
+  if (!preparation.entries.has(key) && (preparation.entries.size >= MAX_ENTRIES || preparation.bytes >= MAX_BYTES)) return options.copy ? options.copy(value) : value;
   const keyBytes = Buffer.byteLength(key);
   let fingerprint: string | undefined;
   let valueBytes: number | undefined;

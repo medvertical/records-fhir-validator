@@ -49,8 +49,24 @@ const MAX_VERIFIED_LOCAL_PROFILES = 1024;
 /** Stat-validated cache for local package profiles to avoid warm disk/JSON churn. */
 export class VerifiedLocalProfileCache {
   private readonly entries = new BoundedLruCache<string, VerifiedLocalProfileEntry>(MAX_VERIFIED_LOCAL_PROFILES);
+  private readonly pending = new Map<string, Promise<LocalProfileMatch | null>>();
 
   constructor(private readonly onStalePackageDirectory?: (packageDirectory: string) => void) {}
+
+  runSingleFlight(
+    key: string,
+    loader: () => Promise<LocalProfileMatch | null>,
+  ): Promise<LocalProfileMatch | null> {
+    const existing = this.pending.get(key);
+    if (existing) return existing;
+    const promise = loader().finally(() => {
+      if (this.pending.get(key) === promise) {
+        this.pending.delete(key);
+      }
+    });
+    this.pending.set(key, promise);
+    return promise;
+  }
 
   async get(
     key: string,
@@ -118,6 +134,7 @@ export class VerifiedLocalProfileCache {
   }
 
   clear(): void {
+    this.pending.clear();
     this.entries.clear();
   }
 }
@@ -148,14 +165,23 @@ export async function resolveCachedLocalProfile(
   onStalePackageDirectory?: (packageDirectory: string) => void,
 ): Promise<StructureDefinition | null> {
   const resolveMatch = async (): Promise<LocalProfileMatch | null> => {
-    const cached = await verifiedCache.get(localKey, onStalePackageDirectory);
-    if (cached) return cached;
-    const match = await search();
-    if (match?.sha256) {
-      const prepared = await verifiedCache.set(localKey, { ...match, sha256: match.sha256 }, packageSources);
-      if (prepared) return { ...match, sd: copyPreparedProfileDefinition(prepared) };
+    const match = await verifiedCache.runSingleFlight(localKey, async () => {
+      const cached = await verifiedCache.get(localKey, onStalePackageDirectory);
+      if (cached) return cached;
+      const loaded = await search();
+      if (loaded?.sha256) {
+        const prepared = await verifiedCache.set(localKey, { ...loaded, sha256: loaded.sha256 }, packageSources);
+        if (prepared) return { ...loaded, sd: prepared };
+      }
+      return loaded;
+    });
+    if (!match) return null;
+    if (!isPreparedProfileDefinition(match.sd)) return match;
+    const copy = copyPreparedProfileDefinition(match.sd);
+    if (!lookupProfilePackageProvenance(copy)) {
+      recordProfilePackageProvenance(copy, match.packageName, match.packageDirectory);
     }
-    return match;
+    return { ...match, sd: copy };
   };
 
   if (!isPackageCatalogPreparationActive()) {

@@ -71,13 +71,11 @@ describe('MII 2026 validation preset', () => {
     }
   });
 
-  it('configures HAPI parity packages with explicit versions', () => {
+  it('enables profile registry resolution without emitting Records HAPI config', () => {
     const settings = createMii2026ValidationSettings();
 
-    expect(settings.hapiConfig?.igPackages).toContain(
-      'de.medizininformatikinitiative.kerndatensatz.consent#2026.0.1-rc-2'
-    );
     expect(settings.profileSources?.packageRegistry).toBe(true);
+    expect('hapiConfig' in settings).toBe(false);
   });
 
   it('stamps explicit MII run metadata and Ontoserver guardrails', () => {
@@ -142,18 +140,14 @@ describe('HL7 Europe EHDS 2026 package lane', () => {
   it('creates an independent EHDS preset without MII assignments', () => {
     const settings = createEhds2026ValidationSettings();
 
-    for (const { id, version } of MII_2026_PACKAGE_SET) {
+    for (const { id } of MII_2026_PACKAGE_SET) {
       expect(settings.packageDownload?.pinnedVersions[id]).toBeUndefined();
-      expect(settings.hapiConfig?.igPackages).not.toContain(`${id}#${version}`);
     }
     for (const { id, version } of HL7_EU_EHDS_2026_PACKAGE_SET) {
       expect(settings.packageDownload?.pinnedVersions[id]).toBe(version);
       expect(settings.packageDownload?.approvedPackages).toContain(id);
-      expect(settings.hapiConfig?.igPackages).toContain(`${id}#${version}`);
     }
-    expect(settings.hapiConfig?.igPackages).not.toContain(
-      'de.medizininformatikinitiative.kerndatensatz.consent#2026.0.1-rc-2'
-    );
     expect(settings.mii).toBeUndefined();
+    expect('hapiConfig' in settings).toBe(false);
   });
 });

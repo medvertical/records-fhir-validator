@@ -21,6 +21,8 @@ export interface AdditionalTargetValidation<T> {
   assessment: TargetAssessment<T>;
 }
 
+const TARGET_CONCURRENCY = 16;
+
 /** Assess reference alternatives independently of the target's declared profiles. */
 export async function validateBundleCompositionTargets<T>(
   bundle: Record<string, unknown>,
@@ -29,7 +31,7 @@ export async function validateBundleCompositionTargets<T>(
 ): Promise<AdditionalTargetValidation<T>[]> {
   if (bundle.type !== 'document') return [];
   const byReference = buildChildResultReferenceIndex(Array.isArray(bundle.entry) ? bundle.entry : [], children);
-  const cache = new Map<string, TargetAssessment<T>>();
+  const cache = new Map<string, Promise<TargetAssessment<T>>>();
   const additional = new Map<string, AdditionalTargetValidation<T>>();
   for (const composition of children.filter(child => child.resourceType === 'Composition')) {
     const targets: Array<{ child: BundleDocumentContextChildResult; profiles: string[]; path: string }> = [];
@@ -43,33 +45,50 @@ export async function validateBundleCompositionTargets<T>(
     });
     composition.targetProfileIssues = {};
     composition.targetProfileCauseIssues = {};
-    for (const target of targets) {
-      const { child, profiles } = target;
-      if (profiles.length === 0 || profiles.some(profile =>
-        profile.split('|')[0] === 'http://hl7.org/fhir/StructureDefinition/Resource',
-      )) {
-        composition.targetProfileIssues[target.path] = [];
-        continue;
-      }
-      const candidates: Array<{ key: string; assessment: TargetAssessment<T>; blocking: ValidationIssue[] }> = [];
-      for (const profile of profiles) {
-        const key = `${child.index}|${profile}`;
-        let assessment = cache.get(key);
-        if (!assessment) {
-          assessment = await assessTarget(child, profile, validate);
-          cache.set(key, assessment);
+    const outcomes: Array<{
+      target: { child: BundleDocumentContextChildResult; profiles: string[]; path: string };
+      selected?: { key: string; assessment: TargetAssessment<T>; blocking: ValidationIssue[] };
+      causeIssues: ValidationIssue[];
+    }> = [];
+    for (let offset = 0; offset < targets.length; offset += TARGET_CONCURRENCY) {
+      const chunk = targets.slice(offset, offset + TARGET_CONCURRENCY);
+      const chunkOutcomes = await Promise.all(chunk.map(async target => {
+        const { child, profiles } = target;
+        if (profiles.length === 0 || profiles.some(profile =>
+          profile.split('|')[0] === 'http://hl7.org/fhir/StructureDefinition/Resource',
+        )) {
+          return { target, causeIssues: [] as ValidationIssue[] };
         }
-        if ((assessment.resourceType && assessment.resourceType !== child.resourceType)
-          || assessment.issues.some(issue => issue.code === 'structural-resource-type-mismatch')) continue;
-        const blocking = getTargetProfileBlockingIssues(assessment.issues);
-        candidates.push({ key, assessment, blocking });
-        if (blocking.length === 0) break;
-      }
-      const selected = candidates.sort((left, right) => left.blocking.length - right.blocking.length)[0];
+        const candidates: Array<{ key: string; assessment: TargetAssessment<T>; blocking: ValidationIssue[] }> = [];
+        for (const profile of profiles) {
+          const key = `${child.index}|${profile}`;
+          let pending = cache.get(key);
+          if (!pending) {
+            pending = assessTarget(child, profile, validate);
+            cache.set(key, pending);
+          }
+          const assessment = await pending;
+          if ((assessment.resourceType && assessment.resourceType !== child.resourceType)
+            || assessment.issues.some(issue => issue.code === 'structural-resource-type-mismatch')) continue;
+          const blocking = getTargetProfileBlockingIssues(assessment.issues);
+          candidates.push({ key, assessment, blocking });
+          if (blocking.length === 0) break;
+        }
+        const selected = candidates.sort((left, right) => left.blocking.length - right.blocking.length)[0];
+        return {
+          target,
+          selected,
+          causeIssues: candidates.flatMap(candidate => candidate.blocking),
+        };
+      }));
+      outcomes.push(...chunkOutcomes);
+    }
+    for (const outcome of outcomes) {
+      const { target, selected, causeIssues } = outcome;
       composition.targetProfileIssues[target.path] = selected?.blocking ?? [];
-      composition.targetProfileCauseIssues[target.path] = candidates.flatMap(candidate => candidate.blocking);
+      composition.targetProfileCauseIssues[target.path] = causeIssues;
       if (selected?.assessment.value !== undefined) {
-        additional.set(selected.key, { child, assessment: selected.assessment });
+        additional.set(selected.key, { child: target.child, assessment: selected.assessment });
       }
     }
   }

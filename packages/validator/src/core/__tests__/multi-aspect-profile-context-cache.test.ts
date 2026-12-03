@@ -6,6 +6,9 @@ import { recordProfilePackageProvenance } from '../../package/canonical-pin-prov
 import type { MultiAspectDeps } from '../multi-aspect-dependencies.js';
 import type { ValidateOneFn } from '../multi-aspect-types.js';
 import { ProfileConformanceReuse, observeFHIRPathConformanceInputs, observeLiveConformanceInput } from '../profile-conformance-reuse.js';
+import { MetadataExecutor } from '../executors/metadata-executor.js';
+import { profileConformanceInputKey } from '../profile-conformance-input.js';
+import { ResourceSpecificConstraintsValidator } from '../../validators/resource-specific-constraints-validator.js';
 import { createValidationDependencySnapshot, withProfileReferenceInventorySnapshot } from '../../validation-dependency-snapshot.js';
 import { recordNumberSource } from '../../input/number-source.js';
 
@@ -243,5 +246,164 @@ describe('profile conformance under a captured dependency basis', () => {
       await expect(check(patient, profileUrl)).resolves.toBe(true);
       expect(validateOne).toHaveBeenCalledTimes(4);
     });
+  });
+
+  it('reuses bundle entry conformance across sibling containers and recursion depths', async () => {
+    const reuse = new ProfileConformanceReuse();
+    const patient = { resourceType: 'Patient', id: 'shared-patient' };
+    const obsA = { resourceType: 'Observation', id: 'obs-a', subject: { reference: 'Patient/shared-patient' } };
+    const obsB = { resourceType: 'Observation', id: 'obs-b', subject: { reference: 'Patient/shared-patient' } };
+    const bundle = {
+      resourceType: 'Bundle',
+      type: 'collection',
+      entry: [{ resource: obsA }, { resource: obsB }, { resource: patient }],
+    };
+    const validateOne = vi.fn<ValidateOneFn>(async () => report());
+    const { context } = setup(validateOne);
+
+    await createValidationDependencySnapshot().run(async () => {
+      await expect(
+        createProfileConformanceCheck({ ...context, reuse, enclosingBundle: bundle, containingResource: obsA, recursionDepth: 1 })!(patient, profileUrl),
+      ).resolves.toBe(true);
+      await expect(
+        createProfileConformanceCheck({ ...context, reuse, enclosingBundle: bundle, containingResource: obsB, recursionDepth: 2 })!(patient, profileUrl),
+      ).resolves.toBe(true);
+    });
+    expect(validateOne).toHaveBeenCalledTimes(1);
+    expect(validateOne).toHaveBeenCalledWith(patient, profileUrl, 'R4', 2, bundle, false, undefined, true);
+  });
+
+  it('treats valid historical meta.lastUpdated as deterministic while flagging future timestamps live', async () => {
+    const reuse = new ProfileConformanceReuse();
+    const executor = new MetadataExecutor();
+    const validateOne = vi.fn<ValidateOneFn>(async (res) => {
+      await executor.validate({ resource: res, resourceType: 'Patient' });
+      return report();
+    });
+
+    const historicalPatient = { resourceType: 'Patient', id: 'hist', meta: { lastUpdated: '2024-01-15T10:00:00Z' } };
+    const historicalValidate = vi.fn<ValidateOneFn>(async (res) => {
+      await executor.validate({ resource: res, resourceType: 'Patient' });
+      return report();
+    });
+    const historicalSetup = setup(historicalValidate);
+    const futureSetup = setup(validateOne);
+
+    await createValidationDependencySnapshot().run(async () => {
+      const historicalCheck = createProfileConformanceCheck({ ...historicalSetup.context, reuse })!;
+      await expect(historicalCheck(historicalPatient, profileUrl)).resolves.toBe(true);
+      await expect(historicalCheck(historicalPatient, profileUrl)).resolves.toBe(true);
+      expect(historicalValidate).toHaveBeenCalledTimes(1);
+
+      const futurePatient = { resourceType: 'Patient', id: 'future', meta: { lastUpdated: '2099-01-01T00:00:00Z' } };
+      const futureCheck = createProfileConformanceCheck({ ...futureSetup.context, reuse })!;
+      await expect(futureCheck(futurePatient, profileUrl)).resolves.toBe(true);
+      await expect(futureCheck(futurePatient, profileUrl)).resolves.toBe(true);
+      expect(validateOne).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('ignores regex backslashes inside single-quoted FHIRPath string literals while flagging escaped identifiers', async () => {
+    const reuse = new ProfileConformanceReuse();
+    const regexValidate = vi.fn<ValidateOneFn>(async () => {
+      observeFHIRPathConformanceInputs("value.matches('^\\\\d+$')");
+      return report();
+    });
+    const patient = resource();
+    const regexSetup = setup(regexValidate);
+    const escapedValidate = vi.fn<ValidateOneFn>(async () => {
+      observeFHIRPathConformanceInputs('`\\u0074oday`()');
+      return report();
+    });
+    const escapedSetup = setup(escapedValidate);
+
+    await createValidationDependencySnapshot().run(async () => {
+      const regexCheck = createProfileConformanceCheck({ ...regexSetup.context, reuse })!;
+      await expect(regexCheck(patient, profileUrl)).resolves.toBe(true);
+      await expect(regexCheck(patient, profileUrl)).resolves.toBe(true);
+      expect(regexValidate).toHaveBeenCalledTimes(1);
+
+      const escapedCheck = createProfileConformanceCheck({ ...escapedSetup.context, reuse })!;
+      const secondPatient = { resourceType: 'Patient', id: 'escaped-id' };
+      await expect(escapedCheck(secondPatient, profileUrl)).resolves.toBe(true);
+      await expect(escapedCheck(secondPatient, profileUrl)).resolves.toBe(true);
+      expect(escapedValidate).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('allows reuse for historical Patient.birthDate while flagging future Patient.birthDate live', async () => {
+    const reuse = new ProfileConformanceReuse();
+    const validator = new ResourceSpecificConstraintsValidator();
+    const pastPatient = { resourceType: 'Patient', id: 'past-bd', birthDate: '1970-01-01' };
+    const pastValidate = vi.fn<ValidateOneFn>(async (res) => {
+      validator.validate(res, []);
+      return report();
+    });
+    const futurePatient = { resourceType: 'Patient', id: 'future-bd', birthDate: '2099-01-01' };
+    const futureValidate = vi.fn<ValidateOneFn>(async (res) => {
+      validator.validate(res, []);
+      return report();
+    });
+    const pastSetup = setup(pastValidate);
+    const futureSetup = setup(futureValidate);
+
+    await createValidationDependencySnapshot().run(async () => {
+      const pastCheck = createProfileConformanceCheck({ ...pastSetup.context, reuse })!;
+      await expect(pastCheck(pastPatient, profileUrl)).resolves.toBe(true);
+      await expect(pastCheck(pastPatient, profileUrl)).resolves.toBe(true);
+      expect(pastValidate).toHaveBeenCalledTimes(1);
+
+      const futureCheck = createProfileConformanceCheck({ ...futureSetup.context, reuse })!;
+      await expect(futureCheck(futurePatient, profileUrl)).resolves.toBe(true);
+      await expect(futureCheck(futurePatient, profileUrl)).resolves.toBe(true);
+      expect(futureValidate).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('coalesces concurrent conformance checks for the same target and prevents cyclic re-entry deadlocks', async () => {
+    const reuse = new ProfileConformanceReuse();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let reentryCheck: ((res: Record<string, unknown>, url: string) => Promise<boolean | undefined>) | undefined;
+    const validateOne = vi.fn<ValidateOneFn>(async (res, url) => {
+      await gate;
+      if (reentryCheck && validateOne.mock.calls.length === 1) {
+        // Re-entering the exact same (resource, profileUrl) key from inside the leader must not deadlock.
+        await reentryCheck(res, url);
+      }
+      return report();
+    });
+    const { context } = setup(validateOne);
+    const patient = resource();
+
+    await createValidationDependencySnapshot().run(async () => {
+      const check = createProfileConformanceCheck({ ...context, reuse })!;
+      reentryCheck = check;
+      const concurrent = Promise.all(Array.from({ length: 6 }, () => check(patient, profileUrl)));
+      await vi.waitFor(() => expect(validateOne).toHaveBeenCalledTimes(1));
+      release();
+
+      const verdicts = await concurrent;
+      expect(verdicts).toEqual([true, true, true, true, true, true]);
+    });
+    expect(validateOne).toHaveBeenCalledTimes(2);
+  });
+
+  it('fingerprints Bundles larger than 70 KB without dropping cache eligibility', () => {
+    const largeBundle = {
+      resourceType: 'Bundle',
+      type: 'collection',
+      entry: Array.from({ length: 60 }, (_, index) => ({
+        fullUrl: `urn:uuid:obs-${index}`,
+        resource: {
+          resourceType: 'Observation',
+          id: `obs-${index}`,
+          status: 'final',
+          code: { coding: [{ system: 'http://loinc.org', code: `1000-${index}`, display: 'X'.repeat(1100) }] },
+        },
+      })),
+    };
+    expect(JSON.stringify(largeBundle).length).toBeGreaterThan(70_000);
+    expect(profileConformanceInputKey([largeBundle.entry[0].resource, largeBundle])).toMatch(/^[0-9a-f]{64}$/);
   });
 });

@@ -14,12 +14,16 @@
  */
 
 import type {
+  EngineValidationAspect,
+  EngineValidationSettings,
   ValidationAspect,
   ValidationIssue,
-  ValidationSettings,
   ValidationSeverity,
 } from '@records-fhir/validation-types';
-import { VALIDATION_ASPECTS } from '@records-fhir/validation-types';
+import {
+  ENGINE_VALIDATION_ASPECTS,
+  VALIDATION_ASPECTS,
+} from '@records-fhir/validation-types';
 import { logger } from '../logger.js';
 
 export type ValidationStrictness = 'compatibility' | 'standard' | 'strict';
@@ -30,17 +34,21 @@ export type ValidationStrictness = 'compatibility' | 'standard' | 'strict';
  * single-aspect engine (`validation-engine-single-aspect`) and the
  * multi-aspect records-validator callback converge on the same logic.
  */
-export function resolveStrictnessConfig(settings: ValidationSettings | undefined | null): {
+export function resolveStrictnessConfig(settings: EngineValidationSettings | undefined | null): {
   strictness: ValidationStrictness;
   aspectSeverityFor: (aspect: string) => ValidationSeverity | undefined;
 } {
   const strictness = settings?.validationStrictness || 'standard';
   const aspectSeverityFor = (aspect: string): ValidationSeverity | undefined => {
-    if (!settings || !isValidationAspect(aspect)) return undefined;
+    if (!settings || !isEngineValidationAspect(aspect)) return undefined;
     const sev = settings.aspects?.[aspect]?.severity;
     return sev && sev !== 'inherit' ? sev : undefined;
   };
   return { strictness, aspectSeverityFor };
+}
+
+function isEngineValidationAspect(value: string): value is EngineValidationAspect {
+  return ENGINE_VALIDATION_ASPECTS.some(aspect => aspect === value);
 }
 
 function isValidationAspect(value: string): value is ValidationAspect {

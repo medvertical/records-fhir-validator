@@ -4,8 +4,10 @@ import type { ExtensionValidationContext } from './extension-types.js';
 import { ProfileReferenceUnavailableError, profileReferenceUnavailableIssue } from '../core/profile-reference-authority.js';
 import { KNOWN_FHIR_RESOURCE_TYPES } from '../reference/reference-resource-types.js';
 import type { StructureDefinition } from '../core/structure-definition-types.js';
-import { isFhirResource } from '../core/fhir-resource.js';
+import { isFhirResource, isRecord, resourceTypeOf } from '../core/fhir-resource.js';
+import { createValidationIssue } from '../issues/index.js';
 import { unprofiledResourceDefinition } from './extension-embedded-resource-scope.js';
+import { isAbsoluteExtensionUrl } from './extension-structure-rules.js';
 import { validateUniversalExtensionRules } from './extension-universal-rules.js';
 import type { FhirReleaseFamily } from './version-specific-use.js';
 
@@ -20,15 +22,29 @@ export interface ExtensionResourceWalkOptions {
     url: string,
     fhirVersion: FhirReleaseFamily,
   ): Promise<NormalizedExtensionContext[] | null>;
+  getContextInvariants?(
+    url: string,
+    fhirVersion: FhirReleaseFamily,
+  ): Promise<readonly string[] | null>;
+  getExtensionMaxCardinality?(
+    url: string,
+    fhirVersion: FhirReleaseFamily,
+  ): Promise<number | null>;
   getVersionRestriction?(
     url: string,
     fhirVersion: FhirReleaseFamily,
   ): Promise<ExtensionVersionRestriction | null>;
   resolveLogicalPaths?(site: ExtensionUsageSite): Promise<readonly string[] | null>;
+  isCoveredByProfileScope?(
+    url: string,
+    site: ExtensionUsageSite,
+    extensionType: 'extension' | 'modifierExtension',
+  ): Promise<boolean> | boolean;
   validateAgainstDefinition?(
     extension: Record<string, unknown>,
     url: string,
     path: string,
+    extensionType: 'extension' | 'modifierExtension',
   ): Promise<ValidationIssue[]>;
 }
 
@@ -116,12 +132,13 @@ export async function walkResourceExtensions(
         ...site,
         attachment: site.elementPath === site.resourceType ? 'resource-root' : 'element',
       };
+      const extensionType = key === 'modifierExtension' ? 'modifierExtension' : 'extension';
       for (let index = 0; index < child.length; index++) {
         const extensionPath = `${current.path}.${key}[${index}]`;
         visited.add(extensionPath);
         issues.push(...await validateUniversalExtensionRules({
           extension: child[index],
-          extensionType: key === 'modifierExtension' ? 'modifierExtension' : 'extension',
+          extensionType,
           path: extensionPath,
           knownUrls: scope.knownUrls,
           context: scope.context,
@@ -130,14 +147,125 @@ export async function walkResourceExtensions(
           maxNestedExtensionDepth: scope.options.maxNestedExtensionDepth,
           resolveExtensionUrl: scope.options.resolveExtensionUrl,
           getDeclaredContexts: scope.options.getDeclaredContexts,
+          getContextInvariants: scope.options.getContextInvariants,
           getVersionRestriction: scope.options.getVersionRestriction,
           resolveLogicalPaths: scope.options.resolveLogicalPaths,
+          parentElement: record,
+          isCoveredByProfileScope: scope.options.isCoveredByProfileScope,
           validateAgainstDefinition: scope.options.validateAgainstDefinition,
           site: attachmentSite,
         }));
+        enqueueExtensionValueChildren(
+          child[index],
+          extensionPath,
+          scope,
+          pending,
+          0,
+          scope.options.maxNestedExtensionDepth,
+        );
       }
+      issues.push(...await checkUnslicedExtensionArrayMaxCardinality(
+        child,
+        `${current.path}.${key}`,
+        attachmentSite,
+        extensionType,
+        scope,
+      ));
     }
   }
+}
+
+interface PendingWalkEntry {
+  value: unknown;
+  path: string;
+  site: WalkSite;
+  scope: ExtensionResourceWalkScope;
+}
+
+/**
+ * Extensions carried inside an extension's `value[x]` (e.g. `valueAddress.extension`)
+ * or primitive `_value*` / `_url` / `_id` sidecar are not visited by
+ * `validateUniversalExtensionRules`, so enqueue those children for normal traversal.
+ */
+function enqueueExtensionValueChildren(
+  extension: unknown,
+  extensionPath: string,
+  scope: ExtensionResourceWalkScope,
+  pending: PendingWalkEntry[],
+  depth: number,
+  maxDepth: number,
+): void {
+  if (!isRecord(extension)) return;
+  const keys = Object.keys(extension);
+  for (let i = keys.length - 1; i >= 0; i--) {
+    const subKey = keys[i];
+    if (subKey === 'url' || subKey === 'id' || subKey === 'extension' || subKey === 'modifierExtension') {
+      continue;
+    }
+    const subValue = extension[subKey];
+    if (subValue === null || typeof subValue !== 'object') continue;
+    const segment = subKey.replace(/^_/, '');
+    pending.push({
+      value: subValue,
+      path: `${extensionPath}.${segment}`,
+      site: { resourceType: 'Extension', elementPath: `Extension.${segment}` },
+      scope,
+    });
+  }
+  if (Array.isArray(extension.extension) && depth < maxDepth) {
+    for (let i = extension.extension.length - 1; i >= 0; i--) {
+      enqueueExtensionValueChildren(
+        extension.extension[i],
+        `${extensionPath}.extension[${i}]`,
+        scope,
+        pending,
+        depth + 1,
+        maxDepth,
+      );
+    }
+  }
+}
+
+async function checkUnslicedExtensionArrayMaxCardinality(
+  extensions: unknown[],
+  arrayPath: string,
+  site: ExtensionUsageSite,
+  extensionType: 'extension' | 'modifierExtension',
+  scope: ExtensionResourceWalkScope,
+): Promise<ValidationIssue[]> {
+  if (extensions.length <= 1 || !scope.options.getExtensionMaxCardinality) return [];
+  const counts = new Map<string, number>();
+  for (const item of extensions) {
+    if (!isRecord(item) || typeof item.url !== 'string') continue;
+    if (!isAbsoluteExtensionUrl(item.url) || item.url.includes('|')) continue;
+    counts.set(item.url, (counts.get(item.url) ?? 0) + 1);
+  }
+  const issues: ValidationIssue[] = [];
+  const family = scope.context.selectedRelease ?? scope.context.fhirVersion;
+  const resourceType = resourceTypeOf(scope.context.resource, 'Unknown');
+  for (const [url, count] of counts.entries()) {
+    if (count <= 1) continue;
+    try {
+      const covered = scope.options.isCoveredByProfileScope
+        ? await scope.options.isCoveredByProfileScope(url, site, extensionType)
+        : scope.knownUrls.has(url);
+      if (covered) continue;
+      const max = await scope.options.getExtensionMaxCardinality(url, family);
+      if (max !== null && count > max) {
+        issues.push(createValidationIssue({
+          code: 'profile-extension-max-cardinality',
+          path: arrayPath,
+          resourceType,
+          profile: scope.context.profileUrl,
+          messageParams: { url, found: count, max: String(max) },
+        }));
+      }
+    } catch (error: unknown) {
+      if (!(error instanceof ProfileReferenceUnavailableError)) throw error;
+      issues.push(profileReferenceUnavailableIssue(error, arrayPath));
+    }
+  }
+  return issues;
 }
 
 function containsExtensionWork(root: object): boolean {

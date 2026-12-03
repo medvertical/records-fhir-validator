@@ -44,11 +44,19 @@ export {
 } from './fhir-type-mapper.js';
 
 export {
+    UCUM_SYSTEM_URL,
+    UcumCodeValidator,
+    getDefaultUcumCodeValidator,
+    type UcumValidationResult,
+} from '../validators/ucum-validator.js';
+
+export {
     createTerminologyProviderHost,
     getConfiguredTerminologyProvider,
 } from './terminology-provider.js';
 export type {
     TerminologyProvider,
+    TerminologyProviderContext,
     TerminologyProviderExpansionResult,
     TerminologyProviderExpandValueSetRequest,
     TerminologyProviderSubsumesRequest,

@@ -8,6 +8,7 @@ import type { ValidationIssue } from '@records-fhir/validation-types';
 import { definitionReferencingProfile } from './extension-definition-extractor.js';
 import { validateAgainstExtensionProfile } from './extension-profile-validation.js';
 import {
+  createExtensionModifierMismatchIssue,
   validateExtensionStructure,
   validateExtensionValueType,
 } from './extension-structure-rules.js';
@@ -86,13 +87,14 @@ async function validateDefinedExtension(
 ): Promise<ValidationIssue[]> {
   const issues: ValidationIssue[] = [];
   const resourceType = resourceTypeOf(context.resource, 'Unknown');
-  if (extensionType === 'modifierExtension' && !definition.isModifier) {
-    issues.push(createValidationIssue({
-      code: 'profile-extension-modifier-mismatch',
-      path: extensionPath,
+  const reportedModifierMismatch = extensionType === 'modifierExtension' && !definition.isModifier;
+  if (reportedModifierMismatch) {
+    issues.push(createExtensionModifierMismatchIssue(
+      typeof extension.url === 'string' ? extension.url : definition.url,
+      extensionType,
+      extensionPath,
       resourceType,
-      messageParams: { url: extension.url },
-    }));
+    ));
   }
   const valueTypeCodes = definition.typeCodes?.filter(type => type !== 'Extension') ?? [];
   if (valueTypeCodes.length > 0) {
@@ -120,6 +122,8 @@ async function validateDefinedExtension(
     try {
     issues.push(...await validateAgainstExtensionProfile({
       extension,
+      extensionType,
+      skipModifierMismatchCheck: reportedModifierMismatch,
       profileUrl: definition.profileUrl,
       path: extensionPath,
       context,

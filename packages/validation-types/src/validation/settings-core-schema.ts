@@ -1,8 +1,11 @@
 import { z } from 'zod';
-import { WorkspaceValidationModulesSchema } from './workspace-modules.js';
 
 export const ValidationAspectSchema = z.enum([
     'structural', 'profile', 'terminology', 'reference', 'invariant', 'custom_rule', 'metadata', 'anomaly'
+]);
+
+export const EngineValidationAspectSchema = z.enum([
+    'structural', 'profile', 'terminology', 'reference', 'invariant', 'custom_rule', 'metadata'
 ]);
 
 export const ValidationSeveritySchema = z.enum([
@@ -51,30 +54,17 @@ export function normalizeProfileSourcesConfig(value: unknown): z.infer<typeof Pr
     };
 }
 
-export const PackageDownloadConfigSchema = z.object({
-    workspaceModules: WorkspaceValidationModulesSchema.optional(),
+export const EnginePackageDownloadConfigSchema = z.object({
     versionPolicy: z.enum(['prefer-stable', 'prefer-latest']),
     pinnedVersions: z.record(z.string(), z.string()),
-    // Workspace entry versions must not replace an authored package dependency.
-    rootPackagePins: z.array(z.string().min(1).max(255).regex(/^[a-z0-9][a-z0-9._-]*$/)).max(512).optional(),
-    serverBindings: z.array(z.object({
-        packageId: z.string().min(1).max(255).regex(/^[a-z0-9][a-z0-9._-]*$/),
-        version: z.string().min(1).max(100).regex(/^[0-9A-Za-z][0-9A-Za-z.+_-]*$/),
-        checksumSha256: z.string().regex(/^[a-f0-9]{64}$/),
-    }).strict()).max(32).refine(bindings => new Set(bindings.map(binding => binding.packageId)).size === bindings.length,
-        { message: 'Server package bindings require unique package identities' }).optional(),
     approvedPackages: z.array(z.string()),
     // Legacy evidence field; automatic downloads are governed by the allowlist and network policy.
     requireApproval: z.boolean(),
     autoDownload: z.boolean(),
-    workspaceTemplates: z.array(z.object({
-        id: z.string().min(1).max(80),
-        revision: z.string().min(1).max(80),
-        edition: z.string().min(1).max(80).optional(),
-        modules: z.array(z.string().max(80)).max(32),
-        packages: z.record(z.string(), z.string()),
-    })).max(32).optional(),
-});
+}).strict();
+
+/** @deprecated Use EnginePackageDownloadConfigSchema (or platform extension in Records). */
+export const PackageDownloadConfigSchema = EnginePackageDownloadConfigSchema;
 
 export const RecursiveReferenceValidationSchema = z.object({
     enabled: z.boolean(),
@@ -107,18 +97,6 @@ export const CacheConfigSchema = z.object({
     enableWarmup: z.boolean().optional(),
     warmupProfiles: z.array(z.string()).optional(),
     warmupTerminologySystems: z.array(z.string()).optional(),
-});
-
-export const HapiConfigSchema = z.object({
-    enabled: z.boolean(),
-    available: z.boolean().optional(),
-    timeout: z.number().optional(),
-    igPackages: z.array(z.string()).optional(),
-    useProcessPool: z.boolean().optional(),
-    poolSize: z.number().optional(),
-    cachePath: z.string().optional(),
-    enableBestPractice: z.boolean().optional(),
-    priority: z.number().int().min(0).max(100).optional(),
 });
 
 export const ImposedProfilePolicySchema = z.object({

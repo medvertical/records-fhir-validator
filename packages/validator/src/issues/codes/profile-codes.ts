@@ -122,6 +122,11 @@ export const ProfileCodes = {
         severity: 'warning',
         description: 'Extension StructureDefinition could not be resolved',
     },
+    'profile-extension-definition-unavailable': {
+        aspect: 'profile',
+        severity: 'warning',
+        description: 'Extension StructureDefinition is not loaded, so value type, context, and constraints were not validated',
+    },
     'profile-extension-not-in-profile': {
         aspect: 'profile',
         severity: 'warning',
@@ -140,7 +145,7 @@ export const ProfileCodes = {
     'profile-extension-modifier-mismatch': {
         aspect: 'profile',
         severity: 'error',
-        description: 'Extension used as modifier but not declared as modifier',
+        description: 'Extension modifier status does not match its placement (extension vs modifierExtension)',
     },
     'profile-extension-no-value': {
         aspect: 'profile',

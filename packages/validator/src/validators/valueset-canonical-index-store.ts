@@ -62,6 +62,8 @@ type PersistedIndex = {
   opaquePackages: string[];
 };
 
+const MANIFEST_HASH_CONCURRENCY = 32;
+
 /** The manifest identities of every package under the given roots. */
 export async function canonicalIndexFingerprint(
   rootDirectories: readonly string[],
@@ -79,8 +81,12 @@ export async function canonicalIndexFingerprint(
       roots.push({ root, packages });
       continue;
     }
-    for (const name of names) {
-      packages.push({ name, manifestHash: await manifestHash(path.join(root, name)) });
+    for (let offset = 0; offset < names.length; offset += MANIFEST_HASH_CONCURRENCY) {
+      const chunk = names.slice(offset, offset + MANIFEST_HASH_CONCURRENCY);
+      const hashes = await Promise.all(chunk.map(name => manifestHash(path.join(root, name))));
+      for (const [index, name] of chunk.entries()) {
+        packages.push({ name, manifestHash: hashes[index] });
+      }
     }
     roots.push({ root, packages });
   }

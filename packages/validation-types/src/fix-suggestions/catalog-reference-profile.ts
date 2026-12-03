@@ -168,9 +168,14 @@ export const CATALOG_REFERENCE_PROFILE: Record<string, FixSuggestion> = {
         fix: 'Ensure the extension has url and either value[x] or nested extension elements.',
     },
     'profile-extension-modifier-mismatch': {
-        why: 'Modifier extensions must use modifierExtension, not extension.',
-        fix: 'Move this to modifierExtension array, or use a non-modifier extension definition.',
+        why: 'Modifier extensions must use modifierExtension, and regular extensions must use extension.',
+        fix: 'Move a modifier extension to modifierExtension, or move a regular extension to extension.',
         specUrl: 'https://www.hl7.org/fhir/extensibility.html#modifierExtension',
+    },
+    'profile-extension-definition-unavailable': {
+        why: 'The extension StructureDefinition is not available in the loaded packages, so value type, context, and constraints were skipped.',
+        fix: 'Load the corresponding extension package (for example hl7.fhir.uv.xver-r5.r4 for R5-in-R4 cross-version extensions) and re-validate.',
+        specUrl: 'https://www.hl7.org/fhir/versions.html#extensions',
     },
     'profile-extension-value-and-nested': {
         why: 'Extensions cannot have both a value[x] and nested extensions.',

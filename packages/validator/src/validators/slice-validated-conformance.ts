@@ -18,6 +18,7 @@ type ResolvedProfileDefinition = Pick<StructureDefinition, 'type'>
 type ProfileResolverFn = (profileUrl: string) => Promise<ResolvedProfileDefinition | null>;
 
 const GENERIC_TYPES = new Set(['Resource', 'DomainResource']);
+const CONFORMANCE_CONCURRENCY = 16;
 
 /**
  * Places resources by profile discriminator via conformsTo() (ignoring meta.profile),
@@ -84,21 +85,21 @@ export async function prepareValidatedProfileConformance(
       .flatMap(element => [!valuePath || valuePath === '$this' ? element : getValueAtPath(element, valuePath) ?? []].flat())
       .map(value => (resolveStep && referenceResolver ? resolveReferenceTarget(value, referenceResolver) : value))
       .filter((value): value is Record<string, unknown> => isRecord(value) && typeof value.resourceType === 'string');
-    const seenResources = new Set<object>();
-    for (const resource of resources) {
-      if (seenResources.has(resource)) continue;
-      seenResources.add(resource);
-      const verdicts = validatedSlicesByValue.get(resource) ?? new Map<string, boolean>();
-      const evidence = evidenceByValue.get(resource) ?? new Map<string, boolean | undefined>();
-      for (const slice of slices) {
-        const profiles = getTypeSpecsForDiscriminator(slice, specPath)
-          .flatMap(spec => [...(spec.profile ?? []), ...(spec.targetProfile ?? [])]);
-        const verdict = await sliceVerdict(resource, profiles, cachedResolveProfile, cachedConformsTo, requestedFhirVersion);
-        if (verdict.value !== undefined) verdicts.set(verdictKey(slice.sliceName, profiles), verdict.value);
-        evidence.set(verdictKey(slice.sliceName, profiles), verdict.evidence);
-      }
-      if (verdicts.size > 0) validatedSlicesByValue.set(resource, verdicts);
-      evidenceByValue.set(resource, evidence);
+    const uniqueResources = [...new Set(resources)];
+    for (let offset = 0; offset < uniqueResources.length; offset += CONFORMANCE_CONCURRENCY) {
+      await Promise.all(uniqueResources.slice(offset, offset + CONFORMANCE_CONCURRENCY).map(async resource => {
+        const verdicts = validatedSlicesByValue.get(resource) ?? new Map<string, boolean>();
+        const evidence = evidenceByValue.get(resource) ?? new Map<string, boolean | undefined>();
+        for (const slice of slices) {
+          const profiles = getTypeSpecsForDiscriminator(slice, specPath)
+            .flatMap(spec => [...(spec.profile ?? []), ...(spec.targetProfile ?? [])]);
+          const verdict = await sliceVerdict(resource, profiles, cachedResolveProfile, cachedConformsTo, requestedFhirVersion);
+          if (verdict.value !== undefined) verdicts.set(verdictKey(slice.sliceName, profiles), verdict.value);
+          evidence.set(verdictKey(slice.sliceName, profiles), verdict.evidence);
+        }
+        if (verdicts.size > 0) validatedSlicesByValue.set(resource, verdicts);
+        evidenceByValue.set(resource, evidence);
+      }));
     }
   }
   return prepared;

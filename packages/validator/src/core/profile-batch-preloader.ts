@@ -118,7 +118,6 @@ export async function preloadProfiles(
           '[RecordsValidator] Using cached snapshot',
           profileCanonicalMetadata(profileUrl),
         );
-        structureDef.snapshot = cachedSnapshot.snapshot;
       } else {
         if (cachedSnapshot) profileCache.delete(snapshotCacheKey);
         snapshotPromises.push((async () => {

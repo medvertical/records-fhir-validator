@@ -3,6 +3,7 @@ import type { CodeSystem } from './valueset-types.js';
 
 const weights = new WeakMap<object, number>();
 const uncached = new WeakSet<object>();
+const immutableTerminologyObjects = new WeakSet<object>();
 // Complete catalogs can exceed the small-definition budget (LOINC is about
 // 40 MiB by this estimate). Bound admission separately from total retention.
 const MAX_DEFINITION_BYTES = 48 * 1024 * 1024;
@@ -10,13 +11,25 @@ const MAX_CACHE_BYTES = 64 * 1024 * 1024;
 const MAX_NODES = 250_000;
 const MAX_ENTRIES = 64;
 
+export function isImmutableTerminologyObject(value: object): boolean {
+  return immutableTerminologyObjects.has(value);
+}
+
 /** A package decoder owns these JSON objects; callers' mutable definitions stay live. */
 export function prepareDecodedCodeSystem<T>(value: T): T {
-  if (!value || typeof value !== 'object' || types.isProxy(value)
-    || Object.getOwnPropertyDescriptor(value, 'resourceType')?.value !== 'CodeSystem') return value;
+  if (!value || typeof value !== 'object' || types.isProxy(value)) return value;
+  const rt = Object.getOwnPropertyDescriptor(value, 'resourceType')?.value;
+  if (rt !== 'CodeSystem' && rt !== 'ValueSet') return value;
   const graph = inspectMetadata(value, false);
   if (!graph) return value;
   for (const object of graph.objects) Object.freeze(object);
+  immutableTerminologyObjects.add(value);
+  if (rt === 'ValueSet') {
+    const expansion = (value as { expansion?: unknown }).expansion;
+    if (expansion && typeof expansion === 'object' && !Array.isArray(expansion)) {
+      immutableTerminologyObjects.add(expansion);
+    }
+  }
   weights.set(value, graph.weight);
   return value;
 }

@@ -222,6 +222,7 @@ export {
   validateEmptyPrimitives,
   validateIllegalXmlCharacterPrimitives,
   validateNoEmptyArrays,
+  validateNoNullValues,
   validateOrphanPrimitiveSidecars,
   validatePrimitiveSidecarArrayAlignment,
   validateWhitespaceOnlyPrimitives,

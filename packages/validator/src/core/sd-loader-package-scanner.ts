@@ -68,6 +68,7 @@ export async function scanCacheDirectory(
     const walkResult = await walkPackageSource(sourcePath, availableProfiles, {
       packageVersionPins,
       deduplicateEnabled,
+      forceRescan: Boolean(options.indexWriter),
     });
 
     const elapsed = Date.now() - startTime;

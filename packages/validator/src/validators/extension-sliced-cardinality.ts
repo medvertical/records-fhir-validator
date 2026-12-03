@@ -3,7 +3,7 @@ import type { ElementDefinition } from '../core/structure-definition-types.js';
 import { getValidationTargets, type ValidationTarget } from '../business-rules/element-validation-targets.js';
 import { isRecord, resourceTypeOf } from '../core/fhir-resource.js';
 import { resolveFhirSegmentValue } from '../core/fhir-primitive-sidecar.js';
-import { targetMatchesSliceDefinition } from './constraint-slice-targets.js';
+import { createSliceDefinitionMatcher } from './constraint-slice-targets.js';
 import { checkExtensionPathCardinality } from './extension-cardinality-rules.js';
 import { normalizeExtensionUrlForMatching } from './extension-definition-extractor.js';
 import type { ExtensionDefinition } from './extension-types.js';
@@ -51,13 +51,14 @@ export function checkSliceScopedExtensionCardinality(
   const parentPath = elementPath.slice(0, lastDot);
   const leafKey = elementPath.slice(lastDot + 1);
   const parentTargets = getValidationTargets(resource, parentPath);
+  const matchesSlice = createSliceDefinitionMatcher(elements);
   const issues: ValidationIssue[] = [];
 
   for (const [url, definition] of definitions) {
     const ancestors = getParentSliceAncestors(definition, elements);
     for (const parentTarget of parentTargets) {
       if (!isRecord(parentTarget.value)) continue;
-      if (!parentTargetMatchesAncestors(parentTarget, ancestors, elements, resource)) continue;
+      if (!parentTargetMatchesAncestors(parentTarget, ancestors, matchesSlice, resource)) continue;
 
       const count = countExtensionsWithUrl(parentTarget.value, leafKey, url);
       issues.push(...checkExtensionPathCardinality(
@@ -85,7 +86,7 @@ function countExtensionsWithUrl(parentValue: Record<string, unknown>, leafKey: s
 function parentTargetMatchesAncestors(
   parentTarget: ValidationTarget,
   ancestors: ElementDefinition[],
-  elements: ElementDefinition[],
+  matchesSlice: ReturnType<typeof createSliceDefinitionMatcher>,
   resource: unknown,
 ): boolean {
   return ancestors.every(slice => {
@@ -94,7 +95,7 @@ function parentTargetMatchesAncestors(
       parentTarget.fullPath.startsWith(`${candidate.fullPath}.`),
     );
     return ancestorTargets.some(target =>
-      targetMatchesSliceDefinition(target.value, slice, elements, { resource, target }),
+      matchesSlice(target.value, slice, { resource, target }),
     );
   });
 }

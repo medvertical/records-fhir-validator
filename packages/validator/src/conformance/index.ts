@@ -11,6 +11,7 @@ export type { RecordsValidatorConfig, ValidationContext } from '../core/validato
 export {
   fromOperationOutcome,
   issueToOperationOutcomeIssue,
+  mapToHl7IssueType,
   toOperationOutcome,
 } from '../core/operation-outcome-converter.js';
 export type {
@@ -30,6 +31,7 @@ export type {
 export { setEngineLogger } from '../logger.js';
 export type { EngineLogger } from '../logger.js';
 export type {
+  EngineValidationSettings,
   ValidationIssue,
   ValidationSettings,
 } from '@records-fhir/validation-types';

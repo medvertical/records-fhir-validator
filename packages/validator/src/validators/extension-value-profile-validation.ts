@@ -50,6 +50,17 @@ export async function validateExtensionValueElements({
   if (valueElements.length === 0) return issues;
 
   if (valueKeys.length === 0) {
+    const sidecarValueKeys = Object.keys(extension).filter((key) => /^_value[A-Z]/.test(key));
+    for (const sidecarKey of sidecarValueKeys) {
+      const inferredType = sidecarKey.slice('_value'.length);
+      const typedElement = valueElements.find(element => element.max !== '0'
+        && (element.type ?? []).some(type => type.code.toLowerCase() === inferredType.toLowerCase()));
+      if (!typedElement) {
+        const wrongType = wrongValueTypeIssue(extension.url, valueElements, inferredType, path, profileUrl, context);
+        if (wrongType) issues.push(wrongType);
+      }
+    }
+    if (issues.length > 0) return issues;
     const requiredElement = valueElements.find((el) => (el.min ?? 0) > 0);
     // A primitive value[x] present only through its underscore sidecar
     // (e.g. `_valueString` carrying a cqf-expression) still satisfies min=1.
@@ -66,47 +77,51 @@ export async function validateExtensionValueElements({
     return issues;
   }
 
-  const valueKey = valueKeys[0];
-  const value = extension[valueKey];
-  const inferredType = valueKey.slice('value'.length);
-  const typedElement = valueElements.find(element => element.max !== '0'
-    && (element.type ?? []).some(type => type.code.toLowerCase() === inferredType.toLowerCase()));
-  if (!typedElement) {
-    const wrongType = wrongValueTypeIssue(extension.url, valueElements, inferredType, path, profileUrl, context);
-    if (wrongType) return [wrongType];
-  }
-  const matchingElement = typedElement ?? valueElements[0];
+  for (const valueKey of valueKeys) {
+    const value = extension[valueKey];
+    const inferredType = valueKey.slice('value'.length);
+    const typedElement = valueElements.find(element => element.max !== '0'
+      && (element.type ?? []).some(type => type.code.toLowerCase() === inferredType.toLowerCase()));
+    if (!typedElement) {
+      const wrongType = wrongValueTypeIssue(extension.url, valueElements, inferredType, path, profileUrl, context);
+      if (wrongType) {
+        issues.push(wrongType);
+        continue;
+      }
+    }
+    const matchingElement = typedElement ?? valueElements[0];
 
-  issues.push(...await typeValidator.validate(
-    value,
-    matchingElement.type || [],
-    `${path}.${valueKey}`,
-    profileUrl,
-    context.fhirVersion,
-  ));
-  issues.push(...elementRulesValidator.validate(
-    value,
-    matchingElement,
-    `${path}.${valueKey}`,
-    profileUrl,
-  ));
-  if (matchingElement.binding) {
-    const pinBinding = valueSetValidator.pinBindingToProfile?.bind(valueSetValidator) ?? pinBindingToDependencyPins;
-    const binding = definition
-      ? await pinBinding(matchingElement.binding, definition, context.fhirVersion)
-        .catch(() => matchingElement.binding)
-      : matchingElement.binding;
-    issues.push(...await valueSetValidator.validateBinding(
+    issues.push(...await typeValidator.validate(
       value,
-      binding,
+      matchingElement.type || [],
       `${path}.${valueKey}`,
-      { fhirVersion: context.fhirVersion, profileUrl },
+      profileUrl,
+      context.fhirVersion,
     ));
-  }
-  if (valueKey === 'valueReference' && sdLoader) {
-    issues.push(...await validateExtensionReferenceTargets(
-      value, matchingElement, `${path}.value.ofType(Reference)`, profileUrl, context, sdLoader, definition,
+    issues.push(...elementRulesValidator.validate(
+      value,
+      matchingElement,
+      `${path}.${valueKey}`,
+      profileUrl,
     ));
+    if (matchingElement.binding) {
+      const pinBinding = valueSetValidator.pinBindingToProfile?.bind(valueSetValidator) ?? pinBindingToDependencyPins;
+      const binding = definition
+        ? await pinBinding(matchingElement.binding, definition, context.fhirVersion)
+          .catch(() => matchingElement.binding)
+        : matchingElement.binding;
+      issues.push(...await valueSetValidator.validateBinding(
+        value,
+        binding,
+        `${path}.${valueKey}`,
+        { fhirVersion: context.fhirVersion, profileUrl },
+      ));
+    }
+    if (valueKey === 'valueReference' && sdLoader) {
+      issues.push(...await validateExtensionReferenceTargets(
+        value, matchingElement, `${path}.value.ofType(Reference)`, profileUrl, context, sdLoader, definition,
+      ));
+    }
   }
   return issues;
 }

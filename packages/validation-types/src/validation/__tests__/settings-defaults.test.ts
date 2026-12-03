@@ -9,10 +9,11 @@ import {
 import { parseSettings } from '../settings-schema';
 
 describe('validation settings defaults', () => {
-  it.each(['R4', 'R5', 'R6'] as const)('starts %s without domain package pins or HAPI IG assignments', version => {
+  it.each(['R4', 'R5', 'R6'] as const)('starts %s without domain package pins', version => {
     const settings = getDefaultValidationSettingsForVersion(version);
     expect(settings.packageDownload?.pinnedVersions).toEqual({});
-    expect(settings.hapiConfig?.igPackages).toEqual([]);
+    expect('hapiConfig' in settings).toBe(false);
+    expect('listViewPollingInterval' in settings).toBe(false);
   });
   it('includes Bundle in default R4 and R5 validation resource types', () => {
     expect(R4_DEFAULT_INCLUDED_RESOURCE_TYPES).toContain('Bundle');
@@ -101,32 +102,12 @@ describe('validation settings defaults', () => {
     ]));
   });
 
-  it('preserves optional workspace template edition in parsed settings', () => {
-    const defaults = getDefaultValidationSettingsForVersion('R4');
-    const parsed = parseSettings({
-      ...defaults,
-      packageDownload: {
-        ...defaults.packageDownload!,
-        workspaceTemplates: [{
-          id: 'isik',
-          revision: '2026-11-08.1',
-          edition: 'stage-6',
-          modules: [],
-          packages: { 'de.gematik.isik': '6.0.0' },
-        }],
-      },
-    });
-
-    expect(parsed.packageDownload?.workspaceTemplates?.[0]?.edition).toBe('stage-6');
-  });
-
   it('uses high-throughput performance defaults consistently across R4, R5, and limits', () => {
     expect(PERFORMANCE_LIMITS.maxConcurrent.default).toBe(12);
     expect(PERFORMANCE_LIMITS.batchSize.default).toBe(100);
     expect(getDefaultPerformanceSettings()).toEqual({
       maxConcurrent: 12,
       batchSize: 100,
-      enableDeltaSearch: true,
     });
     expect(getDefaultValidationSettingsForVersion('R4').performance).toEqual(getDefaultPerformanceSettings());
     expect(getDefaultValidationSettingsForVersion('R5').performance).toEqual(getDefaultPerformanceSettings());

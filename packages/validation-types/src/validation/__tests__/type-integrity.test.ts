@@ -151,7 +151,6 @@ describe('Type Integrity - DTO Serialization', () => {
           invariant: { enabled: true, severity: 'error' },
           custom_rule: { enabled: true, severity: 'error' },
           metadata: { enabled: true, severity: 'error' },
-          anomaly: { enabled: true, severity: 'info' }
         },
         performance: {
           maxConcurrent: 10,
@@ -184,7 +183,6 @@ describe('Type Integrity - DTO Serialization', () => {
           invariant: { enabled: true, severity: 'inherit' },
           custom_rule: { enabled: true, severity: 'inherit' },
           metadata: { enabled: true, severity: 'inherit' },
-          anomaly: { enabled: true, severity: 'inherit' }
         },
         performance: {
           maxConcurrent: 5,
@@ -445,7 +443,6 @@ describe('Type Integrity - DTO Serialization', () => {
           invariant: { enabled: true, severity: 'error' },
           custom_rule: { enabled: true, severity: 'error' },
           metadata: { enabled: true, severity: 'error' },
-          anomaly: { enabled: true, severity: 'info' }
         },
         performance: {
           maxConcurrent: 10,

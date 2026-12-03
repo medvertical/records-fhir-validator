@@ -26,15 +26,25 @@ import {
 // run deep (eCR: Composition → Encounter → PractitionerRole → Practitioner).
 const CONFORMANCE_MAX_DEPTH = 5;
 
-const REUSABLE_CONFORMANCE_ASPECTS = new Set([
-  'structural',
-  'profile',
-  'reference',
-  'invariant',
-  'terminology',
-  'metadata',
-  'custom_rule',
-]);
+const bundleEntryResourceCache = new WeakMap<object, WeakSet<object>>();
+
+function isBundleEntryResource(bundle: Record<string, unknown> | undefined, resource: Record<string, unknown>): boolean {
+  if (!bundle || bundle.resourceType !== 'Bundle') return false;
+  let cached = bundleEntryResourceCache.get(bundle);
+  if (!cached) {
+    cached = new WeakSet<object>();
+    if (Array.isArray(bundle.entry)) {
+      for (const entry of bundle.entry) {
+        const res = entry && typeof entry === 'object' ? (entry as { resource?: unknown }).resource : undefined;
+        if (res && typeof res === 'object') cached.add(res);
+      }
+    }
+    bundleEntryResourceCache.set(bundle, cached);
+  }
+  return cached.has(resource);
+}
+
+const REUSABLE_CONFORMANCE_ASPECTS = new Set(['structural', 'profile', 'reference', 'invariant', 'terminology', 'metadata', 'custom_rule']);
 
 export function createOfflineProfileConformanceReuse(inputs: {
   hasLiveInputs: boolean;
@@ -179,6 +189,9 @@ async function evaluateProfileConformance(
   recordFailures: (issues: ValidationIssue[]) => void,
 ): Promise<boolean | undefined> {
   const terminologySnapshotSha256 = scope.sdLoader.getProfileResolutionContext?.()?.terminologySnapshotSha256;
+  const effectiveContainingResource = isBundleEntryResource(scope.enclosingBundle, resource)
+    ? undefined
+    : scope.containingResource;
   const question = scope.reuse && sourceKey
     ? scope.reuse.question({
       profileKey: terminologySnapshotSha256
@@ -186,7 +199,7 @@ async function evaluateProfileConformance(
         : JSON.stringify([profileUrl, sourceKey]),
       fhirVersion: scope.fhirVersion,
       recursionDepth: scope.recursionDepth, resource, enclosingBundle: scope.enclosingBundle,
-      containingResource: scope.containingResource, settings: scope.settings,
+      containingResource: effectiveContainingResource, settings: scope.settings,
       currentOwner: () => scope.sdLoader.getDependencyCaptureScope(),
     })
     : undefined;
@@ -195,67 +208,80 @@ async function evaluateProfileConformance(
     if (question.failureIssues?.length) recordFailures(question.failureIssues);
     return question.completed;
   }
+  if (question?.waitForPending) {
+    const settled = await question.waitForPending();
+    if (settled !== undefined) {
+      scope.throwIfStopped?.();
+      if (settled.failureIssues?.length) recordFailures(settled.failureIssues);
+      return settled.completed;
+    }
+  }
   const evaluate = () => withSelectedProfileDefinition(profile, scope.fhirVersion, () => scope.validateOne(
     resource, profileUrl, scope.fhirVersion,
     scope.recursionDepth + 1, scope.enclosingBundle,
-    false, scope.containingResource, true,
+    false, effectiveContainingResource, true,
   ), sourceKey);
   let result: Awaited<ReturnType<ValidateOneFn>>;
   let remember: ((verdict: boolean, failureIssues: ValidationIssue[]) => void) | undefined;
+  let finish: (() => void) | undefined;
   try {
-    if (question) ({ result, remember } = await question.observe(evaluate));
-    else result = await evaluate();
-  } catch (error: unknown) {
-    return reportProfileConformanceFailure(scope, profileUrl, error, 'profile-evaluation-error');
-  }
-  const incomplete = result.aspects.length === 0 || result.aspects.some(aspect =>
-    (aspect.isValid === false && !aspect.issues.some(isBlockingError))
-    || aspect.issues.some(isIncompleteConformanceIssue)
-    || conformanceEvidenceIssues(aspect).some(isIncompleteConformanceIssue));
-  const provedFailures = result.aspects.flatMap(aspect => aspect.issues).filter(issue =>
-    isBlockingError(issue) && !isIncompleteConformanceIssue(issue));
-  if (provedFailures.length) recordFailures(provedFailures);
-  if (incomplete) {
-    for (const aspect of result.aspects) {
-      for (const issue of conformanceEvidenceIssues(aspect)) {
-        if (issue.code === 'profile-reference-unavailable') scope.onIncomplete?.(issue);
-      }
-      if (aspect.evidenceIssues) {
-        for (const issue of aspect.issues) {
-          if (issue.code === 'profile-reference-unavailable' && isExcludedByModulePolicy(issue)) {
-            scope.onIncomplete?.(issue);
+    try {
+      if (question) ({ result, remember, finish } = await question.observe(evaluate));
+      else result = await evaluate();
+    } catch (error: unknown) {
+      return reportProfileConformanceFailure(scope, profileUrl, error, 'profile-evaluation-error');
+    }
+    const incomplete = result.aspects.length === 0 || result.aspects.some(aspect =>
+      (aspect.isValid === false && !aspect.issues.some(isBlockingError))
+      || aspect.issues.some(isIncompleteConformanceIssue)
+      || conformanceEvidenceIssues(aspect).some(isIncompleteConformanceIssue));
+    const provedFailures = result.aspects.flatMap(aspect => aspect.issues).filter(issue =>
+      isBlockingError(issue) && !isIncompleteConformanceIssue(issue));
+    if (provedFailures.length) recordFailures(provedFailures);
+    if (incomplete) {
+      for (const aspect of result.aspects) {
+        for (const issue of conformanceEvidenceIssues(aspect)) {
+          if (issue.code === 'profile-reference-unavailable') scope.onIncomplete?.(issue);
+        }
+        if (aspect.evidenceIssues) {
+          for (const issue of aspect.issues) {
+            if (issue.code === 'profile-reference-unavailable' && isExcludedByModulePolicy(issue)) {
+              scope.onIncomplete?.(issue);
+            }
           }
         }
       }
+      const operationalFailure = result.aspects.some(aspect =>
+        [...aspect.issues, ...conformanceEvidenceIssues(aspect)].some(issue =>
+          ['internal-error', 'validation-error'].includes(issue.code ?? '')));
+      const createIncompleteIssue = operationalFailure ? createValidationErrorIssue : createValidationInfoIssue;
+      scope.onIncomplete?.(createIncompleteIssue(
+        'profile', operationalFailure ? 'validation-error' : 'profile-conformance-incomplete',
+        'Profile conformance validation could not be completed.',
+        { validationComplete: false, profile: profileUrl,
+          rootCauses: [...new Set(result.aspects.flatMap(aspect =>
+            [...conformanceEvidenceIssues(aspect), ...aspect.issues]
+              .filter(isIncompleteConformanceIssue)
+              .flatMap(conformanceRootCauses)))].slice(0, 32),
+          causes: [...new Set(result.aspects.flatMap(aspect =>
+            [...conformanceEvidenceIssues(aspect), ...aspect.issues.filter(isIncompleteConformanceIssue)]
+              .map(issue => issue.code)
+              .filter(Boolean)))],
+        },
+      ));
+      // An unavailable dependency cannot overturn an independently proved failure.
+      return provedFailures.length > 0 ? false : undefined;
     }
-    const operationalFailure = result.aspects.some(aspect =>
-      [...aspect.issues, ...conformanceEvidenceIssues(aspect)].some(issue =>
-        ['internal-error', 'validation-error'].includes(issue.code ?? '')));
-    const createIncompleteIssue = operationalFailure ? createValidationErrorIssue : createValidationInfoIssue;
-    scope.onIncomplete?.(createIncompleteIssue(
-      'profile', operationalFailure ? 'validation-error' : 'profile-conformance-incomplete',
-      'Profile conformance validation could not be completed.',
-      { validationComplete: false, profile: profileUrl,
-        rootCauses: [...new Set(result.aspects.flatMap(aspect =>
-          [...conformanceEvidenceIssues(aspect), ...aspect.issues]
-            .filter(isIncompleteConformanceIssue)
-            .flatMap(conformanceRootCauses)))].slice(0, 32),
-        causes: [...new Set(result.aspects.flatMap(aspect =>
-          [...conformanceEvidenceIssues(aspect), ...aspect.issues.filter(isIncompleteConformanceIssue)]
-            .map(issue => issue.code)
-            .filter(Boolean)))],
-      },
-    ));
-    // An unavailable dependency cannot overturn an independently proved failure.
-    return provedFailures.length > 0 ? false : undefined;
+    const verdict = !result.aspects.some(aspect => aspect.issues.some(isBlockingError));
+    if (remember && !result.aspects.some(aspect =>
+      aspect.issues.some(isNonBlockingTerminology)
+      || conformanceEvidenceIssues(aspect).some(isNonBlockingTerminology))) {
+      remember(verdict, provedFailures);
+    }
+    return verdict;
+  } finally {
+    finish?.();
   }
-  const verdict = !result.aspects.some(aspect => aspect.issues.some(isBlockingError));
-  if (remember && !result.aspects.some(aspect =>
-    aspect.issues.some(isNonBlockingTerminology)
-    || conformanceEvidenceIssues(aspect).some(isNonBlockingTerminology))) {
-    remember(verdict, provedFailures);
-  }
-  return verdict;
 }
 
 function isBlockingError(issue: ValidationIssue): boolean {

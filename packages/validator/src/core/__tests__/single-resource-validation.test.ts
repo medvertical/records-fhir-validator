@@ -60,7 +60,6 @@ function settings(overrides: Record<string, unknown> = {}) {
       invariant: { enabled: true, severity: 'inherit' },
       custom_rule: { enabled: true, severity: 'inherit' },
       metadata: { enabled: true, severity: 'inherit' },
-      anomaly: { enabled: true, severity: 'inherit' },
     },
     ...overrides,
   };
@@ -114,7 +113,6 @@ describe('single-resource aspect settings policy', () => {
         invariant: { enabled: false, severity: 'inherit' },
         custom_rule: { enabled: false, severity: 'inherit' },
         metadata: { enabled: false, severity: 'inherit' },
-        anomaly: { enabled: false, severity: 'inherit' },
       },
     });
 
@@ -146,7 +144,6 @@ describe('single-resource aspect settings policy', () => {
         invariant: { enabled: true, severity: 'inherit' },
         custom_rule: { enabled: false, severity: 'inherit' },
         metadata: { enabled: false, severity: 'inherit' },
-        anomaly: { enabled: false, severity: 'inherit' },
       },
     });
 

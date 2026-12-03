@@ -273,10 +273,12 @@ export const MessageTemplates: Partial<Record<ValidationCode, string>> = {
         "Extension url '{url}' is not valid (invalid Version '{version}')",
     'profile-extension-not-found':
         "The extension {url} could not be found so is not allowed here; verify its StructureDefinition or package availability",
+    'profile-extension-definition-unavailable':
+        "The definition of {extensionType} '{url}' could not be loaded; its value type, context, and constraints were not validated.",
     'profile-extension-not-in-profile':
         "Extension '{url}' is not defined in the profile",
     'profile-extension-modifier-mismatch':
-        "Extension '{url}' is used as modifierExtension but not declared as modifier",
+        "The Extension '{url}' must not be used as a modifierExtension (it's a regular extension)",
     'profile-extension-no-value':
         "Extension '{url}' must have either a value or nested extensions",
     'profile-extension-value-and-nested':

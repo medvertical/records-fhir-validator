@@ -5,13 +5,19 @@ import { compareVersions, parsePackageName } from './sd-loader-package-scanner.j
 import { canonicalVersionMatches, isPartialCanonicalVersion, matchesRequestedFhirVersion, type FhirVersionFamily } from './sd-loader-version-utils.js';
 import {
   addProfileToIndex,
-  loadCanonicalUrlsFromPackageIndex,
   readProfileFileResult,
   type IndexedProfile,
   type PackageProfileIndex,
 } from './sd-loader-package-profile-reader.js';
 import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
 import { VerifiedLocalProfileCache } from './sd-loader-verified-local-cache.js';
+import {
+  clearSharedCanonicalDirectoryCaches,
+  currentPackageCanonicalSignature,
+  invalidateSharedCanonicalDirectory,
+  packageDirectorySignature,
+  readPackageCanonicalFilenames,
+} from './sd-loader-package-directory-index.js';
 
 export type { IndexedProfile, PackageProfileIndex } from './sd-loader-package-profile-reader.js';
 
@@ -20,25 +26,15 @@ type CachedPackageProfileIndex = {
   promise: Promise<PackageProfileIndex>;
 };
 
-type CachedPackageCanonicalIndex = {
-  signature: string;
-  /** Canonical URL to the package files that declare it, or null without an index. */
-  promise: Promise<Map<string, string[]> | null>;
-};
+const MAX_PACKAGE_PROFILE_INDEX_ENTRIES = 1024;
+const PROFILE_INDEX_BUILD_CONCURRENCY = 16;
 
-const MAX_PACKAGE_PROFILE_INDEX_ENTRIES = 256;
-const MAX_SHARED_CANONICAL_INDEX_ENTRIES = 1024;
-const MAX_PACKAGE_INDEX_BYTES = 8 * 1024 * 1024;
-
-const sharedCanonicalIndexes = new BoundedLruCache<string, CachedPackageCanonicalIndex>(
-  MAX_SHARED_CANONICAL_INDEX_ENTRIES,
-);
 const sharedVerifiedLocalProfiles = new VerifiedLocalProfileCache(packageDirectory => {
-  sharedCanonicalIndexes.delete(path.join(packageDirectory, '.index.json'));
+  invalidateSharedCanonicalDirectory(packageDirectory);
 });
 
 export function clearSharedPackageProfileIndexCaches(): void {
-  sharedCanonicalIndexes.clear();
+  clearSharedCanonicalDirectoryCaches();
   sharedVerifiedLocalProfiles.clear();
 }
 
@@ -80,26 +76,16 @@ export class PackageProfileIndexCache {
   }
 
   private async canonicalFilenames(packagePath: string): Promise<Map<string, string[]> | null> {
-    return preparedPackageCatalog(`index:${path.resolve(packagePath)}`, () => this.readCanonicalFilenames(packagePath));
-  }
-
-  private async readCanonicalFilenames(packagePath: string): Promise<Map<string, string[]> | null> {
-    const indexPath = path.join(packagePath, '.index.json');
-    let signature: string;
-    try {
-      const stats = await fs.stat(indexPath, { bigint: true });
-      if (!stats.isFile() || stats.size > BigInt(MAX_PACKAGE_INDEX_BYTES)) return null;
-      signature = `${stats.dev}:${stats.ino}:${stats.mtimeNs}:${stats.ctimeNs}:${stats.size}`;
-    } catch {
-      return null;
-    }
-
-    let cached = sharedCanonicalIndexes.get(indexPath);
-    if (cached?.signature !== signature) {
-      cached = { signature, promise: loadCanonicalUrlsFromPackageIndex(indexPath) };
-      sharedCanonicalIndexes.set(indexPath, cached);
-    }
-    return cached.promise;
+    const resolved = path.resolve(packagePath);
+    const entry = await preparedPackageCatalog(
+      `index:${resolved}`,
+      () => readPackageCanonicalFilenames(packagePath),
+      {
+        fingerprint: value => value?.signature,
+        verifyFingerprint: () => currentPackageCanonicalSignature(packagePath),
+      },
+    );
+    return entry?.urls ?? null;
   }
 
   async loadProfileIndex(
@@ -129,7 +115,7 @@ export class PackageProfileIndexCache {
 
   invalidateDirectory(packageDirectory: string): void {
     this.profileIndexes.delete(packageDirectory);
-    sharedCanonicalIndexes.delete(path.join(packageDirectory, '.index.json'));
+    invalidateSharedCanonicalDirectory(packageDirectory);
   }
 
   clear(): void {
@@ -252,28 +238,24 @@ async function buildPackageProfileIndex(
   };
   const preferredFile = `StructureDefinition-${preferredResourceType}.json`;
   const jsonFiles = (await fs.readdir(packagePath))
-    .filter(file => file.endsWith('.json'))
+    .filter(file => file.endsWith('.json') && !file.startsWith('.') && file !== 'package.json')
     .sort((left, right) => {
       if (left === preferredFile) return -1;
       if (right === preferredFile) return 1;
       return left.localeCompare(right);
     });
 
-  for (const file of jsonFiles) {
-    const result = await readProfileFileResult(packagePath, file);
-    if (result.status === 'read') addProfileToIndex(index, result.profile, packageName, file, result.sha256);
+  for (let offset = 0; offset < jsonFiles.length; offset += PROFILE_INDEX_BUILD_CONCURRENCY) {
+    const chunk = jsonFiles.slice(offset, offset + PROFILE_INDEX_BUILD_CONCURRENCY);
+    const reads = await Promise.all(
+      chunk.map(async file => ({ file, result: await readProfileFileResult(packagePath, file) })),
+    );
+    for (const { file, result } of reads) {
+      if (result.status === 'read') addProfileToIndex(index, result.profile, packageName, file, result.sha256);
+    }
   }
   return index;
 }
-
-async function packageDirectorySignature(packagePath: string): Promise<string> {
-  const stats = await fs.stat(packagePath, { bigint: true });
-  return `${stats.dev}:${stats.ino}:${stats.mtimeNs}:${stats.ctimeNs}:${stats.size}`;
-}
-
-
-
-
 
 function isPreReleaseVersion(version: string | undefined): boolean {
   return typeof version === 'string' && version.includes('-');

@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 import { isProxy } from 'node:util/types';
 import { numberSource } from '../input/number-source.js';
 
-const MAX_INPUT_NODES = 2048;
-const MAX_INPUT_CHARACTERS = 65_536;
+const MAX_INPUT_NODES = 32_768;
+const MAX_INPUT_CHARACTERS = 2_097_152;
 
 /** Fingerprint only bounded JSON inputs, including the source spelling of decimals. */
 export function profileConformanceInputKey(inputs: readonly unknown[]): string | undefined {

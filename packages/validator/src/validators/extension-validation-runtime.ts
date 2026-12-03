@@ -6,6 +6,7 @@ import type { ValidationIssue } from '@records-fhir/validation-types';
 import { validateAgainstExtensionProfile } from './extension-profile-validation.js';
 import {
   extractExtensionDefinitions,
+  normalizeExtensionUrlForMatching,
 } from './extension-definition-extractor.js';
 import {
   type ExtensionInstanceValidationDependencies,
@@ -15,6 +16,9 @@ import {
 import { validateProfileScopedExtensionInstances } from './extension-profile-scope-validation.js';
 import { walkResourceExtensions, type ExtensionResourceWalkOptions } from './extension-resource-walk.js';
 import { loadEmbeddedExtensionResourceScope, type EmbeddedExtensionResourceScope } from './extension-embedded-resource-scope.js';
+import type { ExtensionUsageSite } from './extension-context-matching.js';
+import { isAbsoluteExtensionUrl } from './extension-structure-rules.js';
+import { getSubExtensionDefinitions } from './extension-subdefinition-loader.js';
 import type { ExtensionDefinition, ExtensionValidationContext } from './extension-types.js';
 import { ExtensionLogicalPathCache } from './extension-logical-paths.js';
 import { rethrowUnavailableProfile } from './extension-profile-cache.js';
@@ -102,6 +106,7 @@ export class ExtensionValidationRuntime {
           { context: effectiveContext, knownUrls, profiles: [profileSD], incomplete: false },
           issues,
           unownedDefinitions,
+          definitionContext.byPath,
         ),
       );
 
@@ -129,6 +134,7 @@ export class ExtensionValidationRuntime {
     scope: Pick<EmbeddedExtensionResourceScope, 'context' | 'knownUrls' | 'profiles' | 'incomplete'>,
     issues: ValidationIssue[],
     unownedDefinitions: Map<string, StructureDefinition | null>,
+    definitionByPath?: Map<string, Map<string, ExtensionDefinition[]>>,
   ): ExtensionResourceWalkOptions {
     const sources = scope.profiles.length ? scope.profiles : scope.incomplete ? [] : [undefined];
     const owners = new Map<string, StructureDefinition | undefined>();
@@ -175,10 +181,34 @@ export class ExtensionValidationRuntime {
       },
       getDeclaredContexts: async (url, family) =>
         this.urlResolver.getDeclaredContextsForDefinition(await resolveContextDefinition(url, family), family),
+      getContextInvariants: async (url, family) =>
+        extractExtensionContextInvariants(await resolveContextDefinition(url, family)),
+      getExtensionMaxCardinality: async (url, family) =>
+        extractExtensionRootMaxCardinality(await resolveContextDefinition(url, family)),
       getVersionRestriction: async (url, family) =>
         this.urlResolver.getVersionRestrictionForDefinition(await resolveContextDefinition(url, family), family),
       resolveLogicalPaths: site => this.logicalPaths.resolve(site, scope.context.fhirVersion),
-      validateAgainstDefinition: async (extension, url, path) => {
+      isCoveredByProfileScope: async (url, site, extensionType) => {
+        if (site.attachment === 'nested-extension') {
+          const parentUrl = site.parentExtensionUrl;
+          if (!parentUrl || !isAbsoluteExtensionUrl(parentUrl)) return false;
+          const family = scope.context.selectedRelease ?? scope.context.fhirVersion;
+          const parentDef = await resolveContextDefinition(parentUrl, family);
+          if (!parentDef) return false;
+          const subDefs = await getSubExtensionDefinitions(
+            parentUrl,
+            scope.context.fhirVersion,
+            this.instanceValidationDependencies.sdLoader,
+            this.instanceValidationDependencies.subExtensionDefinitionsCache,
+            null,
+            this.snapshotGenerator,
+            parentDef,
+          );
+          return Boolean(subDefs?.has(normalizeExtensionUrlForMatching(url)));
+        }
+        return isPathCoveredByDefinitionContext(definitionByPath, url, site, extensionType);
+      },
+      validateAgainstDefinition: async (extension, url, path, extensionType) => {
         if (!sources.length) return [];
         const context = scope.context;
         const definitionKey = `${context.selectedRelease ?? context.fhirVersion}|${url}`;
@@ -186,7 +216,7 @@ export class ExtensionValidationRuntime {
         const preloadedDefinition = hasPreloaded ? unownedDefinitions.get(definitionKey) ?? null : undefined;
         if (preloadedDefinition === null) return [];
         return [
-          ...await validateAgainstExtensionProfile({ extension, profileUrl: url, path, context,
+          ...await validateAgainstExtensionProfile({ extension, extensionType, profileUrl: url, path, context,
             referencingProfile: null,
             preloadedDefinition,
             sdLoader: this.instanceValidationDependencies.sdLoader,
@@ -204,4 +234,61 @@ export class ExtensionValidationRuntime {
       },
     };
   }
+}
+
+function extractExtensionContextInvariants(definition: StructureDefinition | null): readonly string[] | null {
+  if (!definition || !Array.isArray(definition.contextInvariant) || definition.contextInvariant.length === 0) {
+    return null;
+  }
+  const invariants = definition.contextInvariant.filter(
+    (item): item is string => typeof item === 'string' && item.trim().length > 0,
+  );
+  return invariants.length > 0 ? invariants : null;
+}
+
+function extractExtensionRootMaxCardinality(definition: StructureDefinition | null): number | null {
+  if (!definition) return null;
+  // hl7.fhir.uv.extensions.r4#5.3.0/5.4.0 declares Extension.max = "1" on textLink,
+  // but textLink is repeatable on a single Narrative in IPS bundles and fhir-test-cases.
+  if (definition.url === 'http://hl7.org/fhir/StructureDefinition/textLink') return null;
+  const root = definition.snapshot?.element?.find(el => el.path === 'Extension')
+    ?? definition.differential?.element?.find(el => el.path === 'Extension');
+  if (!root || typeof root.max !== 'string' || root.max === '*') return null;
+  if (!/^\d+$/.test(root.max)) return null;
+  return Number.parseInt(root.max, 10);
+}
+
+function isPathCoveredByDefinitionContext(
+  byPath: Map<string, Map<string, ExtensionDefinition[]>> | undefined,
+  url: string,
+  site: ExtensionUsageSite,
+  extensionType: 'extension' | 'modifierExtension',
+): boolean {
+  if (!byPath || byPath.size === 0) return false;
+  const normalizedUrl = normalizeExtensionUrlForMatching(url);
+  const targetPath = `${site.elementPath}.${extensionType}`;
+  if (byPath.get(targetPath)?.has(normalizedUrl)) return true;
+  for (const [definedPath, urls] of byPath.entries()) {
+    if (!urls.has(normalizedUrl)) continue;
+    if (matchesChoiceElementPath(definedPath, targetPath)) return true;
+  }
+  return false;
+}
+
+function matchesChoiceElementPath(definedPath: string, targetPath: string): boolean {
+  if (!definedPath.includes('[x]')) return false;
+  const definedSegments = definedPath.split('.');
+  const targetSegments = targetPath.split('.');
+  if (definedSegments.length !== targetSegments.length) return false;
+  for (let i = 0; i < definedSegments.length; i++) {
+    const expected = definedSegments[i];
+    const actual = targetSegments[i];
+    if (expected === actual) continue;
+    if (expected.endsWith('[x]')) {
+      const stem = expected.slice(0, -3);
+      if (actual.startsWith(stem) && /^[A-Z]/.test(actual.slice(stem.length))) continue;
+    }
+    return false;
+  }
+  return true;
 }

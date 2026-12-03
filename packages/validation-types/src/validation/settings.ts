@@ -54,18 +54,24 @@ export type ProfileSourcesConfig = import('./settings-schema.js').ProfileSources
 // ============================================================================
 
 /**
- * Canonical validation settings type, derived from the runtime Zod schema.
+ * Canonical engine validation settings type, derived from the runtime Zod schema.
  */
-export type ValidationSettings = import('./settings-schema.js').ValidationSettingsZod;
+export type EngineValidationSettings = import('./settings-schema.js').EngineValidationSettingsZod;
+
+/** @deprecated Use EngineValidationSettings (or Records' app ValidationSettings). */
+export type ValidationSettings = EngineValidationSettings;
 
 // ============================================================================
 // Settings Update and Validation
 // ============================================================================
 
 /**
- * Deep-partial update type, derived from the canonical runtime schema.
+ * Deep-partial update type, derived from the canonical engine runtime schema.
  */
-export type ValidationSettingsUpdate = import('./settings-schema.js').ValidationSettingsUpdateZod;
+export type EngineValidationSettingsUpdate = import('./settings-schema.js').EngineValidationSettingsUpdateZod;
+
+/** @deprecated Use EngineValidationSettingsUpdate (or Records' app ValidationSettingsUpdate). */
+export type ValidationSettingsUpdate = EngineValidationSettingsUpdate;
 
 /**
  * Validation result for settings validation

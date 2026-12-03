@@ -32,7 +32,11 @@ export type {
  * would publish a second public name for types that are already public from
  * the other package.
  */
-export type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
+export type {
+  EngineValidationSettings,
+  ValidationIssue,
+  ValidationSettings,
+} from '@records-fhir/validation-types';
 
 export { resolveFhirReleaseContext, toInternalFhirVersion } from './public-validation-api.js';
 export type {
@@ -82,6 +86,7 @@ export {
 } from './validators/terminology-http-transport.js';
 export type {
   TerminologyProvider,
+  TerminologyProviderContext,
   TerminologyProviderExpansionResult,
   TerminologyProviderExpandValueSetRequest,
   TerminologyProviderSubsumesRequest,

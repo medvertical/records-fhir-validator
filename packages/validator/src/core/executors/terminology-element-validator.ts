@@ -46,6 +46,24 @@ interface TerminologyElementValidationDeps {
   ucumVersion?: string;
 }
 
+const TARGET_VALIDATION_CONCURRENCY = 8;
+
+async function runChunked<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T) => Promise<R[]>,
+): Promise<R[]> {
+  if (items.length <= 1) {
+    return items.length === 1 ? fn(items[0]) : [];
+  }
+  const results: R[] = [];
+  for (let offset = 0; offset < items.length; offset += concurrency) {
+    const chunkResults = await Promise.all(items.slice(offset, offset + concurrency).map(fn));
+    for (const chunk of chunkResults) results.push(...chunk);
+  }
+  return results;
+}
+
 export async function validateTerminologyElement(
   params: TerminologyElementValidationParams,
   deps: TerminologyElementValidationDeps,
@@ -67,47 +85,43 @@ export async function validateTerminologyElement(
     const targets = getValidationTargets(resource, path).filter(
       (target) => target.value !== null && target.value !== undefined,
     );
-    for (const target of targets) {
-      if (isChoiceElement && !target.fullPath.endsWith('CodeableConcept')) continue;
+    issues.push(...await runChunked(targets, TARGET_VALIDATION_CONCURRENCY, async (target) => {
+      if (isChoiceElement && !target.fullPath.endsWith('CodeableConcept')) return [];
       const concept = asRecord(target.value);
-      if (!Array.isArray(concept?.coding)) continue;
-      issues.push(
-        ...(await validateExternalCodeSystems(
-          concept.coding,
-          `${target.fullPath}.coding`,
-          deps.valueSetValidator,
-          fhirVersion,
-          sourceContext,
-          deps.valueSetCache,
-          deps.codeSystemReferenceLookupCache,
-          deps.ucumValidator,
-          displayLanguage,
-          deps.ucumVersion,
-        )),
+      if (!Array.isArray(concept?.coding)) return [];
+      return validateExternalCodeSystems(
+        concept.coding,
+        `${target.fullPath}.coding`,
+        deps.valueSetValidator,
+        fhirVersion,
+        sourceContext,
+        deps.valueSetCache,
+        deps.codeSystemReferenceLookupCache,
+        deps.ucumValidator,
+        displayLanguage,
+        deps.ucumVersion,
       );
-    }
+    }));
   }
   if (elementTypes.includes('Coding')) {
     const targets = getValidationTargets(resource, path).filter(
       (target) => target.value !== null && target.value !== undefined,
     );
-    for (const target of targets) {
-      if (isChoiceElement && !target.fullPath.endsWith('Coding')) continue;
-      issues.push(
-        ...(await validateExternalCodeSystems(
-          target.value,
-          target.fullPath,
-          deps.valueSetValidator,
-          fhirVersion,
-          sourceContext,
-          deps.valueSetCache,
-          deps.codeSystemReferenceLookupCache,
-          deps.ucumValidator,
-          displayLanguage,
-          deps.ucumVersion,
-        )),
+    issues.push(...await runChunked(targets, TARGET_VALIDATION_CONCURRENCY, async (target) => {
+      if (isChoiceElement && !target.fullPath.endsWith('Coding')) return [];
+      return validateExternalCodeSystems(
+        target.value,
+        target.fullPath,
+        deps.valueSetValidator,
+        fhirVersion,
+        sourceContext,
+        deps.valueSetCache,
+        deps.codeSystemReferenceLookupCache,
+        deps.ucumValidator,
+        displayLanguage,
+        deps.ucumVersion,
       );
-    }
+    }));
   }
 
   if (elementTypes.some((type) => UCUM_BEARING_TYPES.has(type))) {
@@ -166,16 +180,16 @@ async function validateElementBinding(
     return [];
   }
 
-  const issues: ValidationIssue[] = [];
   const validateCandidate = await createCandidateBindingValidator(params, valueSetValidator, slicePlanCache);
   if (targets.length > 0) {
-    for (const target of targets) {
+    return runChunked(targets, TARGET_VALIDATION_CONCURRENCY, async (target) => {
+      const targetIssues: ValidationIssue[] = [];
       for (const candidate of selectValuesForBinding(elementDef, target.value, structureDef, slicePlanCache)) {
         if (shouldSuppressNonRequiredBindingForOwnFixedPattern(elementDef, candidate)) continue;
-        issues.push(...(await validateCandidate(candidate, target.fullPath)));
+        targetIssues.push(...(await validateCandidate(candidate, target.fullPath)));
       }
-    }
-    return issues;
+      return targetIssues;
+    });
   }
   if (value === null || value === undefined || !shouldValidateBindingForValue(elementDef, value)) return [];
 
@@ -190,10 +204,9 @@ async function validateElementBinding(
       perCandidateIssues.push(await validateCandidate(candidate, target.path));
     }
   }
-  issues.push(
+  return [
     ...applyValueSetSliceMembershipPolicy(elementDef, structureDef, perCandidateIssues, slicePlanCache),
-  );
-  return issues;
+  ];
 }
 
 async function createCandidateBindingValidator(

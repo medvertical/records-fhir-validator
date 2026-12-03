@@ -60,12 +60,17 @@ interface ChoiceSlot {
   min: number;
 }
 
+const choiceSlotCache = new WeakMap<StructureDefinition, ChoiceSlot[]>();
+
 /**
  * Build the list of choice-type slots from a SD snapshot.
  */
 export function extractChoiceSlots(sd: StructureDefinition | undefined): ChoiceSlot[] {
+  if (!sd) return [];
+  const cached = choiceSlotCache.get(sd);
+  if (cached) return cached;
   const elements: ElementDefinition[] =
-    sd?.snapshot?.element || sd?.differential?.element || [];
+    sd.snapshot?.element || sd.differential?.element || [];
   const siblingsByParent = new Map<string, Set<string>>();
   for (const el of elements) {
     const path = el.path ?? '';
@@ -102,24 +107,36 @@ export function extractChoiceSlots(sd: StructureDefinition | undefined): ChoiceS
       min: el.min ?? 0,
     });
   }
+  choiceSlotCache.set(sd, slots);
   return slots;
 }
 
+export interface ValidateChoiceTypeOptions {
+  /** Override the root path prefix when validating a nested complex datatype instance. */
+  basePath?: string;
+  /** Override the reported resourceType when validating a nested complex datatype instance. */
+  resourceType?: string;
+  /** Only check for multiple populated choice variants (skip unknown-element checks handled elsewhere). */
+  multipleOnly?: boolean;
+}
+
 /**
- * Validate choice-type slots against a resource instance.
+ * Validate choice-type slots against a resource or complex datatype instance.
  */
 export function validateChoiceTypeProperties(
   resource: unknown,
   sd: StructureDefinition | undefined,
+  options?: ValidateChoiceTypeOptions,
 ): ValidationIssue[] {
   if (!isRecord(resource)) return [];
   const issues: ValidationIssue[] = [];
-  const resourceType = resourceTypeOf(resource);
+  const resourceType = options?.resourceType ?? resourceTypeOf(resource);
+  const rootPath = options?.basePath ?? resourceTypeOf(resource, '');
   const slots = extractChoiceSlots(sd);
   if (slots.length === 0) return issues;
 
   for (const slot of slots) {
-    const parents = navigateToInstances(resource, slot.parentPath);
+    const parents = navigateToInstances(resource, slot.parentPath, rootPath);
     for (const { instance, path: instancePath } of parents) {
       const keys = Object.keys(instance);
       const baseMatch = keys.includes(slot.baseName);
@@ -140,6 +157,7 @@ export function validateChoiceTypeProperties(
           },
         }));
       }
+      if (options?.multipleOnly) continue;
 
       // Unsuffixed `base: value` usage where the SD has `base[x]`. This is
       // strictly malformed FHIR — no profile can make `value` (unsuffixed)
@@ -271,10 +289,11 @@ function collectPopulatedChoiceVariants(
 function navigateToInstances(
   resource: unknown,
   fullPath: string,
+  rootPath = resourceTypeOf(resource, ''),
 ): Array<{ instance: Record<string, unknown>; path: string }> {
-  const parts = fullPath.split('.').slice(1); // drop the resource-type prefix
+  const parts = fullPath.split('.').slice(1); // drop the resource/type prefix
   let current: Array<{ value: unknown; path: string }> = [
-    { value: resource, path: resourceTypeOf(resource, '') },
+    { value: resource, path: rootPath },
   ];
   for (const part of parts) {
     const next: Array<{ value: unknown; path: string }> = [];

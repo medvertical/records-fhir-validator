@@ -32,6 +32,28 @@ export interface TerminologyServerBindingValidationResult extends RemoteValueSet
   localEmptyCompose?: boolean;
 }
 
+const MAX_PROBED_KEYS_PER_CLIENT = 4_096;
+type ProbeState = { probed: Set<string>; pending: Map<string, Promise<void>> };
+const probeStateByClient = new WeakMap<object, ProbeState>();
+
+function getProbeState(apiClient: object): ProbeState {
+  let state = probeStateByClient.get(apiClient);
+  if (!state) {
+    state = { probed: new Set(), pending: new Map() };
+    probeStateByClient.set(apiClient, state);
+  }
+  return state;
+}
+
+function recordProbedKey(probed: Set<string>, key: string): void {
+  if (probed.has(key)) return;
+  if (probed.size >= MAX_PROBED_KEYS_PER_CLIENT) {
+    const oldest = probed.values().next().value;
+    if (oldest !== undefined) probed.delete(oldest);
+  }
+  probed.add(key);
+}
+
 export async function validateCodeViaTerminologyServerResult({
   apiClient,
   packageLoader,
@@ -56,7 +78,8 @@ export async function validateCodeViaTerminologyServerResult({
   }
   const resolvedCanonical = valueSet?.version && !valueSetUrl.includes('|')
     ? `${valueSetUrl}|${valueSet.version}` : valueSetUrl;
-  const validateOnServer = async (
+  const probeState = getProbeState(apiClient);
+  const runServerAttempt = async (
     candidate: TerminologyServerOverride | undefined,
   ): Promise<RemoteValueSetValidationResult> => {
     const byCanonical = await apiClient.validateCodeAttempt(
@@ -69,6 +92,35 @@ export async function validateCodeViaTerminologyServerResult({
     );
     if (byCanonical.outcome !== 'unverified' || !valueSet) return byCanonical;
     return apiClient.validateCodeAttempt(code, system, resolvedCanonical, bindingStrength, candidate, codeSystemVersion, valueSet);
+  };
+  const validateOnServer = async (
+    candidate: TerminologyServerOverride | undefined,
+  ): Promise<RemoteValueSetValidationResult> => {
+    const probeKey = JSON.stringify([candidate?.url ?? '', resolvedCanonical, system ?? '', codeSystemVersion ?? '', Boolean(valueSet)]);
+    if (!probeState.probed.has(probeKey)) {
+      while (!probeState.probed.has(probeKey)) {
+        const activeProbe = probeState.pending.get(probeKey);
+        if (!activeProbe) break;
+        await activeProbe;
+      }
+      if (!probeState.probed.has(probeKey)) {
+        const deferred = Promise.withResolvers<void>();
+        probeState.pending.set(probeKey, deferred.promise);
+        let markProbed = false;
+        try {
+          const outcome = await runServerAttempt(candidate);
+          if (outcome.reason !== 'server-failure' && outcome.reason !== 'circuit-open') {
+            markProbed = true;
+          }
+          return outcome;
+        } finally {
+          if (markProbed) recordProbedKey(probeState.probed, probeKey);
+          if (probeState.pending.get(probeKey) === deferred.promise) probeState.pending.delete(probeKey);
+          deferred.resolve();
+        }
+      }
+    }
+    return runServerAttempt(candidate);
   };
   // The routed server answers first. A server that cannot resolve the value
   // set, or fails, hands the check to the next eligible one instead of ending

@@ -234,7 +234,8 @@ async function findInPackages(
     if (!matchesPackageVersionPin(entry.name, packageVersionPins)) continue;
     if (!accepts(entry.name)) continue;
 
-    for (const packagePath of [path.join(source, entry.name, 'package'), path.join(source, entry.name)]) {
+    const contentDirectories = await resolvePackageContentDirectories(source, entry.name);
+    for (const packagePath of contentDirectories) {
       try {
         if (!await packageIndexMayContainCanonical(packagePath, targetUrl, indexCache)) {
           continue;
@@ -283,5 +284,13 @@ async function findInPackages(
     filename: sourceMatch.sourceName.slice(packageName.length + 1),
     sha256: sourceMatch.sha256,
   };
+}
+
+async function resolvePackageContentDirectories(source: string, packageName: string): Promise<string[]> {
+  const nested = path.join(source, packageName, 'package');
+  try {
+    if ((await fs.stat(nested)).isDirectory()) return [nested];
+  } catch { /* fall back to legacy flat package layout */ }
+  return [path.join(source, packageName)];
 }
 

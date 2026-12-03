@@ -1,29 +1,6 @@
 /**
  * Recursive unknown-property walker for `detectUnknownElements`.
- *
- * The structural executor has long emitted `structural-unknown-element`
- * for top-level resource keys that aren't in the SD snapshot. Real-world
- * typos almost always sit deeper (Patient.contact[0].relationshp,
- * Bundle.entry[0].requst, …), so this walker descends through the
- * snapshot's BackboneElement paths and flags unknown keys at any depth.
- *
- * Phase 2 (this revision): also loads complex datatype SDs on demand
- * (HumanName, Address, CodeableConcept, ContactPoint, …) so typos
- * inside those types — `name[0].familly` — are caught too.
- *
- * Scope:
- *   - Walks BackboneElement children directly enumerated in the
- *     snapshot.
- *   - Walks complex-datatype children by loading the type's SD via
- *     `SDLoader` and building a sub-index. Sub-indices are cached per
- *     type code so multiple resources sharing HumanName don't pay the
- *     load cost twice in the same validation run.
- *   - Skips primitive types (string, code, uri, …) and Resource /
- *     DomainResource children. Resources nested inside Bundles or
- *     `contained[]` are validated independently by the engine
- *     recursion against their own resourceType's SD.
- *   - Choice-type properties expand `value[x]` to the concrete suffixed
- *     form (`valueString`, `valueQuantity`, …).
+ * Descends through BackboneElement snapshot paths and complex datatype SDs.
  */
 
 import type { ValidationIssue } from '@records-fhir/validation-types';
@@ -36,14 +13,16 @@ import { referencesWithoutDisplay } from './reference-display-rules.js';
 
 export { buildSnapshotIndex, type SnapshotIndex } from './unknown-property-snapshot-index.js';
 
+const NON_DOMAIN_RESOURCE_TYPES = new Set(['Bundle', 'Parameters', 'Binary']);
 const SPECIAL_RESOURCE_KEYS = new Set([
   'resourceType', 'resourceDefinition', 'id', 'meta', 'implicitRules', 'language',
   'text', 'contained', 'extension', 'modifierExtension',
 ]);
-
-const SPECIAL_BACKBONE_KEYS = new Set([
-  'id', 'extension', 'modifierExtension',
+const SPECIAL_BASE_RESOURCE_KEYS = new Set([
+  'resourceType', 'resourceDefinition', 'id', 'meta', 'implicitRules', 'language',
 ]);
+const SPECIAL_BACKBONE_KEYS = new Set(['id', 'extension', 'modifierExtension']);
+const SPECIAL_DATATYPE_KEYS = new Set(['id', 'extension']);
 
 const PRIMITIVE_SIDECAR_KEYS = new Set(['id', 'extension']);
 
@@ -137,18 +116,21 @@ async function walk(
   deps: WalkerDeps | undefined,
   visited: WeakSet<object>,
   schemaPathPrefix = pathPrefix,
+  isDatatype = false,
 ): Promise<void> {
   if (typeof value !== 'object' || value === null || visited.has(value)) return;
   visited.add(value);
   if (Array.isArray(value)) {
     for (const [position, item] of value.entries()) {
-      await walk(item, `${pathPrefix}[${position}]`, index, sdUrl, issues, false, deps, visited, schemaPathPrefix);
+      await walk(item, `${pathPrefix}[${position}]`, index, sdUrl, issues, false, deps, visited, schemaPathPrefix, isDatatype);
     }
     return;
   }
   if (!isObjectRecord(value)) return;
 
-  const allowedSpecial = isRoot ? SPECIAL_RESOURCE_KEYS : SPECIAL_BACKBONE_KEYS;
+  const allowedSpecial = isRoot
+    ? (NON_DOMAIN_RESOURCE_TYPES.has(schemaPathPrefix) ? SPECIAL_BASE_RESOURCE_KEYS : SPECIAL_RESOURCE_KEYS)
+    : (isDatatype ? SPECIAL_DATATYPE_KEYS : SPECIAL_BACKBONE_KEYS);
 
   for (const key of Object.keys(value)) {
     if (allowedSpecial.has(key)) {
@@ -189,7 +171,7 @@ async function walk(
         resourceType: pathPrefix.split('.')[0],
         customMessage:
           `Unknown element '${key}' - not defined in ${sdUrl || 'StructureDefinition'}`,
-        severityOverride: isRoot ? undefined : 'warning',
+        severityOverride: isRoot || key === 'modifierExtension' ? undefined : 'warning',
       }));
       continue;
     }
@@ -206,7 +188,7 @@ async function walk(
     if (RESOURCE_LIKE_TYPES.has(info.type)) continue;
 
     if (BACKBONE_LIKE_TYPES.has(info.type)) {
-      await walk(childValue, childPath, index, sdUrl, issues, false, deps, visited, schemaPath);
+      await walk(childValue, childPath, index, sdUrl, issues, false, deps, visited, schemaPath, false);
       continue;
     }
 
@@ -216,7 +198,7 @@ async function walk(
     if (deps) {
       const subIndex = await loadTypeIndex(info.type, deps);
       if (subIndex) {
-        await walk(childValue, childPath, subIndex, sdUrl, issues, false, deps, visited, info.type);
+        await walk(childValue, childPath, subIndex, sdUrl, issues, false, deps, visited, info.type, true);
       }
     }
   }

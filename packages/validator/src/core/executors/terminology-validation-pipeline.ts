@@ -44,6 +44,8 @@ export type ReferencedStructureDefinitionLoad = (
   fhirVersion: 'R4' | 'R5' | 'R6',
 ) => Promise<StructureDefinition | null>;
 
+const ELEMENT_CONCURRENCY = 8;
+
 /** Coordinates terminology validation rules and their runtime caches. */
 export class TerminologyValidationPipeline {
   private readonly elementPlanCache = new TerminologyElementPlanCache();
@@ -91,10 +93,11 @@ export class TerminologyValidationPipeline {
       ? await loadContentReferenceSources(structureDef, load)
       : undefined;
     const elementPlan = this.elementPlanCache.get(structureDef, instanceElementPaths(resource), contentReferenceSources);
-    for (const elementDef of elementPlan) {
-      try {
-        issues.push(
-          ...(await validateTerminologyElement(
+    for (let offset = 0; offset < elementPlan.length; offset += ELEMENT_CONCURRENCY) {
+      const chunk = elementPlan.slice(offset, offset + ELEMENT_CONCURRENCY);
+      const outcomes = await Promise.all(chunk.map(async elementDef => {
+        try {
+          const elementIssues = await validateTerminologyElement(
             {
               resource,
               elementDef,
@@ -112,18 +115,26 @@ export class TerminologyValidationPipeline {
               ucumValidator: this.ucumValidator,
               ucumVersion,
             },
-          )),
-        );
-      } catch (error) {
-        appendTerminologyFailure(
-          issues,
-          failureMessages,
-          error,
-          resource,
-          structureDef,
-          profileUrl,
-          elementDef.path,
-        );
+          );
+          return { elementDef, elementIssues };
+        } catch (error) {
+          return { elementDef, error };
+        }
+      }));
+      for (const outcome of outcomes) {
+        if ('error' in outcome) {
+          appendTerminologyFailure(
+            issues,
+            failureMessages,
+            outcome.error,
+            resource,
+            structureDef,
+            profileUrl,
+            outcome.elementDef.path,
+          );
+        } else {
+          issues.push(...outcome.elementIssues);
+        }
       }
     }
 

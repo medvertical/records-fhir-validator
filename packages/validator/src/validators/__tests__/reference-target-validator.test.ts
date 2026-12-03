@@ -475,6 +475,42 @@ describe('ReferenceTargetValidator', () => {
       profile,
     )).toEqual([]);
   });
+
+  it('retains unsliced profiled reference hits when an empty selectedSlices map is passed', () => {
+    const validator = new ReferenceTargetValidator();
+    const targetProfile = 'http://example.org/StructureDefinition/special-patient';
+    const profile: StructureDefinition = {
+      ...observationSubjectPatientProfile,
+      snapshot: {
+        element: [
+          { id: 'Observation', path: 'Observation' },
+          {
+            id: 'Observation.subject',
+            path: 'Observation.subject',
+            type: [{
+              code: 'Reference',
+              targetProfile: [targetProfile],
+            }],
+          },
+        ],
+      },
+    };
+
+    expect(validator.collectProfiledTargetHits(
+      {
+        resourceType: 'Observation',
+        subject: { reference: 'Patient/p1' },
+      },
+      profile,
+      new Map(),
+    )).toEqual([
+      expect.objectContaining({
+        path: 'Observation.subject',
+        reference: 'Patient/p1',
+        profiles: [targetProfile],
+      }),
+    ]);
+  });
 });
 
 // CH eMed profiles the Medication a dispense names as

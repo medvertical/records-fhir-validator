@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import { types } from 'node:util';
-import { serialize } from 'node:v8';
 import { lookupProfilePackageDirectory, lookupProfilePackageProvenance, type ProfileIdentity as ProfileReferenceSource } from '../package/canonical-pin-provenance.js';
 import { elementTypeProfileSource, elementTypeTargetProfileSource } from '../package/element-profile-reference-provenance.js';
 import type { ElementType, StructureDefinition } from './structure-definition-types.js';
@@ -15,44 +14,139 @@ const native = (value: object) => types.isDate(value) || types.isMap(value) || t
   || types.isArgumentsObject(value) || types.isGeneratorObject(value) || types.isMapIterator(value) || types.isSetIterator(value)
   || types.isModuleNamespaceObject(value) || types.isKeyObject(value) || types.isCryptoKey(value) || types.isExternal(value);
 
-/** Unsupported metadata retains the existing validator path without reading accessors. */
-export function encodeDefinitionMetadata(value: unknown): Buffer | undefined {
-  const visited = new WeakSet<object>();
+function encodeScalar(item: unknown): string | undefined {
+  if (item === null) return 'n;';
+  if (item === undefined) return 'u;';
+  if (typeof item === 'boolean') return item ? 't;' : 'f;';
+  if (typeof item === 'number') {
+    if (!Number.isFinite(item)) return undefined;
+    return Object.is(item, -0) ? 'd:-0;' : `d:${item};`;
+  }
+  if (typeof item === 'string') return `s:${item.length}:${item};`;
+  return undefined;
+}
+
+function encodeStrictContainer(
+  item: object,
+  array: boolean,
+  nullProto: boolean,
+  depth: number,
+  count: (len: number) => boolean,
+  encode: (value: unknown, depth: number, owner?: object, key?: string) => string | undefined,
+): string | undefined {
+  const fields = Reflect.ownKeys(item);
+  if (fields.length > MAX_NODES) return undefined;
+  const prefix = array ? `a:${(item as unknown[]).length}:[` : (nullProto ? 'p:{' : 'o:{');
+  if (!count(prefix.length + 1)) return undefined;
+  let out = prefix;
+  for (const field of fields) {
+    const descriptor = Object.getOwnPropertyDescriptor(item, field);
+    if (!descriptor || !('value' in descriptor)) return undefined;
+    // Issued package symbols are separately represented by definitionAuthority.
+    if (typeof field === 'symbol') continue;
+    if (!descriptor.enumerable && !(array && field === 'length')) return undefined;
+    if (array && field === 'length') continue;
+    if (array && !/^(?:0|[1-9]\d*)$/.test(field)) return undefined;
+    const keyTag = array ? `${field}=` : `s:${field.length}:${field}:=`;
+    if (!count(keyTag.length + 1)) return undefined;
+    const child = encode(descriptor.value, depth + 1, item, field);
+    if (child === undefined) return undefined;
+    out += `${keyTag}${child},`;
+  }
+  return `${out}${array ? ']' : '}'}`;
+}
+
+function encodeDecodedArray(
+  item: unknown[],
+  depth: number,
+  count: (len: number) => boolean,
+  encode: (value: unknown, depth: number) => string | undefined,
+): string | undefined {
+  if (item.length > MAX_NODES) return undefined;
+  const prefix = `a:${item.length}:[`;
+  if (!count(prefix.length + 1)) return undefined;
+  let out = prefix;
+  for (let i = 0; i < item.length; i++) {
+    if (!Object.prototype.hasOwnProperty.call(item, i)) continue;
+    const keyTag = `${i}=`;
+    if (!count(keyTag.length + 1)) return undefined;
+    const child = encode(item[i], depth + 1);
+    if (child === undefined) return undefined;
+    out += `${keyTag}${child},`;
+  }
+  return `${out}]`;
+}
+
+function encodeDecodedObject(
+  item: Record<string, unknown>,
+  nullProto: boolean,
+  depth: number,
+  count: (len: number) => boolean,
+  encode: (value: unknown, depth: number) => string | undefined,
+): string | undefined {
+  const keys = Object.keys(item);
+  if (keys.length > MAX_NODES) return undefined;
+  const prefix = nullProto ? 'p:{' : 'o:{';
+  if (!count(prefix.length + 1)) return undefined;
+  let out = prefix;
+  for (const field of keys) {
+    const keyTag = `s:${field.length}:${field}:=`;
+    if (!count(keyTag.length + 1)) return undefined;
+    const child = encode(item[field], depth + 1);
+    if (child === undefined) return undefined;
+    out += `${keyTag}${child},`;
+  }
+  return `${out}}`;
+}
+
+function encodeMetadata(value: unknown, strict: boolean): Buffer | undefined {
+  const memo = new WeakMap<object, string>();
   const active = new WeakSet<object>();
   let nodes = 0;
   let characters = 0;
-  const visit = (item: unknown, depth: number, owner?: object, key?: string): boolean => {
-    if (++nodes > MAX_NODES || depth > 80) return false;
-    if (typeof item === 'string') return (characters += item.length) <= MAX_DEFINITION_BYTES;
-    if (typeof item === 'number') return Number.isFinite(item)
-      && !(owner && key !== undefined && numberSource(owner, key, item) !== undefined);
-    if (item === null || item === undefined || typeof item === 'boolean') return true;
-    if (typeof item !== 'object' || types.isProxy(item) || native(item) || active.has(item)) return false;
-    if (visited.has(item)) return true;
+  const count = (len: number): boolean => (characters += len) <= MAX_DEFINITION_BYTES;
+  const encode = (item: unknown, depth: number, owner?: object, key?: string): string | undefined => {
+    if (++nodes > MAX_NODES || depth > 80) return undefined;
+    if (item === null || typeof item !== 'object') {
+      if (strict && typeof item === 'number' && owner && key !== undefined && numberSource(owner, key, item) !== undefined) {
+        return undefined;
+      }
+      const scalar = encodeScalar(item);
+      return scalar !== undefined && count(scalar.length) ? scalar : undefined;
+    }
+    if (strict && (types.isProxy(item) || native(item))) return undefined;
+    if (active.has(item)) return undefined;
+    const cached = memo.get(item);
+    if (cached !== undefined) return count(cached.length) ? cached : undefined;
     const prototype: unknown = Object.getPrototypeOf(item);
     const array = Array.isArray(item);
-    if (array ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null) return false;
-    const fields = Reflect.ownKeys(item);
-    if (fields.length > MAX_NODES) return false;
-    visited.add(item);
+    if (array ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null) return undefined;
     active.add(item);
-    for (const field of fields) {
-      const descriptor = Object.getOwnPropertyDescriptor(item, field);
-      if (!descriptor || !('value' in descriptor)) return false;
-      // Issued package symbols are separately represented by definitionAuthority.
-      if (typeof field === 'symbol') continue;
-      if (!descriptor.enumerable && !(array && field === 'length')) return false;
-      if (array && field !== 'length' && !/^(?:0|[1-9]\d*)$/.test(field)) return false;
-      if ((characters += field.length) > MAX_DEFINITION_BYTES || !visit(descriptor.value, depth + 1, item, field)) return false;
-    }
+    const result = strict
+      ? encodeStrictContainer(item, array, prototype === null, depth, count, encode)
+      : array
+        ? encodeDecodedArray(item, depth, count, encode)
+        : encodeDecodedObject(item as Record<string, unknown>, prototype === null, depth, count, encode);
     active.delete(item);
-    return true;
+    if (result !== undefined) memo.set(item, result);
+    return result;
   };
   try {
-    if (!visit(value, 0)) return undefined;
-    const encoded = serialize(value);
+    const out = encode(value, 0);
+    if (out === undefined) return undefined;
+    const encoded = Buffer.from(out, 'utf8');
     return encoded.byteLength <= MAX_DEFINITION_BYTES ? encoded : undefined;
   } catch { return undefined; }
+}
+
+/** Unsupported metadata retains the existing validator path without reading accessors. */
+export function encodeDefinitionMetadata(value: unknown): Buffer | undefined {
+  return encodeMetadata(value, true);
+}
+
+/** Fast canonical encoder for freshly JSON-decoded definitions without accessor/proxy checks. */
+export function encodeDecodedDefinitionMetadata(value: unknown): Buffer | undefined {
+  return encodeMetadata(value, false);
 }
 
 export function definitionContentHash(value: unknown): string | undefined {

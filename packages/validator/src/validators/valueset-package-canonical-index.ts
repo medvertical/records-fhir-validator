@@ -237,32 +237,45 @@ export async function preparePackageCanonicalIndex(root: string, signal?: AbortS
   return built?.byCanonical.size ?? 0;
 }
 
+const BUILD_INDEX_CONCURRENCY = 16;
+
 async function buildIndex(rootDirectories: readonly string[], allowEmpty = false): Promise<BuiltIndex | null> {
   const byCanonical = new Map<string, CanonicalDeclaration[]>();
   const opaquePackages = new Set<string>();
   let canonicals = 0;
 
   for (const rootDir of rootDirectories) {
-    for (const entry of await readEntries(rootDir, 'PackageCanonicalIndex')) {
-      const packageRoot = await resolvePackageRoot(rootDir, entry);
-      if (!packageRoot) continue;
+    const entries = (await readEntries(rootDir, 'PackageCanonicalIndex'))
+      .sort((left, right) => left.name.localeCompare(right.name));
+    for (let offset = 0; offset < entries.length; offset += BUILD_INDEX_CONCURRENCY) {
+      const chunk = entries.slice(offset, offset + BUILD_INDEX_CONCURRENCY);
+      const chunkResults = await Promise.all(chunk.map(async entry => {
+        const packageRoot = await resolvePackageRoot(rootDir, entry);
+        if (!packageRoot) return null;
+        return {
+          name: entry.name,
+          resolved: await readPackageDeclarations(packageRoot, entry.name),
+        };
+      }));
 
-      const resolved = await readPackageDeclarations(packageRoot, entry.name);
-      if (!resolved) {
-        opaquePackages.add(entry.name);
-        continue;
-      }
-      for (const [key, declaration] of resolved) {
-        const declarations = byCanonical.get(key);
-        if (declarations) {
-          if (!declares(declarations, declaration)) declarations.push(declaration);
+      for (const item of chunkResults) {
+        if (!item) continue;
+        if (!item.resolved) {
+          opaquePackages.add(item.name);
           continue;
         }
-        byCanonical.set(key, [declaration]);
-        canonicals += 1;
-        if (canonicals > MAX_INDEXED_CANONICALS) {
-          logger.info('[PackageCanonicalIndex] Store holds more canonicals than the index covers');
-          return null;
+        for (const [key, declaration] of item.resolved) {
+          const declarations = byCanonical.get(key);
+          if (declarations) {
+            if (!declares(declarations, declaration)) declarations.push(declaration);
+            continue;
+          }
+          byCanonical.set(key, [declaration]);
+          canonicals += 1;
+          if (canonicals > MAX_INDEXED_CANONICALS) {
+            logger.info('[PackageCanonicalIndex] Store holds more canonicals than the index covers');
+            return null;
+          }
         }
       }
     }

@@ -13,16 +13,38 @@ import { resolveFhirSegmentValue } from '../core/fhir-primitive-sidecar.js';
  * whole family generically, so listing individual ones here would shadow
  * its modifier-extension safety check.
  */
-const KNOWN_HL7_EXTENSION_URLS = new Set<string>([
+const KNOWN_HL7_BASELINE_EXTENSION_URLS = new Set<string>([
   'http://hl7.org/fhir/StructureDefinition/textLink',
   'http://hl7.org/fhir/StructureDefinition/narrativeLink',
-  'http://hl7.org/fhir/StructureDefinition/extension-quantity-translation',
-  'http://hl7.org/fhir/StructureDefinition/individual-genderIdentity',
-  'http://hl7.org/fhir/StructureDefinition/individual-pronouns',
   'http://hl7.org/fhir/StructureDefinition/instance-name',
-  'http://hl7.org/fhir/StructureDefinition/patient-occupation',
   'http://hl7.org/fhir/StructureDefinition/NarrativeLink',
 ]);
+
+/**
+ * HL7 Extensions Pack canonicals that are recognized without reporting
+ * `profile-extension-not-found`, but warn via
+ * `profile-extension-definition-unavailable` when their package is not loaded.
+ * Value is true when shipped in `hl7.fhir.uv.extensions.<release>`.
+ */
+const KNOWN_HL7_EXTENSION_PACK_URLS = new Map<string, boolean>([
+  ['http://hl7.org/fhir/StructureDefinition/extension-quantity-translation', true],
+  ['http://hl7.org/fhir/StructureDefinition/individual-genderIdentity', true],
+  ['http://hl7.org/fhir/StructureDefinition/individual-pronouns', true],
+  ['http://hl7.org/fhir/StructureDefinition/patient-occupation', false],
+]);
+
+export function isKnownHl7ExtensionPackUrl(url: string): boolean {
+  return KNOWN_HL7_EXTENSION_PACK_URLS.has(url);
+}
+
+export function expectedHl7ExtensionPackPackage(
+  url: string,
+  targetRelease: string,
+): string | undefined {
+  if (!KNOWN_HL7_EXTENSION_PACK_URLS.get(url)) return undefined;
+  const suffix = targetRelease.toLowerCase() === 'r4b' ? 'r4b' : targetRelease.toLowerCase();
+  return `hl7.fhir.uv.extensions.${suffix}`;
+}
 
 /**
  * Allowed FHIR value-type suffixes for known HL7 narrative extensions.
@@ -60,10 +82,17 @@ const UNDEFINED_EXTENSIONS_ALLOWED = new Set([
 
 export function shouldReportUnresolvableExtensionUrl(url: string): boolean {
   if (typeof url !== 'string') return false;
-  if (KNOWN_HL7_EXTENSION_URLS.has(url) || UNDEFINED_EXTENSIONS_ALLOWED.has(url)) return false;
+  if (KNOWN_HL7_BASELINE_EXTENSION_URLS.has(url) || UNDEFINED_EXTENSIONS_ALLOWED.has(url)) return false;
   if (/^https?:\/\/([^/]+\.)?hl7\.org\/fhir\/(test|tools)\//i.test(url)) return false;
   if (url.includes('/matchetype') || url.includes('nema.org')) return false;
   return true;
+}
+
+const ALLOWED_EXTENSION_KEYS = new Set(['id', '_id', 'extension', 'url', '_url']);
+
+function isAllowedExtensionKey(key: string): boolean {
+  if (ALLOWED_EXTENSION_KEYS.has(key)) return true;
+  return /^_?value[A-Z][A-Za-z0-9]*$/.test(key);
 }
 
 export function validateExtensionStructure(
@@ -73,9 +102,42 @@ export function validateExtensionStructure(
   resourceType = 'Unknown',
 ): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
+  const valueChoiceNames = new Set<string>();
+  for (const key of Object.keys(extension)) {
+    if (!isAllowedExtensionKey(key)) {
+      issues.push(createValidationIssue({
+        code: 'structural-unknown-element',
+        path: `${path}.${key}`,
+        resourceType,
+        customMessage: key === 'modifierExtension'
+          ? "Unknown element 'modifierExtension' - Extension cannot contain modifierExtension (Extension inherits from Element, not BackboneElement)"
+          : `Unknown element '${key}' - not defined in http://hl7.org/fhir/StructureDefinition/Extension`,
+        severityOverride: 'error',
+        details: { key, url: extension.url },
+      }));
+      continue;
+    }
+    if (/^value[A-Z]/.test(key)) valueChoiceNames.add(key);
+    else if (/^_value[A-Z]/.test(key)) valueChoiceNames.add(key.slice(1));
+  }
   const hasValue = Object.keys(extension).some(key => key.startsWith('value')) ||
     resolveFhirSegmentValue(extension, 'value[x]') !== undefined;
   const hasNestedExtension = Array.isArray(extension.extension) && extension.extension.length > 0;
+
+  if (valueChoiceNames.size > 1) {
+    const variants = [...valueChoiceNames];
+    const choicePath = `${path}.value[x]`;
+    issues.push(createValidationIssue({
+      code: 'structural-choice-type-multiple',
+      path: choicePath,
+      resourceType,
+      customMessage:
+        `Choice element '${choicePath}' has multiple values: ${variants.join(', ')}. ` +
+        'FHIR permits at most one concrete choice variant.',
+      severityOverride: 'error',
+      details: { baseName: 'value', variants, url: extension.url },
+    }));
+  }
 
   if (!hasValue && !hasNestedExtension) {
     issues.push(createValidationIssue({
@@ -152,4 +214,58 @@ export function validateKnownHl7ExtensionValueType(
     severityOverride: 'error',
     details: { url, allowed, found: wrong },
   })];
+}
+
+export function createExtensionModifierMismatchIssue(
+  url: string,
+  extensionType: 'extension' | 'modifierExtension',
+  path: string,
+  resourceType = 'Unknown',
+): ValidationIssue {
+  const isModifierPlacement = extensionType === 'modifierExtension';
+  return createValidationIssue({
+    code: 'profile-extension-modifier-mismatch',
+    path,
+    resourceType,
+    messageParams: { url },
+    customMessage: isModifierPlacement
+      ? `The Extension '${url}' must not be used as a modifierExtension (it's a regular extension)`
+      : `The Extension '${url}' must not be used as an extension (it's a modifierExtension)`,
+    severityOverride: 'error',
+    details: {
+      url,
+      extensionType,
+      expectedExtensionType: isModifierPlacement ? 'extension' : 'modifierExtension',
+    },
+  });
+}
+
+export function createUnavailableExtensionDefinitionIssue(
+  url: string,
+  extensionType: 'extension' | 'modifierExtension',
+  path: string,
+  resourceType = 'Unknown',
+  expectedPackage?: string,
+): ValidationIssue {
+  const packageHint = expectedPackage
+    ? ` (extension package '${expectedPackage}' is not loaded)`
+    : '';
+  return createValidationIssue({
+    code: 'profile-extension-definition-unavailable',
+    path,
+    resourceType,
+    messageParams: { url, extensionType },
+    customMessage:
+      `The definition of ${extensionType} '${url}' could not be loaded${packageHint}; its value type, context, and constraints were not validated.`,
+    severityOverride: 'warning',
+    details: {
+      checkOutcome: 'unverified',
+      validationComplete: false,
+      validationStatus: 'incomplete',
+      reason: 'extension-package-not-loaded',
+      extensionType,
+      url,
+      ...(expectedPackage ? { expectedPackage } : {}),
+    },
+  });
 }

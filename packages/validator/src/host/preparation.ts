@@ -12,5 +12,11 @@ export { prepareInstalledProfileMetadata } from '../package/prepared-profile-art
 export { preparePackageCanonicalIndex } from '../validators/valueset-package-canonical-index.js';
 export { getProfileSourceCaptureScope } from '../persistence/profile-source.js';
 export { prepareDecodedCodeSystem } from '../validators/immutable-code-system-metadata.js';
+export {
+  TERMINOLOGY_OPERATION_CACHE_FILENAME,
+  clearPersistentTerminologyOperationCache,
+  configurePersistentTerminologyOperationCache,
+  flushPersistentTerminologyOperationCache,
+} from '../validators/terminology-operation-cache-store.js';
 export { captureProfileTransferAuthority, restoreProfileTransferAuthority,
   captureProfileReferenceAuthority, restoreProfileReferenceAuthority } from './profile-transfer.js';

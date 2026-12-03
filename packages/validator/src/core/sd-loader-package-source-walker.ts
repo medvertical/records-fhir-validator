@@ -1,6 +1,7 @@
 import { readStablePackageFile } from '../package/package-file-read-authority.js';
 import { promises as fs } from 'fs';
 import * as path from 'path';
+import { scanUnindexedDirectoryCanonicals } from './sd-loader-package-directory-index.js';
 import { readProfileFileResult } from './sd-loader-package-profile-reader.js';
 import type { StructureDefinition } from './structure-definition-types.js';
 import { logger } from '../logger.js';
@@ -15,6 +16,7 @@ const STARTUP_SCAN_CONCURRENCY = 4;
 export interface PackageSourceWalkOptions {
   packageVersionPins: Record<string, string>;
   deduplicateEnabled: boolean;
+  forceRescan?: boolean;
 }
 
 export interface PackageSourceWalkResult {
@@ -42,6 +44,7 @@ export async function scanPackageDirectory(
   packagePath: string,
   availableProfiles: Set<string>,
   onProfile?: (profile: StructureDefinition) => void,
+  forceRescan = false,
 ): Promise<void> {
   try {
     const files = (await fs.readdir(packagePath, { withFileTypes: true }))
@@ -54,6 +57,14 @@ export async function scanPackageDirectory(
     if (indexed) {
       for (const canonical of indexed) availableProfiles.add(canonical);
       return;
+    }
+
+    if (!onProfile) {
+      const scanned = await scanUnindexedDirectoryCanonicals(packagePath, forceRescan);
+      if (scanned) {
+        for (const canonical of scanned.urls.keys()) availableProfiles.add(canonical);
+        return;
+      }
     }
 
     for (const file of files) {
@@ -174,7 +185,7 @@ export async function walkPackageSource(
   const discoverablePackages = [...packagesToScan, ...olderPackages];
   for (let offset = 0; offset < discoverablePackages.length; offset += STARTUP_SCAN_CONCURRENCY) {
     const names = discoverablePackages.slice(offset, offset + STARTUP_SCAN_CONCURRENCY);
-    const inventories = await Promise.all(names.map(name => scanPackageInventory(sourcePath, name)));
+    const inventories = await Promise.all(names.map(name => scanPackageInventory(sourcePath, name, options.forceRescan)));
     for (const [index, profiles] of inventories.entries()) {
       if (!profiles) continue;
       for (const canonical of profiles) {
@@ -208,7 +219,7 @@ export async function walkPackageSource(
   };
 }
 
-async function scanPackageInventory(sourcePath: string, packageName: string): Promise<Set<string> | undefined> {
+async function scanPackageInventory(sourcePath: string, packageName: string, forceRescan = false): Promise<Set<string> | undefined> {
   const packagePath = path.join(sourcePath, packageName, 'package');
   try {
     await fs.access(packagePath);
@@ -216,6 +227,6 @@ async function scanPackageInventory(sourcePath: string, packageName: string): Pr
     return undefined;
   }
   const profiles = new Set<string>();
-  await scanPackageDirectory(packagePath, profiles);
+  await scanPackageDirectory(packagePath, profiles, undefined, forceRescan);
   return profiles;
 }

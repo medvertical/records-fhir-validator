@@ -14,6 +14,62 @@ export function validateNoEmptyArrays(resource: unknown, resourceType: string): 
   return issues;
 }
 
+/**
+ * FHIR JSON prohibits `null` property values and `null` array entries except
+ * as positional placeholders paired with a non-null counterpart in a primitive
+ * / `_primitive` sidecar array pair.
+ */
+export function validateNoNullValues(resource: unknown, resourceType: string): ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+  const visited = new WeakSet<object>();
+  const walk = (node: unknown, path: string): void => {
+    if (!isObjectRecord(node) || visited.has(node)) return;
+    visited.add(node);
+    for (const [key, value] of Object.entries(node)) {
+      const childPath = `${path}.${key}`;
+      if (value === null) {
+        issues.push(createValidationIssue({
+          code: 'structural-empty-value',
+          path: childPath,
+          resourceType,
+          customMessage: `Property '${key}' cannot be null in FHIR JSON — omit the property instead`,
+          severityOverride: 'error',
+        }));
+        continue;
+      }
+      if (Array.isArray(value)) {
+        const isSidecar = key.startsWith('_');
+        const counterpart = isSidecar ? node[key.slice(1)] : node[`_${key}`];
+        const counterpartArray = Array.isArray(counterpart) ? counterpart : null;
+        for (let i = 0; i < value.length; i++) {
+          const item = value[i];
+          if (item === null) {
+            const paired = counterpartArray !== null && i < counterpartArray.length && counterpartArray[i] !== null && counterpartArray[i] !== undefined;
+            // Sidecar entries past the value array are already reported by
+            // validatePrimitiveSidecarArrayAlignment (fhir-test-cases: patient-hs-1).
+            const excessSidecarEntry = isSidecar && counterpartArray !== null && i >= counterpartArray.length;
+            if (!paired && !excessSidecarEntry) {
+              issues.push(createValidationIssue({
+                code: 'structural-empty-value',
+                path: `${childPath}[${i}]`,
+                resourceType,
+                customMessage: `Array element at '${childPath}[${i}]' cannot be null in FHIR JSON`,
+                severityOverride: 'error',
+              }));
+            }
+          } else if (typeof item === 'object') {
+            walk(item, `${childPath}[${i}]`);
+          }
+        }
+      } else if (typeof value === 'object') {
+        walk(value, childPath);
+      }
+    }
+  };
+  walk(resource, resourceType);
+  return issues;
+}
+
 export function validateWhitespaceOnlyPrimitives(resource: unknown, resourceType: string): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   walkStringPrimitives(resource, resourceType, (value, path) => {

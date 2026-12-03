@@ -26,6 +26,7 @@ export class RegisteredTerminologyResources {
   }
 
   get(type: ResourceType, key: string, fhirVersion: FhirVersion | undefined): ValueSet | CodeSystem | undefined {
+    if (this.resources.size === 0) return undefined;
     const selection = parseDefinitionCacheKey(key);
     const [legacyCanonical, suffix] = key.split('|');
     const canonical = selection?.canonical ?? legacyCanonical;

@@ -83,7 +83,7 @@ function inferVerificationState(
 ): ValidationIssueVerificationState {
   // This finding verifies missing input; its message also describes the consequence for code lookup.
   if (canonicalCode === 'terminology-coding-missing-system') return 'verified';
-  if (['profile-extension-not-found', 'profile-reference-unavailable'].includes(canonicalCode ?? '')) return 'unverified';
+  if (['profile-extension-not-found', 'profile-extension-definition-unavailable', 'profile-reference-unavailable'].includes(canonicalCode ?? '')) return 'unverified';
   if (['profile-conformance-incomplete', 'profile-slice-validation-incomplete',
     'profile-slice-validation-error', 'profile-constraint-evaluation-error'].includes(canonicalCode ?? '')) return 'unknown';
   const text = `${canonicalCode ?? ''} ${message ?? ''}`.toLowerCase();

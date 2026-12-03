@@ -24,6 +24,7 @@ import { withoutExemptExtensionExampleUrls } from './example-url-rule.js';
 import { checkAttachmentHasContent } from './attachment-validator.js';
 import { createProfileBindingSelector } from './profile-binding-selection.js';
 import { checkUriIdentifierValue } from './identifier-uri-value-rule.js';
+import { validateChoiceTypeProperties } from './choice-type-property-validator.js';
 
 export class ComplexTypeValidator {
     private valueSetValidator: ValueSetValidator;
@@ -121,13 +122,9 @@ export class ComplexTypeValidator {
                 primaryType.code, fhirVersion,
             );
             if (typeDefinition) {
-                issues.push(...this.datatypeInvariantEvaluator.evaluate({
-                    value: value as Record<string, unknown>,
-                    structureDef: typeDefinition,
-                    basePath,
-                    profileUrl,
-                    fhirVersion,
-                }));
+                issues.push(...this.validateTypeDefinitionRules(
+                    value as Record<string, unknown>, typeDefinition, primaryType.code, basePath, profileUrl, fhirVersion,
+                ));
             }
 
             const effectiveElements = await this.definitionResolver.buildEffectiveElements(
@@ -177,6 +174,32 @@ export class ComplexTypeValidator {
             );
         }
 
+        return issues;
+    }
+
+    private validateTypeDefinitionRules(
+        value: Record<string, unknown>,
+        structureDef: StructureDefinition,
+        typeCode: string,
+        basePath: string,
+        profileUrl: string,
+        fhirVersion: 'R4' | 'R5' | 'R6',
+    ): ValidationIssue[] {
+        const issues = this.datatypeInvariantEvaluator.evaluate({
+            value,
+            structureDef,
+            basePath,
+            profileUrl,
+            fhirVersion,
+        });
+        // Extension.value[x] multiple variants are already reported by extension-structure-rules.
+        if (typeCode !== 'Extension') {
+            issues.push(...validateChoiceTypeProperties(value, structureDef, {
+                basePath,
+                resourceType: basePath.split('.')[0],
+                multipleOnly: true,
+            }));
+        }
         return issues;
     }
 

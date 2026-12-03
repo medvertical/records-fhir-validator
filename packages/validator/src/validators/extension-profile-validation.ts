@@ -19,11 +19,24 @@ import { validationFailureMetadata } from '../utils/validation-execution-failure
 import { profileCanonicalMetadata } from '../utils/sensitive-logging-metadata.js';
 import type { ExtensionProfileCache } from './extension-profile-cache.js';
 import { validateExtensionValueElements } from './extension-value-profile-validation.js';
+import {
+  createExtensionModifierMismatchIssue,
+  createUnavailableExtensionDefinitionIssue,
+  expectedHl7ExtensionPackPackage,
+  isKnownHl7ExtensionPackUrl,
+} from './extension-structure-rules.js';
+import {
+  expectedCrossVersionPackage,
+  isKnownCrossVersionExtensionUrl,
+  isKnownCrossVersionModifierExtensionUrl,
+} from './extension-xver-urls.js';
 import { focusResourceOf } from './sd-fhirpath-focus-resource.js';
 import { validateExtensionValueSlicing } from './extension-value-slicing.js';
 
 interface ValidateExtensionProfileParams {
   extension: Record<string, unknown>;
+  extensionType?: 'extension' | 'modifierExtension';
+  skipModifierMismatchCheck?: boolean;
   profileUrl: string;
   path: string;
   context: ExtensionValidationContext;
@@ -42,6 +55,8 @@ interface ValidateExtensionProfileParams {
 
 export async function validateAgainstExtensionProfile({
   extension,
+  extensionType,
+  skipModifierMismatchCheck = false,
   profileUrl,
   path,
   context,
@@ -56,6 +71,7 @@ export async function validateAgainstExtensionProfile({
   referencingProfile = context.profileSD,
 }: ValidateExtensionProfileParams): Promise<ValidationIssue[]> {
   const issues: ValidationIssue[] = [];
+  const resourceType = resourceTypeOf(context.resource, 'Unknown');
 
   let selected: StructureDefinition | null;
   if (preloadedDefinition !== undefined) {
@@ -70,7 +86,17 @@ export async function validateAgainstExtensionProfile({
       return issues;
     }
   }
-  if (!selected) return issues;
+  if (!selected) {
+    return missingExtensionDefinitionIssues(
+      extension,
+      profileUrl,
+      path,
+      resourceType,
+      context,
+      extensionType,
+      skipModifierMismatchCheck,
+    );
+  }
   let structureDef: StructureDefinition = selected;
   if (!structureDef.snapshot?.element?.length && structureDef.differential?.element?.length) {
     const profileCacheKey = extensionDefinitionCacheKey(selected, context.fhirVersion);
@@ -93,6 +119,16 @@ export async function validateAgainstExtensionProfile({
   if (!structureDef?.snapshot?.element) {
     return issues;
   }
+
+  issues.push(...extensionModifierPlacementIssues(
+    extension,
+    structureDef,
+    profileUrl,
+    path,
+    resourceType,
+    extensionType,
+    skipModifierMismatchCheck,
+  ));
 
   // Extension profiles can declare invariants on their root element. Those
   // constraints are not copied into the containing resource profile's
@@ -163,4 +199,65 @@ function rebaseExtensionConstraintIssue(
       resourceType,
     },
   };
+}
+
+function missingExtensionDefinitionIssues(
+  extension: Record<string, unknown>,
+  profileUrl: string,
+  path: string,
+  resourceType: string,
+  context: ExtensionValidationContext,
+  extensionType?: 'extension' | 'modifierExtension',
+  skipModifierMismatchCheck = false,
+): ValidationIssue[] {
+  const canonicalUrl = profileUrl.split('|')[0] || profileUrl;
+  const effectiveExtensionType = extensionType ?? 'extension';
+  const targetRelease = context.selectedRelease ?? context.fhirVersion;
+  const isCrossVersion = isKnownCrossVersionExtensionUrl(canonicalUrl, effectiveExtensionType);
+  const isKnownPack = isKnownHl7ExtensionPackUrl(canonicalUrl);
+  if (!isCrossVersion && !isKnownPack) return [];
+  const issues: ValidationIssue[] = [];
+  if (isCrossVersion && !skipModifierMismatchCheck && extensionType === 'extension' && isKnownCrossVersionModifierExtensionUrl(canonicalUrl)) {
+    issues.push(createExtensionModifierMismatchIssue(
+      typeof extension.url === 'string' ? extension.url : canonicalUrl,
+      extensionType,
+      path,
+      resourceType,
+    ));
+  }
+  issues.push(createUnavailableExtensionDefinitionIssue(
+    canonicalUrl,
+    effectiveExtensionType,
+    path,
+    resourceType,
+    isCrossVersion
+      ? expectedCrossVersionPackage(canonicalUrl, targetRelease)
+      : expectedHl7ExtensionPackPackage(canonicalUrl, targetRelease),
+  ));
+  return issues;
+}
+
+function extensionModifierPlacementIssues(
+  extension: Record<string, unknown>,
+  structureDef: StructureDefinition,
+  profileUrl: string,
+  path: string,
+  resourceType: string,
+  extensionType?: 'extension' | 'modifierExtension',
+  skipModifierMismatchCheck = false,
+): ValidationIssue[] {
+  if (!extensionType || skipModifierMismatchCheck) return [];
+  const rootElement = structureDef.snapshot?.element?.find(el => el.path === 'Extension');
+  if (!rootElement) return [];
+  const declaredModifier = rootElement.isModifier === true;
+  if ((extensionType === 'modifierExtension' && !declaredModifier)
+    || (extensionType === 'extension' && declaredModifier)) {
+    return [createExtensionModifierMismatchIssue(
+      typeof extension.url === 'string' ? extension.url : profileUrl,
+      extensionType,
+      path,
+      resourceType,
+    )];
+  }
+  return [];
 }

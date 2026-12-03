@@ -4,12 +4,14 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { observePackageFileReads } from './fixtures/package-file-read-observer';
 import { scanPackageDirectory, walkPackageSource } from '../sd-loader-package-source-walker';
+import { clearSharedCanonicalDirectoryCaches } from '../sd-loader-package-directory-index';
 
 describe('sd-loader package source walker', () => {
   const tempDirs: string[] = [];
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    clearSharedCanonicalDirectoryCaches();
     await Promise.all(tempDirs.map(dir => rm(dir, { recursive: true, force: true })));
     tempDirs.length = 0;
   });
@@ -120,6 +122,39 @@ describe('sd-loader package source walker', () => {
     });
 
     expect(result.sourceProfiles).toEqual(new Set(['http://example.org/latest', 'http://example.org/latest|2.0.0']));
+  });
+
+  it('reuses unindexed directory canonical scan results across calls and invalidates when directory changes', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'records-walker-unindexed-'));
+    tempDirs.push(root);
+    await addPackage(root, 'example.unindexed#1.2.3', 'http://example.org/unindexed');
+    const packageDir = path.join(root, 'example.unindexed#1.2.3', 'package');
+    const reads = observePackageFileReads();
+
+    const first = new Set<string>();
+    await scanPackageDirectory(packageDir, first);
+    expect(first).toEqual(new Set(['http://example.org/unindexed', 'http://example.org/unindexed|1.2.3']));
+    const readsAfterFirst = reads.length;
+    expect(readsAfterFirst).toBeGreaterThan(0);
+
+    const second = new Set<string>();
+    await scanPackageDirectory(packageDir, second);
+    expect(second).toEqual(first);
+    expect(reads.length).toBe(readsAfterFirst);
+
+    // Updating the directory invalidates the stat signature so newly added profiles are found.
+    await writeFile(
+      path.join(packageDir, 'StructureDefinition-second.json'),
+      JSON.stringify({ resourceType: 'StructureDefinition', url: 'http://example.org/second', version: '2.0.0' }),
+    );
+    const third = new Set<string>();
+    await scanPackageDirectory(packageDir, third);
+    expect(third).toEqual(new Set([
+      'http://example.org/unindexed',
+      'http://example.org/unindexed|1.2.3',
+      'http://example.org/second',
+      'http://example.org/second|2.0.0',
+    ]));
   });
 });
 

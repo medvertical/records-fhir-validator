@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { PreparedProfileDefinitions, copyPreparedProfileDefinition, prepareFileProfileDefinition,
   preparedProfileDefinitionKey, preparedProfileBasis, leasePreparedProfileDefinition,
-  sealPreparedProfileDefinition } from '../prepared-profile-definitions.js';
+  profileDefinitionMetadataKey, sealPreparedProfileDefinition } from '../prepared-profile-definitions.js';
+import { definitionContentHash } from '../profile-definition-metadata.js';
 import { recordProfilePackageProvenance, lookupProfilePackageProvenance } from '../../package/canonical-pin-provenance.js';
 import { recordElementTypeProfileSource, elementTypeProfileSource } from '../../package/element-profile-reference-provenance.js';
 import { recordNumberSource } from '../../input/number-source.js';
@@ -134,5 +135,26 @@ describe('owned profile definitions', () => {
     expect(plainCopy).not.toBe(plainTemplate);
     expect(plainCopy.snapshot).toBe(plainTemplate.snapshot);
     expect(Object.isFrozen(plainCopy.snapshot!.element[0])).toBe(true);
+  });
+
+  it('produces identical canonical hashes across frozen, unfrozen, new-Array, and decoded forms', () => {
+    const unfrozen = profile();
+    const frozen = structuredClone(unfrozen);
+    Object.freeze(frozen.snapshot!.element[0].type);
+    Object.freeze(frozen.snapshot!.element);
+    Object.freeze(frozen);
+
+    const allocated = profile();
+    const allocatedTypes = new Array<{ code: string; profile: string[] }>(1);
+    allocatedTypes[0] = { code: 'Identifier', profile: ['https://example.test/Child'] };
+    allocated.snapshot!.element[0].type = allocatedTypes;
+
+    const hashUnfrozen = definitionContentHash(unfrozen);
+    expect(hashUnfrozen).toBeDefined();
+    expect(definitionContentHash(frozen)).toBe(hashUnfrozen);
+    expect(definitionContentHash(allocated)).toBe(hashUnfrozen);
+
+    const decoded = prepareFileProfileDefinition(profile());
+    expect(preparedProfileDefinitionKey(decoded)).toBe(profileDefinitionMetadataKey(profile()));
   });
 });

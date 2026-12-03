@@ -1,4 +1,4 @@
-import type { ValidationSettings } from './settings.js';
+import type { EngineValidationSettings } from './settings.js';
 import type { TerminologyAuthConfig, TerminologyServer } from './settings-terminology.js';
 
 type TerminologySecretField =
@@ -28,6 +28,9 @@ export type PublicTerminologyServer = Omit<TerminologyServer, 'authConfig'> & {
 };
 
 /** Settings DTO that is safe to serialize to browsers and API consumers. */
-export type PublicValidationSettings = Omit<ValidationSettings, 'terminologyServers'> & {
+export type PublicEngineValidationSettings = Omit<EngineValidationSettings, 'terminologyServers'> & {
   terminologyServers?: PublicTerminologyServer[];
 };
+
+/** @deprecated Use PublicEngineValidationSettings (or Records' platform PublicValidationSettings). */
+export type PublicValidationSettings = PublicEngineValidationSettings;

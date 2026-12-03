@@ -1,28 +1,22 @@
-// Factory functions building MII 2026 / EHDS 2026 preset settings.
+// Factory functions building MII 2026 / EHDS 2026 engine preset settings.
 
-import type { ValidationSettings } from '../settings.js';
-import { DEFAULT_VALIDATION_SETTINGS_R4 } from './base-settings.js';
+import type { EngineValidationSettings } from '../settings.js';
+import { DEFAULT_ENGINE_VALIDATION_SETTINGS_R4 } from './base-settings.js';
 import {
   type Mii2026ValidationSettingsOverrides,
   MII_2026_PACKAGE_SET,
   MII_2026_PACKAGE_VERSIONS,
-  MII_2026_IG_PACKAGES,
   HL7_EU_EHDS_2026_PACKAGE_SET,
   HL7_EU_EHDS_2026_PACKAGE_VERSIONS,
-  HL7_EU_EHDS_2026_IG_PACKAGES,
 } from './ig-packages.js';
 
 /**
- * Create an R4 validation settings object for the MII 2026 package set.
- *
- * The preset keeps the standard Records validator behavior but pins every
- * MII package version used by the 2026 conformance target so automatic package
- * downloads and optional HAPI parity runs resolve deterministic IG versions.
+ * Create an R4 engine validation settings object for the MII 2026 package set.
  */
 export function createMii2026ValidationSettings(
   overrides: Mii2026ValidationSettingsOverrides = {}
-): ValidationSettings {
-  const settings = JSON.parse(JSON.stringify(DEFAULT_VALIDATION_SETTINGS_R4)) as ValidationSettings;
+): EngineValidationSettings {
+  const settings = structuredClone(DEFAULT_ENGINE_VALIDATION_SETTINGS_R4);
   const approvedPackages = new Set([
     ...(settings.packageDownload?.approvedPackages ?? []),
     ...MII_2026_PACKAGE_SET.map(({ id }) => id)
@@ -44,12 +38,6 @@ export function createMii2026ValidationSettings(
     packageRegistry: true
   };
 
-  settings.hapiConfig = {
-    enabled: settings.hapiConfig?.enabled ?? false,
-    timeout: settings.hapiConfig?.timeout ?? 30000,
-    igPackages: MII_2026_IG_PACKAGES,
-    enableBestPractice: settings.hapiConfig?.enableBestPractice ?? true
-  };
   settings.mii = {
     preset: 'mii-2026',
     terminologyMode: 'mii-local-blaze',
@@ -77,23 +65,16 @@ export function createMii2026ValidationSettings(
       ...settings.profileSources,
       ...overrides.profileSources
     },
-    hapiConfig: {
-      ...settings.hapiConfig,
-      ...overrides.hapiConfig
-    }
   };
 }
 
 /**
- * Create an R4 validation settings object for EHDS-oriented data tests.
- *
- * European scenarios have their own package set; a German research deployment
- * can explicitly combine it with MII after reviewing dependency compatibility.
+ * Create an R4 engine validation settings object for EHDS-oriented conformance checks.
  */
 export function createEhds2026ValidationSettings(
   overrides: Mii2026ValidationSettingsOverrides = {}
-): ValidationSettings {
-  const settings = structuredClone(DEFAULT_VALIDATION_SETTINGS_R4);
+): EngineValidationSettings {
+  const settings = structuredClone(DEFAULT_ENGINE_VALIDATION_SETTINGS_R4);
   const approvedPackages = new Set([
     ...(settings.packageDownload?.approvedPackages ?? []),
     ...HL7_EU_EHDS_2026_PACKAGE_SET.map(({ id }) => id)
@@ -108,13 +89,6 @@ export function createEhds2026ValidationSettings(
     approvedPackages: Array.from(approvedPackages),
     requireApproval: settings.packageDownload?.requireApproval ?? false,
     autoDownload: settings.packageDownload?.autoDownload ?? true
-  };
-
-  settings.hapiConfig = {
-    enabled: settings.hapiConfig?.enabled ?? false,
-    timeout: settings.hapiConfig?.timeout ?? 30000,
-    igPackages: [...HL7_EU_EHDS_2026_IG_PACKAGES],
-    enableBestPractice: settings.hapiConfig?.enableBestPractice ?? true
   };
 
   return {
@@ -138,9 +112,5 @@ export function createEhds2026ValidationSettings(
       simplifier: overrides.profileSources?.simplifier ?? settings.profileSources?.simplifier ?? true,
       packageRegistry: overrides.profileSources?.packageRegistry ?? settings.profileSources?.packageRegistry ?? true
     },
-    hapiConfig: {
-      ...settings.hapiConfig,
-      ...overrides.hapiConfig
-    }
   };
 }

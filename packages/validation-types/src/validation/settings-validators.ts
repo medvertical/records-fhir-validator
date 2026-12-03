@@ -4,10 +4,10 @@
  * Validation logic for validation settings.
  */
 
-import type { ValidationSettings, ValidationSettingsValidationResult } from './settings.js';
+import type { EngineValidationSettings, ValidationSettingsValidationResult } from './settings.js';
 import type { ValidationAspect, FHIRVersion } from './enums.js';
 import { PERFORMANCE_LIMITS } from './settings.js';
-import { safeParseSettings } from './settings-schema.js';
+import { safeParseEngineSettings } from './settings-schema.js';
 import {
   getAllResourceTypesForVersion,
   getR5SpecificResourceTypes
@@ -24,7 +24,7 @@ import {
 /**
  * Validate performance settings
  */
-export function validatePerformanceSettings(performance: ValidationSettings['performance']): {
+export function validatePerformanceSettings(performance: EngineValidationSettings['performance']): {
   isValid: boolean;
   errors: string[];
   warnings: string[];
@@ -70,7 +70,7 @@ export function validatePerformanceSettings(performance: ValidationSettings['per
 /**
  * Validate resource type filtering settings
  */
-export function validateResourceTypeSettings(resourceTypes: ValidationSettings['resourceTypes']): {
+export function validateResourceTypeSettings(resourceTypes: EngineValidationSettings['resourceTypes']): {
   isValid: boolean;
   errors: string[];
   warnings: string[];
@@ -118,7 +118,7 @@ export function validateResourceTypeSettings(resourceTypes: ValidationSettings['
  * Validate resource type filtering settings against a specific FHIR version
  */
 export function validateResourceTypeSettingsForVersion(
-  resourceTypes: ValidationSettings['resourceTypes'],
+  resourceTypes: EngineValidationSettings['resourceTypes'],
   version: FHIRVersion
 ): {
   isValid: boolean;
@@ -184,13 +184,13 @@ export function validateResourceTypeSettingsForVersion(
  * Validate complete validation settings against a specific FHIR version
  */
 export function validateValidationSettings(
-  settings: ValidationSettings,
+  settings: EngineValidationSettings,
   version: FHIRVersion
 ): ValidationSettingsValidationResult {
   const errors: string[] = [];
   const warnings: string[] = [];
 
-  const schemaResult = safeParseSettings(settings);
+  const schemaResult = safeParseEngineSettings(settings);
   if (!schemaResult.success) {
     return {
       isValid: false,

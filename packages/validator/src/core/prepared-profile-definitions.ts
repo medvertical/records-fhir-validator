@@ -1,13 +1,18 @@
 import { createHash } from 'node:crypto';
 import { types } from 'node:util';
-import { serialize } from 'node:v8';
 import { copyProfilePackageProvenance, type ProfileIdentity as ProfileReferenceSource } from '../package/canonical-pin-provenance.js';
 import {
   copyElementTypeProfileSource,
   copyElementTypeTargetProfileSource,
   copyNestedElementProfileSources,
 } from '../package/element-profile-reference-provenance.js';
-import { MAX_DEFINITION_BYTES, definitionAuthority, definitionContentHash, definitionReferences, encodeDefinitionMetadata } from './profile-definition-metadata.js';
+import {
+  definitionAuthority,
+  definitionContentHash,
+  definitionReferences,
+  encodeDecodedDefinitionMetadata,
+  encodeDefinitionMetadata,
+} from './profile-definition-metadata.js';
 import type { ElementDefinition, ElementType, StructureDefinition } from './structure-definition-types.js';
 import { copyPreparedProfileRules } from './prepared-profile-rules.js';
 
@@ -103,8 +108,8 @@ export class PreparedProfileDefinitions {
 export function prepareFileProfileDefinition(profile: StructureDefinition): StructureDefinition {
   if (definitionView(profile)) return profile;
   try {
-    const encoded = serialize(profile);
-    if (encoded.byteLength > MAX_DEFINITION_BYTES || definitionAuthority(profile) === undefined) return profile;
+    const encoded = encodeDecodedDefinitionMetadata(profile);
+    if (!encoded || definitionAuthority(profile) === undefined) return profile;
     freezeDefinition(profile);
     remember(profile, digest(encoded), encoded.byteLength);
     return profile;

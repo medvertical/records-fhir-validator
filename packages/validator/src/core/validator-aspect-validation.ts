@@ -3,6 +3,8 @@ import { createValidationIssue } from '../issues/issue-factory.js';
 import { BatchValidationAbortedError, type BatchValidationOptions } from './batch-validator.js';
 import { buildMultiAspectValidateCallback } from './multi-aspect-validate-callback.js';
 import type { MultiAspectValidateResult } from './multi-aspect-types.js';
+import { preloadProfiles } from './profile-batch-preloader.js';
+import { getDeclaredProfiles } from './declared-profile-utils.js';
 import { groupResourcesByProfile, shouldPrepareProfileBatch } from './batch-resource-planning.js';
 import { isRecord, resourceTypeOf } from './fhir-resource.js';
 import { isCustomRuleReleaseModelCoherent } from '../custom-rules/applicability.js';
@@ -113,6 +115,34 @@ async function executeRecordsAspects(
     options.profileUrl,
   ).keys().next().value;
   if (!profileUrl) throw new Error('Resource profile could not be resolved');
+  if (
+    isRecord(resource)
+    && resource.resourceType === 'Bundle'
+    && Array.isArray(resource.entry)
+    && resource.entry.length > 0
+    && shouldPrepareProfileBatch([resource], options)
+  ) {
+    const entryResources = resource.entry
+      .flatMap(entry => (isRecord(entry) && isRecord(entry.resource) ? [entry.resource] : []));
+    const preloadUrls = Array.from(new Set([
+      profileUrl,
+      ...getDeclaredProfiles(resource),
+      ...groupResourcesByProfile(entryResources).keys(),
+      ...entryResources.flatMap(getDeclaredProfiles),
+    ]));
+    await preloadProfiles(
+      context.sdLoader,
+      context.profileCache,
+      context.snapshotGenerator,
+      preloadUrls,
+      fhirVersion,
+      options.fhirClient,
+      options.settings,
+      profileSourceContext,
+      context.profileWarmupCoordinator,
+    );
+    if (options.shouldStop?.()) throw new BatchValidationAbortedError();
+  }
   const validate = buildMultiAspectValidateCallback(
     toMultiAspectExecutorDeps(context, options.fhirClient),
     options.aspects,

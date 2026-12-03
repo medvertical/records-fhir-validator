@@ -1,5 +1,18 @@
 import { BoundedLruCache } from '../../cache/bounded-lru-cache.js';
+import { getMaxConcurrentRemoteTerminologyRequests } from '../terminology-api-remote-policy.js';
 import { getTerminologyHttpTransport } from '../terminology-http-transport.js';
+import { runSingleFlight } from '../terminology-pending-requests.js';
+import {
+  sharedTerminologyRequestBroker,
+  type TerminologyRemoteOperation,
+} from '../terminology-request-broker.js';
+import {
+  clearPersistentTerminologyOperationCache,
+  readPersistentTerminologyEntry,
+  writePersistentTerminologyEntry,
+  type TerminologyCacheNamespace,
+} from '../terminology-operation-cache-store.js';
+import { getTerminologyServerScope } from '../terminology-server-scope.js';
 import { canDelegateCodeValidation } from '../valueset-delegation-policy.js';
 import { resolveTerminologyServerForSystem } from '../valueset-server-routing.js';
 import type { TerminologyApiAuthConfig, TerminologyResolutionConfig } from '../valueset-types.js';
@@ -61,11 +74,15 @@ export class TxKnowledgeLookupClient {
   private readonly loincCache = new BoundedLruCache<string, LoincConceptInfo | null>(500);
   private readonly snomedCache = new BoundedLruCache<string, SnomedConceptInfo | null>(500);
   private readonly lateralizableCache = new BoundedLruCache<string, boolean | null>(500);
+  private readonly pendingLoinc = new Map<string, Promise<LoincConceptInfo | null>>();
+  private readonly pendingSnomed = new Map<string, Promise<SnomedConceptInfo | null>>();
+  private readonly pendingLateralizable = new Map<string, Promise<boolean | null>>();
 
   clear(): void {
     this.loincCache.clear();
     this.snomedCache.clear();
     this.lateralizableCache.clear();
+    void clearPersistentTerminologyOperationCache(undefined, ['loinc', 'snomed', 'lateralizable']);
   }
 
   async lookupLoinc(
@@ -73,20 +90,19 @@ export class TxKnowledgeLookupClient {
     config: TerminologyResolutionConfig | undefined,
     fhirVersion: FhirRelease,
   ): Promise<LoincConceptInfo | null> {
-    const target = resolveTarget(LOINC_SYSTEM, config, fhirVersion);
-    if (!target) return null;
-    const key = `${target.url}|${code}`;
-    const cached = this.loincCache.get(key);
-    if (cached !== undefined) return cached;
-
-    const params = await fetchFhirParameters(
-      `${target.url}/CodeSystem/$lookup?system=${encodeURIComponent(LOINC_SYSTEM)}&code=${encodeURIComponent(code)}`,
-      target.auth,
-      target.timeoutMs,
+    return this.fetchCachedKnowledge(
+      'loinc',
+      LOINC_SYSTEM,
+      config,
+      fhirVersion,
+      code,
+      `${LOINC_SYSTEM}|${code}`,
+      this.loincCache,
+      this.pendingLoinc,
+      'codesystem-validate-code',
+      targetUrl => `${targetUrl}/CodeSystem/$lookup?system=${encodeURIComponent(LOINC_SYSTEM)}&code=${encodeURIComponent(code)}`,
+      params => (params ? parseLoincInfo(code, params) : null),
     );
-    const info = params ? parseLoincInfo(code, params) : null;
-    this.loincCache.set(key, info);
-    return info;
   }
 
   async lookupSnomed(
@@ -94,20 +110,19 @@ export class TxKnowledgeLookupClient {
     config: TerminologyResolutionConfig | undefined,
     fhirVersion: FhirRelease,
   ): Promise<SnomedConceptInfo | null> {
-    const target = resolveTarget(SNOMED_SYSTEM, config, fhirVersion);
-    if (!target) return null;
-    const key = `${target.url}|${code}`;
-    const cached = this.snomedCache.get(key);
-    if (cached !== undefined) return cached;
-
-    const params = await fetchFhirParameters(
-      `${target.url}/CodeSystem/$lookup?system=${encodeURIComponent(SNOMED_SYSTEM)}&code=${encodeURIComponent(code)}`,
-      target.auth,
-      target.timeoutMs,
+    return this.fetchCachedKnowledge(
+      'snomed',
+      SNOMED_SYSTEM,
+      config,
+      fhirVersion,
+      code,
+      `${SNOMED_SYSTEM}|${code}`,
+      this.snomedCache,
+      this.pendingSnomed,
+      'codesystem-validate-code',
+      targetUrl => `${targetUrl}/CodeSystem/$lookup?system=${encodeURIComponent(SNOMED_SYSTEM)}&code=${encodeURIComponent(code)}`,
+      params => (params ? parseSnomedInfo(code, params) : null),
     );
-    const info = params ? parseSnomedInfo(code, params) : null;
-    this.snomedCache.set(key, info);
-    return info;
   }
 
   async isSnomedLateralizable(
@@ -115,19 +130,71 @@ export class TxKnowledgeLookupClient {
     config: TerminologyResolutionConfig | undefined,
     fhirVersion: FhirRelease,
   ): Promise<boolean | null> {
-    const target = resolveTarget(SNOMED_SYSTEM, config, fhirVersion);
+    return this.fetchCachedKnowledge(
+      'lateralizable',
+      SNOMED_SYSTEM,
+      config,
+      fhirVersion,
+      code,
+      `lat|${code}`,
+      this.lateralizableCache,
+      this.pendingLateralizable,
+      'valueset-validate-code',
+      targetUrl => `${targetUrl}/ValueSet/$validate-code?url=${encodeURIComponent(LATERALIZABLE_REFSET_VS)}`
+        + `&system=${encodeURIComponent(SNOMED_SYSTEM)}&code=${encodeURIComponent(code)}`,
+      params => {
+        const result = params?.parameter?.find(p => p.name === 'result')?.valueBoolean;
+        return typeof result === 'boolean' ? result : null;
+      },
+    );
+  }
+
+  private async fetchCachedKnowledge<T>(
+    namespace: Extract<TerminologyCacheNamespace, 'loinc' | 'snomed' | 'lateralizable'>,
+    system: string,
+    config: TerminologyResolutionConfig | undefined,
+    fhirVersion: FhirRelease,
+    _code: string,
+    suffix: string,
+    cache: BoundedLruCache<string, T>,
+    pending: Map<string, Promise<T>>,
+    operation: TerminologyRemoteOperation,
+    buildUrl: (targetUrl: string) => string,
+    parse: (params: FhirParameters | null) => T,
+  ): Promise<T | null> {
+    const target = resolveTarget(system, config, fhirVersion);
     if (!target) return null;
-    const key = `${target.url}|${code}`;
-    const cached = this.lateralizableCache.get(key);
+    const scope = getTerminologyServerScope(target.url, target.auth);
+    const key = JSON.stringify([scope, fhirVersion, suffix]);
+    const cached = cache.get(key);
     if (cached !== undefined) return cached;
 
-    const url = `${target.url}/ValueSet/$validate-code?url=${encodeURIComponent(LATERALIZABLE_REFSET_VS)}`
-      + `&system=${encodeURIComponent(SNOMED_SYSTEM)}&code=${encodeURIComponent(code)}`;
-    const params = await fetchFhirParameters(url, target.auth, target.timeoutMs);
-    const result = params?.parameter?.find(p => p.name === 'result')?.valueBoolean;
-    const value = typeof result === 'boolean' ? result : null;
-    this.lateralizableCache.set(key, value);
-    return value;
+    const persisted = readPersistentTerminologyEntry<T>(namespace, key);
+    if (persisted !== undefined) {
+      cache.set(key, persisted);
+      return persisted;
+    }
+
+    return runSingleFlight(pending, key, () => undefined, async () => {
+      const rechecked = cache.get(key);
+      if (rechecked !== undefined) return rechecked;
+      const persistedRecheck = readPersistentTerminologyEntry<T>(namespace, key);
+      if (persistedRecheck !== undefined) {
+        cache.set(key, persistedRecheck);
+        return persistedRecheck;
+      }
+      const maxConcurrency = getMaxConcurrentRemoteTerminologyRequests(config!);
+      const params = await sharedTerminologyRequestBroker.run(
+        scope,
+        operation,
+        maxConcurrency,
+        () => fetchFhirParameters(buildUrl(target.url), target.auth, target.timeoutMs),
+      );
+      const parsed = parse(params);
+      cache.set(key, parsed);
+      if (parsed !== null) writePersistentTerminologyEntry(namespace, key, parsed);
+      return parsed;
+    });
   }
 }
 

@@ -68,7 +68,7 @@ profile resolution, custom rules, logging, package installation, or warmup
 lifecycle hooks should import from the dedicated host surface:
 
 ```ts
-import { setProfileSource, resetWarmupState } from '@records-fhir/validator/host';
+import { setProfileSource } from '@records-fhir/validator/host';
 ```
 
 The FHIR Schema converter and validation graph are available as an experimental

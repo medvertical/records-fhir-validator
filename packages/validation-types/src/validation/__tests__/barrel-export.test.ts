@@ -67,7 +67,6 @@ describe('Barrel Export (shared/validation/index.ts)', () => {
         invariant: { enabled: true, severity: 'error' },
         custom_rule: { enabled: true, severity: 'error' },
         metadata: { enabled: true, severity: 'error' },
-        anomaly: { enabled: true, severity: 'info' }
       },
       performance: {
         maxConcurrent: 5,
@@ -92,9 +91,10 @@ describe('Barrel Export (shared/validation/index.ts)', () => {
 
   it('should export constants', async () => {
     // Import constants to verify they're exported
-    const { DEFAULT_VALIDATION_STRICTNESS, VALIDATION_ASPECTS } = await import('../index');
+    const { DEFAULT_VALIDATION_STRICTNESS, ENGINE_VALIDATION_ASPECTS, VALIDATION_ASPECTS } = await import('../index');
     expect(DEFAULT_VALIDATION_STRICTNESS).toBe('standard');
     expect(VALIDATION_ASPECTS).toHaveLength(8);
+    expect(ENGINE_VALIDATION_ASPECTS).toHaveLength(7);
   });
 });
 

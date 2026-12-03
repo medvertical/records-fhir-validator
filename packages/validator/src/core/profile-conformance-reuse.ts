@@ -7,6 +7,7 @@ import { profileConformanceInputKey } from './profile-conformance-input.js';
 
 type Observation = { live: boolean; parent?: Observation };
 const observedInputs = new AsyncLocalStorage<Observation>();
+const activeQuestionKeys = new AsyncLocalStorage<ReadonlySet<string>>();
 
 /** A nested evaluation also makes every enclosing verdict depend on the live input. */
 export function observeLiveConformanceInput(): void {
@@ -16,8 +17,9 @@ export function observeLiveConformanceInput(): void {
 }
 
 export function observeFHIRPathConformanceInputs(expression: string): void {
+  const withoutStrings = expression.replace(/'(?:\\.|[^'\\])*'/g, "''");
   if (observedInputs.getStore()
-    && /\\|\b(?:now|today|timeOfDay|memberOf|subsumes|subsumedBy|translate)\b/u.test(expression)) {
+    && /\\|\b(?:now|today|timeOfDay|memberOf|subsumes|subsumedBy|translate)\b/u.test(withoutStrings)) {
     observeLiveConformanceInput();
   }
 }
@@ -25,7 +27,7 @@ export function observeFHIRPathConformanceInputs(expression: string): void {
 interface ConformanceQuestion {
   profileKey: string;
   fhirVersion: string;
-  recursionDepth: number;
+  recursionDepth?: number;
   resource: Record<string, unknown>;
   enclosingBundle?: Record<string, unknown>;
   containingResource?: Record<string, unknown>;
@@ -33,9 +35,10 @@ interface ConformanceQuestion {
   currentOwner(): object;
 }
 
-/** Session-owned verdicts, with no payloads or shared pending work. */
+/** Session-owned verdicts, with bounded coalescing for identical offline questions. */
 export class ProfileConformanceReuse {
   private readonly verdicts = new BoundedLruCache<string, { verdict: boolean; failureIssues: ValidationIssue[] }>(512);
+  private readonly pending = new Map<string, Promise<void>>();
   private readonly identities = new WeakMap<object, number>();
   private nextIdentity = 1;
 
@@ -57,17 +60,67 @@ export class ProfileConformanceReuse {
     const fingerprint = profileConformanceInputKey(inputs);
     if (!fingerprint) return undefined;
     const key = JSON.stringify([this.id(basis), this.id(owner), input.profileKey, input.fhirVersion,
-      input.recursionDepth, ...resources.map(resource => this.id(resource)), fingerprint]);
+      ...resources.map(resource => this.id(resource)), fingerprint]);
     const stillCurrent = () => activeConformanceBasis() === basis && input.currentOwner() === owner;
     const completed = this.verdicts.get(key);
+    const activeKeys = activeQuestionKeys.getStore();
+    const waitForPending = !completed && this.pending.has(key) && !activeKeys?.has(key)
+      ? async (): Promise<{ completed: boolean; failureIssues: ValidationIssue[] } | undefined> => {
+          while (true) {
+            const inflight = this.pending.get(key);
+            if (!inflight) break;
+            await inflight;
+            const settled = this.verdicts.get(key);
+            if (settled && stillCurrent() && profileConformanceInputKey(inputs) === fingerprint) {
+              return { completed: settled.verdict, failureIssues: structuredClone(settled.failureIssues) };
+            }
+            if (!stillCurrent() || profileConformanceInputKey(inputs) !== fingerprint) {
+              return undefined;
+            }
+          }
+          return undefined;
+        }
+      : undefined;
     return {
       completed: completed?.verdict,
       failureIssues: completed ? structuredClone(completed.failureIssues) : undefined,
+      waitForPending,
       observe: async <T>(run: () => Promise<T>) => {
         const observation = { live: false, parent: observedInputs.getStore() };
-        const result = await observedInputs.run(observation, run);
+        const shouldTrackPending = !activeKeys?.has(key) && !this.pending.has(key);
+        let finish: (() => void) | undefined;
+        let runPromise: Promise<T>;
+        if (shouldTrackPending) {
+          let resolvePending!: () => void;
+          const pendingPromise = new Promise<void>(resolve => {
+            resolvePending = resolve;
+          });
+          this.pending.set(key, pendingPromise);
+          const nextActiveKeys = new Set(activeKeys);
+          nextActiveKeys.add(key);
+          let finished = false;
+          finish = () => {
+            if (finished) return;
+            finished = true;
+            if (this.pending.get(key) === pendingPromise) {
+              this.pending.delete(key);
+            }
+            resolvePending();
+          };
+          runPromise = activeQuestionKeys.run(nextActiveKeys, () => observedInputs.run(observation, run));
+        } else {
+          runPromise = observedInputs.run(observation, run);
+        }
+        let result: T;
+        try {
+          result = await runPromise;
+        } catch (error) {
+          finish?.();
+          throw error;
+        }
         return {
           result,
+          finish,
           remember: (verdict: boolean, failureIssues: ValidationIssue[] = []) => {
             if (!observation.live && stillCurrent() && profileConformanceInputKey(inputs) === fingerprint) {
               this.verdicts.set(key, { verdict, failureIssues: structuredClone(failureIssues) });

@@ -11,8 +11,10 @@ import * as path from 'node:path';
 export type ExampleFolderDeclaration = { file: string; resourceType: string; url: string; version?: string };
 
 const INDEXED_TYPES = new Set(['CodeSystem', 'ValueSet', 'StructureDefinition']);
+const MAX_CACHED_DIRECTORY_SETS = 16;
+const PACKAGE_READ_CONCURRENCY = 32;
 
-let cached: { key: string; index: Promise<Map<string, ExampleFolderDeclaration[]>> } | null = null;
+const cachedIndexes = new Map<string, Promise<Map<string, ExampleFolderDeclaration[]>>>();
 
 export async function exampleFolderDeclarations(
   directories: readonly string[],
@@ -32,22 +34,44 @@ export async function readExampleFolderResource<T>(file: string): Promise<T | nu
 
 /** Rebuilt when a store gains or loses a package, which changes its mtime. */
 async function exampleFolderIndex(directories: readonly string[]): Promise<Map<string, ExampleFolderDeclaration[]>> {
-  const stamps = await Promise.all(directories.map(directory =>
+  const normalized = [...new Set(directories.map(directory => path.resolve(directory)))].sort();
+  const stamps = await Promise.all(normalized.map(directory =>
     fs.stat(directory).then(stat => `${directory}@${stat.mtimeMs}`, () => `${directory}@-`)));
   const key = stamps.join('\n');
-  if (cached?.key !== key) cached = { key, index: buildIndex(directories) };
-  return cached.index;
+  const existing = cachedIndexes.get(key);
+  if (existing) {
+    cachedIndexes.delete(key);
+    cachedIndexes.set(key, existing);
+    return existing;
+  }
+  const index = buildIndex(normalized);
+  cachedIndexes.set(key, index);
+  while (cachedIndexes.size > MAX_CACHED_DIRECTORY_SETS) {
+    const oldest = cachedIndexes.keys().next().value;
+    if (oldest === undefined) break;
+    cachedIndexes.delete(oldest);
+  }
+  return index;
 }
 
 async function buildIndex(directories: readonly string[]): Promise<Map<string, ExampleFolderDeclaration[]>> {
   const index = new Map<string, ExampleFolderDeclaration[]>();
+  const folders: string[] = [];
   for (const directory of directories) {
     const packages = await fs.readdir(directory).catch(() => [] as string[]);
     for (const packageName of packages.sort()) {
-      const folder = path.join(directory, packageName, 'package', 'example');
-      for (const declaration of await readFolderIndex(folder)) {
+      folders.push(path.join(directory, packageName, 'package', 'example'));
+    }
+  }
+  for (let offset = 0; offset < folders.length; offset += PACKAGE_READ_CONCURRENCY) {
+    const chunk = folders.slice(offset, offset + PACKAGE_READ_CONCURRENCY);
+    const results = await Promise.all(chunk.map(readFolderIndex));
+    for (const declarations of results) {
+      for (const declaration of declarations) {
         const key = `${declaration.resourceType}|${declaration.url}`;
-        index.set(key, [...(index.get(key) ?? []), declaration]);
+        const existing = index.get(key);
+        if (existing) existing.push(declaration);
+        else index.set(key, [declaration]);
       }
     }
   }

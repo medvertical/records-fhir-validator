@@ -1,13 +1,35 @@
+import { isImmutableTerminologyObject } from './immutable-code-system-metadata.js';
 import { hasUnknownTerminologyModifiers } from './valueset-concept-filter-membership.js';
 
 const record = (value: unknown): Record<string, unknown> | undefined => value && typeof value === 'object' && !Array.isArray(value)
   ? value as Record<string, unknown> : undefined;
 const optionalText = (value: unknown) => value === undefined || typeof value === 'string' && value.length > 0;
+const authorityCache = new WeakMap<object, Map<string, string | undefined>>();
 
 /** A typed loader result still needs a trustworthy finite-set shape before absence can prove invalidity. */
 export function finiteTerminologyAuthorityFailure(input: unknown, kind: 'CodeSystem' | 'ValueSet' | 'expansion', limit: number): string | undefined {
   const source = record(input);
   if (!source) return 'terminology-invalid-shape';
+  if (isImmutableTerminologyObject(source)) {
+    let byKey = authorityCache.get(source);
+    const cacheKey = `${kind}:${limit}`;
+    if (byKey?.has(cacheKey)) return byKey.get(cacheKey);
+    const result = computeFiniteTerminologyAuthorityFailure(source, kind, limit);
+    if (!byKey) {
+      byKey = new Map();
+      authorityCache.set(source, byKey);
+    }
+    byKey.set(cacheKey, result);
+    return result;
+  }
+  return computeFiniteTerminologyAuthorityFailure(source, kind, limit);
+}
+
+function computeFiniteTerminologyAuthorityFailure(
+  source: Record<string, unknown>,
+  kind: 'CodeSystem' | 'ValueSet' | 'expansion',
+  limit: number,
+): string | undefined {
   if (hasUnknownTerminologyModifiers(source)) return 'terminology-modifiers-unsupported';
   if (!validExtensions(source.extension) || !validMetadataTags(source.meta)) return 'terminology-invalid-shape';
   if (kind === 'expansion' && source.parameter !== undefined && (!Array.isArray(source.parameter)

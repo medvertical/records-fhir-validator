@@ -54,7 +54,7 @@ export async function validateCodeSystemRemotely(
     override?.authoritativeSnomedEdition === true,
     displayLanguage,
   );
-  const cached = context.operationCache.getCodeSystemValidateCode<CodeSystemValidationResult>(cacheKey);
+  const cached = context.operationCache.getCodeSystemValidateCode(cacheKey);
   if (cached) {
     logger.debug('[TerminologyApiClient] CodeSystem validate-code cache hit', terminologyTargetMetadata(system, code));
     return cached;

@@ -43,7 +43,7 @@ jobs:
         run: npm install --global "$(node -p 'require("./package.json").packageManager')" --ignore-scripts
 
       - name: Install dependencies
-        run: npm ci
+        run: npm install
 
       - name: Build validator packages
         run: npm run build

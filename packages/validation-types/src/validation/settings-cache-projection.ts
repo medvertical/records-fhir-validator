@@ -1,4 +1,4 @@
-import type { ValidationSettings } from './settings.js';
+import type { EngineValidationSettings } from './settings.js';
 import type { TerminologyAuthConfig } from './settings-terminology.js';
 
 type SanitizedAuthHints = Partial<{
@@ -11,9 +11,9 @@ type SanitizedAuthHints = Partial<{
   hasPassphrase: boolean;
 }>;
 
-export function buildSecretFreeValidationSettingsCacheProjection(settings: ValidationSettings) {
+export function buildSecretFreeEngineSettingsCacheProjection(settings: EngineValidationSettings) {
   return {
-    aspects: buildNormalizedAspectProjection(settings),
+    aspects: buildNormalizedEngineAspectProjection(settings),
     validationCopy: buildNormalizedValidationCopyProjection(settings),
     validationStrictness: settings.validationStrictness,
     terminologyServers: buildNormalizedTerminologyServersProjection(settings, { includeAuthSecrets: false }),
@@ -27,8 +27,7 @@ export function buildSecretFreeValidationSettingsCacheProjection(settings: Valid
     profileSources: settings.profileSources,
     imposedProfiles: buildNormalizedImposedProfilesProjection(settings),
     recursiveReferenceValidation: buildNormalizedRecursiveReferenceProjection(settings),
-    packageDownload: buildNormalizedPackageDownloadProjection(settings),
-    hapiConfig: buildNormalizedHapiConfigProjection(settings),
+    packageDownload: buildNormalizedEnginePackageDownloadProjection(settings),
     fhirVersion: settings.fhirVersion ?? settings.resourceTypes?.fhirVersion,
     resourceTypes: buildNormalizedResourceTypesProjection(settings),
     enableBestPracticeChecks: settings.enableBestPracticeChecks,
@@ -41,7 +40,10 @@ export function buildSecretFreeValidationSettingsCacheProjection(settings: Valid
   };
 }
 
-export function buildNormalizedAspectProjection(settings: ValidationSettings) {
+/** @deprecated Use buildSecretFreeEngineSettingsCacheProjection (or platform projection in Records). */
+export const buildSecretFreeValidationSettingsCacheProjection = buildSecretFreeEngineSettingsCacheProjection;
+
+export function buildNormalizedEngineAspectProjection(settings: EngineValidationSettings) {
   return {
     structural: normalizeAspect(settings.aspects?.structural, true, 'error'),
     profile: normalizeAspect(settings.aspects?.profile, true, 'warning'),
@@ -50,11 +52,13 @@ export function buildNormalizedAspectProjection(settings: ValidationSettings) {
     invariant: normalizeAspect(settings.aspects?.invariant, true, 'warning'),
     custom_rule: normalizeAspect(settings.aspects?.custom_rule, true, 'warning'),
     metadata: normalizeAspect(settings.aspects?.metadata, true, 'info'),
-    anomaly: normalizeAspect(settings.aspects?.anomaly, false, 'info'),
   };
 }
 
-function normalizeAspect(
+/** @deprecated Use buildNormalizedEngineAspectProjection. */
+export const buildNormalizedAspectProjection = buildNormalizedEngineAspectProjection;
+
+export function normalizeAspect(
   aspect: { enabled?: boolean; severity?: string; engine?: string } | undefined,
   enabled: boolean,
   severity: string,
@@ -66,7 +70,7 @@ function normalizeAspect(
   };
 }
 
-export function buildNormalizedValidationCopyProjection(settings: ValidationSettings) {
+export function buildNormalizedValidationCopyProjection(settings: Pick<EngineValidationSettings, 'validationCopy'>) {
   const copy = settings.validationCopy;
   if (!copy) return undefined;
   return {
@@ -96,7 +100,7 @@ export function buildSecretFreeTerminologyAuthProjection(
 }
 
 export function buildNormalizedTerminologyServersProjection(
-  settings: ValidationSettings,
+  settings: Pick<EngineValidationSettings, 'terminologyServers'>,
   options: { includeAuthSecrets?: boolean } = {},
 ) {
   // Server order is semantic: several routing paths select the first eligible
@@ -118,7 +122,9 @@ export function buildNormalizedTerminologyServersProjection(
   }));
 }
 
-export function buildNormalizedTerminologyResolutionProjection(settings: ValidationSettings) {
+export function buildNormalizedTerminologyResolutionProjection(
+  settings: Pick<EngineValidationSettings, 'terminologyResolution'>,
+) {
   const resolution = settings.terminologyResolution;
   if (!resolution) return undefined;
   return {
@@ -132,7 +138,9 @@ export function buildNormalizedTerminologyResolutionProjection(settings: Validat
   };
 }
 
-export function buildNormalizedImposedProfilesProjection(settings: ValidationSettings) {
+export function buildNormalizedImposedProfilesProjection(
+  settings: Pick<EngineValidationSettings, 'imposedProfiles'>,
+) {
   return {
     enabled: settings.imposedProfiles?.enabled ?? false,
     policies: (settings.imposedProfiles?.policies ?? [])
@@ -152,7 +160,9 @@ export function buildNormalizedImposedProfilesProjection(settings: ValidationSet
   };
 }
 
-export function buildNormalizedRecursiveReferenceProjection(settings: ValidationSettings) {
+export function buildNormalizedRecursiveReferenceProjection(
+  settings: Pick<EngineValidationSettings, 'recursiveReferenceValidation'>,
+) {
   const config = settings.recursiveReferenceValidation;
   if (!config) return undefined;
   return {
@@ -161,35 +171,26 @@ export function buildNormalizedRecursiveReferenceProjection(settings: Validation
   };
 }
 
-export function buildNormalizedPackageDownloadProjection(settings: ValidationSettings) {
+export function buildNormalizedEnginePackageDownloadProjection(
+  settings: Pick<EngineValidationSettings, 'packageDownload'>,
+) {
   const config = settings.packageDownload;
   if (!config) return undefined;
   return {
-    ...config,
+    versionPolicy: config.versionPolicy,
+    pinnedVersions: config.pinnedVersions,
     approvedPackages: sortStrings(config.approvedPackages),
-    rootPackagePins: sortStrings(config.rootPackagePins),
-    serverBindings: config.serverBindings
-      ? [...config.serverBindings].sort((left, right) =>
-        `${left.packageId}@${left.version}:${left.checksumSha256}`
-          .localeCompare(`${right.packageId}@${right.version}:${right.checksumSha256}`))
-      : undefined,
+    requireApproval: config.requireApproval,
+    autoDownload: config.autoDownload,
   };
 }
 
-export function buildNormalizedHapiConfigProjection(settings: ValidationSettings) {
-  const config = settings.hapiConfig;
-  if (!config) return undefined;
-  // Operational fields (available, poolSize, useProcessPool, timeout, cachePath)
-  // do not change validation results and must not bust result/query caches.
-  return {
-    enabled: config.enabled,
-    igPackages: sortStrings(config.igPackages),
-    enableBestPractice: config.enableBestPractice,
-    priority: config.priority,
-  };
-}
+/** @deprecated Use buildNormalizedEnginePackageDownloadProjection. */
+export const buildNormalizedPackageDownloadProjection = buildNormalizedEnginePackageDownloadProjection;
 
-export function buildNormalizedAdvisorRuleProjection(settings: ValidationSettings) {
+export function buildNormalizedAdvisorRuleProjection(
+  settings: Pick<EngineValidationSettings, 'advisorRules'>,
+) {
   // Configured order is the last tiebreaker of the engine's rule ordering
   // (priority desc, then id, then position), so it must survive the projection.
   return (settings.advisorRules ?? [])
@@ -208,7 +209,9 @@ export function buildNormalizedAdvisorRuleProjection(settings: ValidationSetting
     }));
 }
 
-export function buildNormalizedResourceTypesProjection(settings: ValidationSettings) {
+export function buildNormalizedResourceTypesProjection(
+  settings: Pick<EngineValidationSettings, 'resourceTypes' | 'fhirVersion'>,
+) {
   return {
     enabled: settings.resourceTypes?.enabled,
     fhirVersion: settings.resourceTypes?.fhirVersion ?? settings.fhirVersion,
@@ -217,6 +220,6 @@ export function buildNormalizedResourceTypesProjection(settings: ValidationSetti
   };
 }
 
-function sortStrings(values: readonly string[] | undefined): string[] {
+export function sortStrings(values: readonly string[] | undefined): string[] {
   return [...(values ?? [])].sort();
 }

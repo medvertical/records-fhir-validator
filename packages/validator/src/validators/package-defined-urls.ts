@@ -1,5 +1,10 @@
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
+import {
+  MIN_PERSISTED_DEFINED_URL_FOLDERS,
+  readPersistedDefinedUrls,
+  writePersistedDefinedUrls,
+} from './package-defined-urls-store.js';
 
 /**
  * The definitions the reference validator loads from a package — its own and
@@ -12,18 +17,49 @@ const LOADED_TYPES = new Set([
   'OperationDefinition', 'Questionnaire', 'ConceptMap', 'StructureMap', 'NamingSystem', 'ImplementationGuide',
 ]);
 const FOLDERS = ['package', path.join('package', 'example')];
-const INDEX_SCAN_CONCURRENCY = 4;
+const INDEX_SCAN_CONCURRENCY = 32;
+const STAMP_CONCURRENCY = 64;
+const FILE_READ_CONCURRENCY = 32;
+const NAMING_SYSTEM_CONCURRENCY = 128;
+const MAX_CACHED_SIGNATURES = 16;
+const MAX_CACHED_FOLDERS = 2_048;
 // An R4 NamingSystem has no url; R5's travels in a cross-version extension.
 const NAMING_SYSTEM_URL = /^http:\/\/hl7\.org\/fhir\/\d\.\d\/StructureDefinition\/extension-NamingSystem\.url$/;
 
 type Versions = Map<string, Set<string>>;
 type IndexEntry = { filename: string; resourceType?: string; url?: string; version?: string };
-type Indexed = { urls: Versions; exampleCodeSystems: ReadonlySet<string>; namingSystemFiles: readonly string[] };
+type Indexed = {
+  urls: Versions;
+  exampleCodeSystems: ReadonlySet<string>;
+  namingSystemFiles: readonly string[];
+  persistedNamingSystemUrls?: ReadonlySet<string>;
+  normalizedDirs: readonly string[];
+  folderStamps: readonly [string, string][];
+};
 
-// Keyed by the installed package folders, so an installation invalidates it.
-let indexed: { signature: string; loaded: Promise<Indexed> } | undefined;
-// Reading every NamingSystem is costly and only settles a URL the indexes miss.
-let namingSystems: { signature: string; urls: Promise<ReadonlySet<string>> } | undefined;
+// Bounded LRU caches keyed by installed package folders so alternating directory scopes never thrash.
+const indexedCache = new Map<string, Promise<Indexed>>();
+const namingSystemsCache = new Map<string, Promise<ReadonlySet<string>>>();
+const folderEntriesCache = new Map<string, { stamp: string; entries: IndexEntry[] }>();
+
+function getLru<K, V>(cache: Map<K, V>, key: K): V | undefined {
+  const value = cache.get(key);
+  if (value === undefined) return undefined;
+  cache.delete(key);
+  cache.set(key, value);
+  return value;
+}
+
+function setLru<K, V>(cache: Map<K, V>, key: K, value: V, maxEntries: number): V {
+  cache.delete(key);
+  cache.set(key, value);
+  while (cache.size > maxEntries) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+  return value;
+}
 
 /**
  * Whether an installed package defines the URL in the version asked for — exactly, or by its
@@ -31,11 +67,17 @@ let namingSystems: { signature: string; urls: Promise<ReadonlySet<string>> } | u
  */
 export async function isPackageDefinedUrl(url: string, version: string | undefined, directories: readonly string[]): Promise<boolean> {
   const { signature, loaded } = await packageIndexes(directories);
-  const { urls, namingSystemFiles } = await loaded;
+  const { urls, exampleCodeSystems, namingSystemFiles, persistedNamingSystemUrls, normalizedDirs, folderStamps } = await loaded;
   const versions = urls.get(url);
   if (versions && definesVersion(versions, version)) return true;
-  if (namingSystems?.signature !== signature) namingSystems = { signature, urls: namingSystemUrls(namingSystemFiles) };
-  return (await namingSystems.urls).has(url);
+  let pending = getLru(namingSystemsCache, signature);
+  if (!pending) {
+    const loader = persistedNamingSystemUrls
+      ? Promise.resolve(persistedNamingSystemUrls)
+      : loadAndPersistNamingSystemUrls(normalizedDirs, signature, folderStamps, urls, exampleCodeSystems, namingSystemFiles);
+    pending = setLru(namingSystemsCache, signature, loader, MAX_CACHED_SIGNATURES);
+  }
+  return (await pending).has(url);
 }
 
 /**
@@ -53,30 +95,65 @@ function definesVersion(versions: ReadonlySet<string>, version: string | undefin
   return /^\d+\.\d+$/.test(version) && [...versions].some(known => known.startsWith(`${version}.`));
 }
 
-async function packageIndexes(directories: readonly string[]): Promise<NonNullable<typeof indexed>> {
+async function packageIndexes(directories: readonly string[]): Promise<{ signature: string; loaded: Promise<Indexed> }> {
+  const normalizedDirs = [...new Set(directories.map(dir => path.resolve(dir)))].sort();
   const sources: Array<{ directory: string; packages: string[] }> = [];
-  for (const directory of [...directories].sort()) {
+  for (const directory of normalizedDirs) {
     try {
       const packages = (await fs.readdir(directory)).filter(name => name.includes('#')).sort();
       if (packages.length) sources.push({ directory, packages });
     } catch { /* an absent store holds nothing */ }
   }
   const signature = JSON.stringify(sources);
-  if (indexed?.signature !== signature) {
-    const folders = sources.flatMap(({ directory, packages }) =>
-      packages.flatMap(name => FOLDERS.map(folder => path.join(directory, name, folder)))).sort();
-    indexed = { signature, loaded: readIndexes(folders) };
+  let loaded = getLru(indexedCache, signature);
+  if (!loaded) {
+    const folders = [...new Set(sources.flatMap(({ directory, packages }) =>
+      packages.flatMap(name => FOLDERS.map(folder => path.join(directory, name, folder)))))].sort();
+    loaded = setLru(indexedCache, signature, readIndexes(folders, normalizedDirs, signature), MAX_CACHED_SIGNATURES);
   }
-  return indexed;
+  return { signature, loaded };
 }
 
-async function readIndexes(folders: readonly string[]): Promise<Indexed> {
+async function computeFolderStamps(folders: readonly string[]): Promise<Array<[string, string]>> {
+  const result: Array<[string, string]> = [];
+  for (let offset = 0; offset < folders.length; offset += STAMP_CONCURRENCY) {
+    const chunk = folders.slice(offset, offset + STAMP_CONCURRENCY);
+    const stamps = await Promise.all(chunk.map(async folder => [path.resolve(folder), await folderStamp(folder)] as const));
+    for (const [resolved, stamp] of stamps) {
+      if (stamp !== null) result.push([resolved, stamp]);
+    }
+  }
+  return result;
+}
+
+async function readIndexes(
+  folders: readonly string[],
+  normalizedDirs: readonly string[],
+  signature: string,
+): Promise<Indexed> {
+  const folderStamps = await computeFolderStamps(folders);
+  const persisted = await readPersistedDefinedUrls(normalizedDirs, signature, folderStamps);
+  if (persisted?.namingSystemUrls) {
+    return {
+      urls: persisted.urls,
+      exampleCodeSystems: persisted.exampleCodeSystems,
+      namingSystemFiles: [],
+      persistedNamingSystemUrls: persisted.namingSystemUrls,
+      normalizedDirs,
+      folderStamps,
+    };
+  }
+
+  const stampsByFolder = new Map<string, string>(folderStamps);
   const urls: Versions = new Map();
   const exampleCodeSystems = new Set<string>();
   const namingSystemFiles: string[] = [];
-  for (let offset = 0; offset < folders.length; offset += INDEX_SCAN_CONCURRENCY) {
-    const group = folders.slice(offset, offset + INDEX_SCAN_CONCURRENCY);
-    const inventories = await Promise.all(group.map(folderEntries));
+  const activeFolders = folderStamps.map(([resolved]) => resolved);
+  for (let offset = 0; offset < activeFolders.length; offset += INDEX_SCAN_CONCURRENCY) {
+    const group = activeFolders.slice(offset, offset + INDEX_SCAN_CONCURRENCY);
+    const inventories = await Promise.all(
+      group.map(folder => folderEntriesWithStamp(folder, stampsByFolder.get(folder) ?? null)),
+    );
     for (const [index, entries] of inventories.entries()) {
       const folder = group[index];
       const examples = path.basename(folder) === 'example';
@@ -93,7 +170,51 @@ async function readIndexes(folders: readonly string[]): Promise<Indexed> {
     }
   }
 
-  return { urls, exampleCodeSystems, namingSystemFiles };
+  if (folderStamps.length >= MIN_PERSISTED_DEFINED_URL_FOLDERS) {
+    await writePersistedDefinedUrls(normalizedDirs, signature, folderStamps, urls, exampleCodeSystems).catch(() => undefined);
+  }
+
+  return { urls, exampleCodeSystems, namingSystemFiles, normalizedDirs, folderStamps };
+}
+
+async function loadAndPersistNamingSystemUrls(
+  normalizedDirs: readonly string[],
+  signature: string,
+  folderStamps: readonly [string, string][],
+  urls: ReadonlyMap<string, ReadonlySet<string>>,
+  exampleCodeSystems: ReadonlySet<string>,
+  files: readonly string[],
+): Promise<ReadonlySet<string>> {
+  const namingUrls = await namingSystemUrls(files);
+  if (folderStamps.length >= MIN_PERSISTED_DEFINED_URL_FOLDERS) {
+    await writePersistedDefinedUrls(
+      normalizedDirs, signature, folderStamps, urls, exampleCodeSystems, namingUrls,
+    ).catch(() => undefined);
+  }
+  return namingUrls;
+}
+
+async function folderStamp(folder: string): Promise<string | null> {
+  try {
+    const dirStat = await fs.stat(folder, { bigint: true });
+    if (!dirStat.isDirectory()) return null;
+    const indexStat = await fs.stat(path.join(folder, '.index.json'), { bigint: true }).catch(() => null);
+    const dirKey = `${dirStat.dev}:${dirStat.ino}:${dirStat.mtimeNs}:${dirStat.ctimeNs}`;
+    const indexKey = indexStat?.isFile() ? `${indexStat.size}:${indexStat.mtimeNs}:${indexStat.ctimeNs}` : 'absent';
+    return `${dirKey}|${indexKey}`;
+  } catch {
+    return null;
+  }
+}
+
+async function folderEntriesWithStamp(folder: string, stamp: string | null): Promise<IndexEntry[]> {
+  const key = path.resolve(folder);
+  if (stamp === null) return [];
+  const cached = getLru(folderEntriesCache, key);
+  if (cached && cached.stamp === stamp) return cached.entries;
+  const entries = await folderEntries(key);
+  setLru(folderEntriesCache, key, { stamp, entries }, MAX_CACHED_FOLDERS);
+  return entries;
 }
 
 async function folderEntries(folder: string): Promise<IndexEntry[]> {
@@ -103,16 +224,23 @@ async function folderEntries(folder: string): Promise<IndexEntry[]> {
   } catch { /* read the resources themselves */ }
   let files: string[];
   try {
-    files = (await fs.readdir(folder)).filter(name => name.endsWith('.json') && name !== 'package.json');
+    files = (await fs.readdir(folder)).filter(name => name.endsWith('.json') && !name.startsWith('.') && name !== 'package.json');
   } catch {
     return [];
   }
   const entries: IndexEntry[] = [];
-  for (const filename of files) {
-    try {
-      const resource = JSON.parse(await fs.readFile(path.join(folder, filename), 'utf8')) as Record<string, unknown>;
-      entries.push(...indexEntry({ ...resource, filename }));
-    } catch { /* a file that does not parse defines nothing */ }
+  for (let offset = 0; offset < files.length; offset += FILE_READ_CONCURRENCY) {
+    const chunk = files.slice(offset, offset + FILE_READ_CONCURRENCY);
+    const parsedChunk = await Promise.all(chunk.map(async filename => {
+      try {
+        const resource = JSON.parse(await fs.readFile(path.join(folder, filename), 'utf8')) as Record<string, unknown>;
+        return indexEntry({ ...resource, filename });
+      } catch {
+        /* a file that does not parse defines nothing */
+        return [];
+      }
+    }));
+    for (const parsed of parsedChunk) entries.push(...parsed);
   }
   return entries;
 }
@@ -131,19 +259,29 @@ function indexEntry(value: unknown): IndexEntry[] {
 
 /** The NamingSystems' own URLs and the uri identifiers they register. */
 async function namingSystemUrls(files: readonly string[]): Promise<ReadonlySet<string>> {
+  const uniqueFiles = [...new Set(files.map(file => path.resolve(file)))];
   const urls = new Set<string>();
-  for (const file of files) {
-    try {
-      const namingSystem = JSON.parse(await fs.readFile(file, 'utf8')) as { extension?: unknown; uniqueId?: unknown };
-      for (const extension of Array.isArray(namingSystem.extension) ? namingSystem.extension : []) {
-        const { url, valueUri } = (extension ?? {}) as { url?: unknown; valueUri?: unknown };
-        if (typeof url === 'string' && NAMING_SYSTEM_URL.test(url) && typeof valueUri === 'string') urls.add(valueUri);
-      }
-      for (const uniqueId of Array.isArray(namingSystem.uniqueId) ? namingSystem.uniqueId : []) {
-        const { type, value } = (uniqueId ?? {}) as { type?: unknown; value?: unknown };
-        if (type === 'uri' && typeof value === 'string') urls.add(value);
-      }
-    } catch { /* an unreadable NamingSystem registers nothing */ }
+  for (let offset = 0; offset < uniqueFiles.length; offset += NAMING_SYSTEM_CONCURRENCY) {
+    const chunk = uniqueFiles.slice(offset, offset + NAMING_SYSTEM_CONCURRENCY);
+    await Promise.all(chunk.map(async file => {
+      try {
+        const namingSystem = JSON.parse(await fs.readFile(file, 'utf8')) as { extension?: unknown; uniqueId?: unknown };
+        for (const extension of Array.isArray(namingSystem.extension) ? namingSystem.extension : []) {
+          const { url, valueUri } = (extension ?? {}) as { url?: unknown; valueUri?: unknown };
+          if (typeof url === 'string' && NAMING_SYSTEM_URL.test(url) && typeof valueUri === 'string') urls.add(valueUri);
+        }
+        for (const uniqueId of Array.isArray(namingSystem.uniqueId) ? namingSystem.uniqueId : []) {
+          const { type, value } = (uniqueId ?? {}) as { type?: unknown; value?: unknown };
+          if (type === 'uri' && typeof value === 'string') urls.add(value);
+        }
+      } catch { /* an unreadable NamingSystem registers nothing */ }
+    }));
   }
   return urls;
+}
+
+export function clearPackageDefinedUrlCachesForTesting(): void {
+  indexedCache.clear();
+  namingSystemsCache.clear();
+  folderEntriesCache.clear();
 }

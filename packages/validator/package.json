@@ -1,6 +1,6 @@
 {
   "name": "@records-fhir/validator",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "Pure-TypeScript FHIR R4/R4B/R5/R6 validation engine. Validates resources against StructureDefinitions, terminology, references, and custom rules with no database required.",
   "type": "module",
   "license": "Apache-2.0",
@@ -45,10 +45,6 @@
       "types": "./dist/business-rules/index.d.ts",
       "import": "./dist/business-rules/index.js"
     },
-    "./business-rules/rule-registry": {
-      "types": "./dist/business-rules/rule-registry.d.ts",
-      "import": "./dist/business-rules/rule-registry.js"
-    },
     "./host": {
       "types": "./dist/host/index.d.ts",
       "import": "./dist/host/index.js"
@@ -64,38 +60,6 @@
     "./fhir-schema": {
       "types": "./dist/fhir-schema/index.d.ts",
       "import": "./dist/fhir-schema/index.js"
-    },
-    "./core/batch-utils": {
-      "types": "./dist/core/batch-utils.d.ts",
-      "import": "./dist/core/batch-utils.js"
-    },
-    "./core/executors/custom-rule-executor": {
-      "types": "./dist/core/executors/custom-rule-executor.d.ts",
-      "import": "./dist/core/executors/custom-rule-executor.js"
-    },
-    "./core/executors/structural-executor-helpers": {
-      "types": "./dist/core/executors/structural-executor-helpers.d.ts",
-      "import": "./dist/core/executors/structural-executor-helpers.js"
-    },
-    "./core/operation-outcome-converter": {
-      "types": "./dist/core/operation-outcome-converter.d.ts",
-      "import": "./dist/core/operation-outcome-converter.js"
-    },
-    "./core/structure-definition-loader": {
-      "types": "./dist/core/structure-definition-loader.d.ts",
-      "import": "./dist/core/structure-definition-loader.js"
-    },
-    "./core/validation-utils": {
-      "types": "./dist/core/validation-utils.d.ts",
-      "import": "./dist/core/validation-utils.js"
-    },
-    "./core/validator-engine": {
-      "types": "./dist/core/validator-engine.d.ts",
-      "import": "./dist/core/validator-engine.js"
-    },
-    "./package/package-downloader": {
-      "types": "./dist/package/package-downloader.d.ts",
-      "import": "./dist/package/package-downloader.js"
     },
     "./package-resolver": {
       "types": "./dist/package-resolver/index.d.ts",
@@ -117,21 +81,9 @@
       "types": "./dist/terminology/index.d.ts",
       "import": "./dist/terminology/index.js"
     },
-    "./validators/constraint-validator": {
-      "types": "./dist/validators/constraint-validator.d.ts",
-      "import": "./dist/validators/constraint-validator.js"
-    },
-    "./validators/invariant-registry": {
-      "types": "./dist/validators/invariant-registry.d.ts",
-      "import": "./dist/validators/invariant-registry.js"
-    },
     "./validators/fhirpath-sandbox": {
       "types": "./dist/validators/fhirpath-sandbox.d.ts",
       "import": "./dist/validators/fhirpath-sandbox.js"
-    },
-    "./validators/valueset-cache": {
-      "types": "./dist/validators/valueset-cache.d.ts",
-      "import": "./dist/validators/valueset-cache.js"
     },
     "./custom-rules/applicability": {
       "types": "./dist/custom-rules/applicability.d.ts",
@@ -150,7 +102,7 @@
   },
   "dependencies": {
     "@lhncbc/ucum-lhc": "^7.1.10",
-    "@records-fhir/validation-types": "0.2.7",
+    "@records-fhir/validation-types": "0.3.0",
     "axios": "^1.20.0",
     "date-fns": "^4.4.0",
     "fhirpath": "^4.11.0",

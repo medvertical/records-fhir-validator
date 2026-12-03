@@ -157,7 +157,14 @@ import {
 import { toOperationOutcome } from '@records-fhir/validator/conformance';
 import { createMii2026ValidationSettings } from '@records-fhir/validation-types';
 
-for (const specifier of ['@records-fhir/validator/modules', '@records-fhir/validation-types/validation/workspace-modules']) {
+for (const specifier of [
+  '@records-fhir/validator/modules',
+  '@records-fhir/validator/core/validator-engine',
+  '@records-fhir/validator/validators/constraint-validator',
+  '@records-fhir/validation-types/validation/workspace-modules',
+  '@records-fhir/validation-types/validation/quality-assessment',
+  '@records-fhir/validation-types/validation/quality-document-assertion',
+]) {
   try {
     await import(specifier);
     throw new Error('Unexpected package export: ' + specifier);
@@ -198,7 +205,9 @@ const miiResult = await validator.validateBatch(resources, { fhirVersion: 'R4', 
 const miiIssues = miiResult.get(resources[0]);
 const loaded = await validator.loadProfileWithSnapshot(profileUrl, 'R4');
 const pins = validator.getSdLoader().getPackageVersionPins();
-if (miiSettings.packageDownload.workspaceModules !== undefined
+if ('workspaceModules' in (miiSettings.packageDownload ?? {})
+  || 'hapiConfig' in miiSettings
+  || 'listViewPollingInterval' in miiSettings
   || pins['de.medizininformatikinitiative.kerndatensatz.base'] !== '2026.0.0'
   || loaded?.url !== profileUrl || loaded?.version !== '2026.0.0'
   || !Array.isArray(miiIssues) || miiIssues.some(issue => issue.severity === 'error')) {

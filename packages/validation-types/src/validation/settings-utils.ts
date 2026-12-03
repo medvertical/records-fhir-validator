@@ -1,15 +1,11 @@
 /**
- * Validation Settings Utility Functions
- * 
- * Main orchestrator for validation settings utilities.
- * Delegates to specialized modules for types, defaults, validators, and transformers.
+ * Engine Validation Settings Utility Functions
  */
 
-import type { ValidationSettings } from './settings.js';
+import type { EngineValidationSettings } from './settings.js';
 import type { FHIRVersion } from './enums.js';
 import { PERFORMANCE_LIMITS } from './settings.js';
 
-// Re-export types and constants
 export {
   COMMON_FHIR_RESOURCE_TYPES,
   CONFORMANCE_RESOURCE_TYPES,
@@ -23,15 +19,13 @@ export {
   type CommonFhirResourceType
 } from './settings-types.js';
 
-// Import for internal use
-import { VALIDATION_ASPECTS as _VALIDATION_ASPECTS } from './settings-types.js';
-
-// Re-export defaults
 export {
   VALIDATION_CONFIGS,
   DEFAULT_TERMINOLOGY_SERVERS,
   DEFAULT_CIRCUIT_BREAKER_CONFIG,
   DEFAULT_CACHE_CONFIG,
+  DEFAULT_ENGINE_VALIDATION_SETTINGS_R4,
+  DEFAULT_ENGINE_VALIDATION_SETTINGS_R5,
   DEFAULT_VALIDATION_SETTINGS_R4,
   DEFAULT_VALIDATION_SETTINGS_R5,
   DEFAULT_ADVANCED_TERMINOLOGY,
@@ -46,10 +40,9 @@ export {
   type MiiTerminologyMode
 } from './settings-defaults.js';
 
-// Import for internal use
 import {
-  DEFAULT_VALIDATION_SETTINGS_R4,
-  DEFAULT_VALIDATION_SETTINGS_R5
+  DEFAULT_ENGINE_VALIDATION_SETTINGS_R4,
+  DEFAULT_ENGINE_VALIDATION_SETTINGS_R5
 } from './settings-defaults.js';
 
 export {
@@ -59,7 +52,6 @@ export {
   normalizeValidationSettings
 } from './aspect-aliases.js';
 
-// Re-export validators
 export {
   validatePerformanceSettings,
   validateResourceTypeSettings,
@@ -67,7 +59,6 @@ export {
   validateValidationSettings
 } from './settings-validators.js';
 
-// Re-export transformers
 export {
   getAllResourceTypesForVersion,
   getDefaultIncludedTypesForVersion,
@@ -79,24 +70,12 @@ export {
   shouldValidateResourceType
 } from './settings-transformers.js';
 
-// ============================================================================
-// Performance Settings Utilities
-// ============================================================================
-
-/**
- * Get default performance settings
- */
-export function getDefaultPerformanceSettings(): ValidationSettings['performance'] {
+export function getDefaultPerformanceSettings(): EngineValidationSettings['performance'] {
   return {
     maxConcurrent: PERFORMANCE_LIMITS.maxConcurrent.default,
     batchSize: PERFORMANCE_LIMITS.batchSize.default,
-    enableDeltaSearch: true
   };
 }
-
-// ============================================================================
-// Validation Aspect Utilities (re-exported from settings-aspect-helpers)
-// ============================================================================
 
 export {
   getEnabledAspects,
@@ -104,14 +83,7 @@ export {
   getAspectSeverity
 } from './settings-aspect-helpers.js';
 
-// ============================================================================
-// Resource Type Filtering Utilities
-// ============================================================================
-
-/**
- * Get default resource type settings
- */
-export function getDefaultResourceTypeSettings(): ValidationSettings['resourceTypes'] {
+export function getDefaultResourceTypeSettings(): EngineValidationSettings['resourceTypes'] {
   return {
     enabled: true,
     includedTypes: [],
@@ -119,44 +91,32 @@ export function getDefaultResourceTypeSettings(): ValidationSettings['resourceTy
   };
 }
 
-// ============================================================================
-// Default Settings Utilities
-// ============================================================================
-
-/**
- * Get default validation settings for a specific FHIR version
- */
-export function getDefaultValidationSettingsForVersion(version: FHIRVersion): ValidationSettings {
-  const defaults = version === 'R4' ? DEFAULT_VALIDATION_SETTINGS_R4 : DEFAULT_VALIDATION_SETTINGS_R5;
+export function getDefaultEngineValidationSettingsForVersion(version: FHIRVersion): EngineValidationSettings {
+  const defaults = version === 'R4' ? DEFAULT_ENGINE_VALIDATION_SETTINGS_R4 : DEFAULT_ENGINE_VALIDATION_SETTINGS_R5;
   return defaults.fhirVersion === version ? defaults : { ...defaults, fhirVersion: version };
 }
 
-/**
- * Get default validation settings for R4 (backward compatibility)
- */
-export function getDefaultValidationSettings(): ValidationSettings {
-  return DEFAULT_VALIDATION_SETTINGS_R4;
+export function getDefaultEngineValidationSettings(): EngineValidationSettings {
+  return DEFAULT_ENGINE_VALIDATION_SETTINGS_R4;
 }
 
-/**
- * Create a copy of default settings for a specific FHIR version
- */
-export function createDefaultValidationSettings(version: FHIRVersion): ValidationSettings {
-  const defaults = getDefaultValidationSettingsForVersion(version);
-  return JSON.parse(JSON.stringify(defaults)); // Deep copy
+export function createDefaultEngineValidationSettings(version: FHIRVersion): EngineValidationSettings {
+  const defaults = getDefaultEngineValidationSettingsForVersion(version);
+  return structuredClone(defaults);
 }
 
-/**
- * Reset settings to defaults for a specific FHIR version
- */
-export function resetToDefaultSettings(version: FHIRVersion): ValidationSettings {
-  return createDefaultValidationSettings(version);
+/** @deprecated Use getDefaultEngineValidationSettingsForVersion. */
+export const getDefaultValidationSettingsForVersion = getDefaultEngineValidationSettingsForVersion;
+/** @deprecated Use getDefaultEngineValidationSettings. */
+export const getDefaultValidationSettings = getDefaultEngineValidationSettings;
+/** @deprecated Use createDefaultEngineValidationSettings. */
+export const createDefaultValidationSettings = createDefaultEngineValidationSettings;
+
+export function resetToDefaultSettings(version: FHIRVersion): EngineValidationSettings {
+  return createDefaultEngineValidationSettings(version);
 }
 
-/**
- * Check if settings match the defaults for a specific FHIR version
- */
-export function isDefaultSettings(settings: ValidationSettings, version: FHIRVersion): boolean {
-  const defaults = getDefaultValidationSettingsForVersion(version);
+export function isDefaultSettings(settings: EngineValidationSettings, version: FHIRVersion): boolean {
+  const defaults = getDefaultEngineValidationSettingsForVersion(version);
   return JSON.stringify(settings) === JSON.stringify(defaults);
 }

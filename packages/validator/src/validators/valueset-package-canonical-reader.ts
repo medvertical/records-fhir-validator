@@ -121,11 +121,18 @@ async function readPackageFileCanonicals(
   if (files.length > MAX_UNINDEXED_FILES) return null;
 
   const declarations: Array<[string, CanonicalDeclaration]> = [];
-  for (const name of files) {
-    try {
-      const parsed = JSON.parse(await fs.readFile(path.join(packageRoot, name), 'utf8')) as PackageIndexFile;
-      declarations.push(...entryDeclarations(parsed, packageName, name));
-    } catch { /* a file that does not parse simply declares nothing */ }
+  for (let offset = 0; offset < files.length; offset += 32) {
+    const chunk = files.slice(offset, offset + 32);
+    const results = await Promise.all(chunk.map(async (name) => {
+      try {
+        const parsed = JSON.parse(await fs.readFile(path.join(packageRoot, name), 'utf8')) as PackageIndexFile;
+        return entryDeclarations(parsed, packageName, name);
+      } catch {
+        /* a file that does not parse simply declares nothing */
+        return [];
+      }
+    }));
+    for (const entries of results) declarations.push(...entries);
   }
   return declarations;
 }
