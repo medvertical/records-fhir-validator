@@ -1,4 +1,4 @@
-import type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
+import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import { ReferenceTargetValidator } from '../validators/reference-target-validator.js';
 import type { ReferenceResolver } from '../validators/slicing-validator.js';
 import type { ProfileConformanceCheck } from '../validators/sd-fhirpath-profile-conformance.js';

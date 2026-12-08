@@ -114,3 +114,33 @@ describe('validatePrimitiveStringFormat markdown embedded HTML (FHIR-38714)', ()
       .toMatchObject({ code: 'markdown-embedded-html', severity: 'warning' });
   });
 });
+
+describe('validatePrimitiveStringFormat 1 MB string max length', () => {
+  it('accepts a string at exactly 1 MB (1048576 bytes)', () => {
+    expect(validatePrimitiveStringFormat('a'.repeat(1_048_576), 'string', 'Location.position.id')).toBeNull();
+  });
+
+  it('rejects ASCII and multi-byte UTF-8 strings over 1 MB without leaking content', () => {
+    const oversizedAscii = 'SECRET'.repeat(200_000);
+    const asciiIssue = validatePrimitiveStringFormat(oversizedAscii, 'string', 'Location.position.id');
+    expect(asciiIssue).toMatchObject({
+      code: 'structural-invalid-format',
+      severity: 'error',
+      path: 'Location.position.id',
+      message: 'value is longer than permitted maximum length of 1 MB (1048576 bytes)',
+      details: { byteLength: 1_200_000, maxBytes: 1_048_576 },
+    });
+    expect(asciiIssue?.message).not.toContain('SECRET');
+    expect(JSON.stringify(asciiIssue?.details ?? {})).not.toContain('SECRET');
+
+    // 350,000 3-byte UTF-8 characters = 1,050,000 bytes > 1,048,576 bytes
+    const oversizedUtf8 = '€'.repeat(350_000);
+    const utf8Issue = validatePrimitiveStringFormat(oversizedUtf8, 'markdown', 'Observation.note[0].text');
+    expect(utf8Issue).toMatchObject({
+      code: 'structural-invalid-format',
+      severity: 'error',
+      path: 'Observation.note[0].text',
+      details: { byteLength: 1_050_000, maxBytes: 1_048_576 },
+    });
+  });
+});

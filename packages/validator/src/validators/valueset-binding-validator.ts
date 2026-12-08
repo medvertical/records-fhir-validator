@@ -276,17 +276,6 @@ async function validateExtractedCodeBindings(
       profile: options?.profileUrl,
       bindingEvidenceDetails: buildBindingEvidenceIssueDetails(evidenceByCodeInfo.get(firstCodeInfo)),
     }));
-    // Only a required primitive binding must establish its implicit system.
-    // Coding.system is optional and has its own hygiene warning; a preferred
-    // or extensible binding must not turn that omission into a hard error.
-    if (binding.strength === 'required' && typeof rawCode === 'string'
-      && !firstCodeInfo.system && !systemLivesOnSiblingCoding(elementPath) && !options?.isAdditionalBinding) {
-      issues.push(createValidationIssue({
-        code: 'terminology-system-undetermined', path: elementPath,
-        resourceType: resourceTypeFromElementPath(elementPath), profile: options?.profileUrl,
-        messageParams: { code: firstCodeInfo.code, valueSet: valueSetUrl },
-      }));
-    }
   }
 
   return issues;
@@ -299,10 +288,6 @@ function extractEvidencedVersions(evidenceByCodeInfo: Map<CodeInfo, BindingResol
     if (evidence.evidencedCodeSystemVersion) out.set(info, evidence.evidencedCodeSystemVersion);
   }
   return out;
-}
-
-function systemLivesOnSiblingCoding(elementPath: string): boolean {
-  return /\.coding(\[\d+\])?\.code$/.test(elementPath);
 }
 
 /**

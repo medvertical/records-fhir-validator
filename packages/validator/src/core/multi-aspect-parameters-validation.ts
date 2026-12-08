@@ -2,7 +2,9 @@ import { computeValidationIssueId, type ValidationIssue } from '@records-fhir/va
 import { BatchValidationAbortedError } from './batch-validator.js';
 import type { AspectResult, ValidateOneFn } from './multi-aspect-types.js';
 import { awaitAllDrained } from '../utils/await-all-drained.js';
-import { validateDeclaredProfiles } from './multi-aspect-embedded-profiles.js';
+import { validateDeclaredProfiles, validateProfileSelection } from './multi-aspect-embedded-profiles.js';
+import { getDeclaredProfiles } from './declared-profile-utils.js';
+import type { StructureDefinition } from './structure-definition-types.js';
 import {
   collectParametersEmbeddedResources,
   rebaseParametersEmbeddedIssue,
@@ -22,24 +24,41 @@ export async function appendParametersResourceValidationResults(
   parentAspects: AspectResult[],
   enclosingBundle: Record<string, unknown> | undefined,
   shouldStop: (() => boolean) | undefined,
+  structureDef?: StructureDefinition,
 ): Promise<void> {
-  const embeddedResources = collectParametersEmbeddedResources(parentResource);
+  const embeddedResources = collectParametersEmbeddedResources(parentResource, structureDef);
   if (embeddedResources.length === 0) return;
 
   const results = await awaitAllDrained(embeddedResources.map(async embedded => {
     if (shouldStop?.()) throw new BatchValidationAbortedError();
-    const result = await validateDeclaredProfiles(
-      validateOne,
-      shouldStop,
-      embedded.resource,
-      embedded.profileUrl,
-      fhirVersion,
-      recursionDepth + 1,
-      enclosingBundle,
-      false,
-      // The Parameters groups its resources; they resolve each other's references.
-      parentResource,
-    );
+    const additionalProfiles = embedded.requiredProfileUrl
+      ? [...new Set([...getDeclaredProfiles(embedded.resource), embedded.requiredProfileUrl])]
+      : undefined;
+    const result = additionalProfiles
+      ? await validateProfileSelection(
+        validateOne,
+        shouldStop,
+        additionalProfiles,
+        embedded.resource,
+        embedded.profileUrl,
+        fhirVersion,
+        recursionDepth + 1,
+        enclosingBundle,
+        false,
+        parentResource,
+      )
+      : await validateDeclaredProfiles(
+        validateOne,
+        shouldStop,
+        embedded.resource,
+        embedded.profileUrl,
+        fhirVersion,
+        recursionDepth + 1,
+        enclosingBundle,
+        false,
+        // The Parameters groups its resources; they resolve each other's references.
+        parentResource,
+      );
     if (shouldStop?.()) throw new BatchValidationAbortedError();
     return { ...embedded, result };
   }));

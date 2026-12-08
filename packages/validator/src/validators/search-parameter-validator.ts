@@ -9,22 +9,26 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/index.js';
 import type { StructureDefinitionLoader } from '../core/structure-definition-loader.js';
-import type { ElementDefinition } from '../core/structure-definition-types.js';
 import { filterVersionSpecificStrings } from './version-specific-use.js';
+import { packagedSearchParameter, type SearchParameterLookup } from './capability-statement-rules.js';
+import {
+  areSearchExpressionsCompatible,
+  collectBaseProperties,
+  extractReferencedExtensionUrls,
+  findInvalidBaseProperty,
+  findInvalidExpressionRoot,
+} from './search-parameter-expression-rules.js';
 
 const CORE_SD_BASE = 'http://hl7.org/fhir/StructureDefinition/';
-const BUILTIN_RESOURCE_PROPS = new Set([
-  'id', 'meta', 'implicitRules', 'language', 'text', 'contained', 'extension', 'modifierExtension',
-]);
 
 export async function validateSearchParameter(
   resource: unknown,
   fhirVersion: 'R4' | 'R5' | 'R6',
   sdLoader: StructureDefinitionLoader,
+  searchParameterLookup?: SearchParameterLookup,
 ): Promise<ValidationIssue[]> {
   if (!isRecord(resource) || resource.resourceType !== 'SearchParameter') return [];
   const expression = typeof resource.expression === 'string' ? resource.expression.trim() : '';
-  if (!expression) return [];
 
   const rawBase = Array.isArray(resource.base)
     ? resource.base.filter((b): b is string => typeof b === 'string' && b.length > 0)
@@ -35,96 +39,154 @@ export async function validateSearchParameter(
   const issues: ValidationIssue[] = [];
   let hasExpressionError = false;
 
-  for (const baseType of activeBases) {
-    if (baseType === 'Resource' || baseType === 'DomainResource') continue;
-    const baseSd = await loadSdSafe(sdLoader, `${CORE_SD_BASE}${baseType}`, fhirVersion);
-    if (!baseSd?.snapshot?.element?.length) {
-      hasExpressionError = true;
-      issues.push(createValidationIssue({
-        code: 'searchparam-expression-invalid',
-        path: 'SearchParameter.expression',
-        resourceType: 'SearchParameter',
-        customMessage:
-          `Error in search expression '${expression}': Unknown context evaluating FHIRPath expression: ${baseType}`,
-        severityOverride: 'error',
-      }));
-      continue;
+  if (expression) {
+    const knownPropsByBase = new Map<string, Set<string>>();
+    for (const baseType of activeBases) {
+      if (baseType === 'Resource' || baseType === 'DomainResource') continue;
+      const baseSd = await loadSdSafe(sdLoader, `${CORE_SD_BASE}${baseType}`, fhirVersion);
+      if (!baseSd?.snapshot?.element?.length) {
+        hasExpressionError = true;
+        issues.push(createValidationIssue({
+          code: 'searchparam-expression-invalid',
+          path: 'SearchParameter.expression',
+          resourceType: 'SearchParameter',
+          customMessage:
+            `Error in search expression '${expression}': Unknown context evaluating FHIRPath expression: ${baseType}`,
+          severityOverride: 'error',
+        }));
+        continue;
+      }
+
+      const knownProps = collectBaseProperties(baseType, baseSd.snapshot.element);
+      knownPropsByBase.set(baseType, knownProps);
+      const badSegment = findInvalidBaseProperty(expression, baseType, knownProps);
+      if (badSegment) {
+        hasExpressionError = true;
+        issues.push(createValidationIssue({
+          code: 'searchparam-expression-invalid',
+          path: 'SearchParameter.expression',
+          resourceType: 'SearchParameter',
+          customMessage:
+            `Error in search expression '${expression}': Error evaluating FHIRPath expression: ` +
+            `The name '${badSegment}' is not valid for any of the possible types: [${CORE_SD_BASE}${baseType}]`,
+          severityOverride: 'error',
+        }));
+      }
     }
 
-    const badSegment = findInvalidRootSegment(expression, baseType, baseSd.snapshot.element);
-    if (badSegment) {
-      hasExpressionError = true;
-      issues.push(createValidationIssue({
-        code: 'searchparam-expression-invalid',
-        path: 'SearchParameter.expression',
-        resourceType: 'SearchParameter',
-        customMessage:
-          `Error in search expression '${expression}': Error evaluating FHIRPath expression: ` +
-          `The name '${badSegment}' is not valid for any of the possible types: [${baseType}]`,
-        severityOverride: 'error',
-      }));
+    if (!hasExpressionError && knownPropsByBase.size > 0) {
+      const badRoot = findInvalidExpressionRoot(expression, activeBases, knownPropsByBase);
+      if (badRoot) {
+        hasExpressionError = true;
+        const allowedTypes = activeBases.map(b => `${CORE_SD_BASE}${b}`).join(', ');
+        issues.push(createValidationIssue({
+          code: 'searchparam-expression-invalid',
+          path: 'SearchParameter.expression',
+          resourceType: 'SearchParameter',
+          customMessage:
+            `Error in search expression '${expression}': Error evaluating FHIRPath expression: ` +
+            `The name '${badRoot}' is not valid for any of the possible types: [${allowedTypes}]`,
+          severityOverride: 'error',
+        }));
+      }
+    }
+
+    if (!hasExpressionError) {
+      for (const extUrl of extractReferencedExtensionUrls(expression)) {
+        const extSd = await loadSdSafe(sdLoader, extUrl, fhirVersion);
+        if (!extSd) {
+          issues.push(createValidationIssue({
+            code: 'searchparam-expression-unknown-extension',
+            path: 'SearchParameter.expression',
+            resourceType: 'SearchParameter',
+            customMessage: `Reference to an unknown extension - double check that the URL '${extUrl}' is correct`,
+            severityOverride: 'warning',
+          }));
+        }
+      }
     }
   }
 
-  if (!hasExpressionError) {
-    for (const extUrl of extractReferencedExtensionUrls(expression)) {
-      const extSd = await loadSdSafe(sdLoader, extUrl, fhirVersion);
-      if (!extSd) {
+  issues.push(...await validateDerivedFrom(
+    resource,
+    activeBases,
+    expression,
+    fhirVersion,
+    searchParameterLookup,
+  ));
+
+  return issues;
+}
+
+async function validateDerivedFrom(
+  resource: Record<string, unknown>,
+  activeBases: string[],
+  expression: string,
+  fhirVersion: 'R4' | 'R5' | 'R6',
+  searchParameterLookup?: SearchParameterLookup,
+): Promise<ValidationIssue[]> {
+  const derivedFrom = typeof resource.derivedFrom === 'string' ? resource.derivedFrom.trim() : '';
+  if (!derivedFrom) return [];
+
+  const resolve = searchParameterLookup ?? packagedSearchParameter(fhirVersion);
+  const derivedSp = await resolve(derivedFrom).catch(() => null);
+  if (!derivedSp) return [];
+
+  const issues: ValidationIssue[] = [];
+  const derivedBases = Array.isArray(derivedSp.base)
+    ? derivedSp.base.filter((b): b is string => typeof b === 'string' && b.length > 0)
+    : [];
+
+  if (
+    derivedBases.length > 0
+    && !derivedBases.includes('Resource')
+    && !derivedBases.includes('DomainResource')
+  ) {
+    for (const baseType of activeBases) {
+      if (!derivedBases.includes(baseType)) {
         issues.push(createValidationIssue({
-          code: 'searchparam-expression-unknown-extension',
-          path: 'SearchParameter.expression',
+          code: 'business-rule-searchparam-derived-base-mismatch',
+          path: 'SearchParameter',
           resourceType: 'SearchParameter',
-          customMessage: `Reference to an unknown extension - double check that the URL '${extUrl}' is correct`,
-          severityOverride: 'warning',
+          customMessage:
+            `The resource type ${baseType} is not listed as a base in the SearchParameter this is derived from (${derivedFrom})`,
+          severityOverride: 'error',
         }));
       }
     }
   }
 
+  const spType = typeof resource.type === 'string' ? resource.type.trim() : '';
+  const derivedType = typeof derivedSp.type === 'string' ? derivedSp.type.trim() : '';
+  if (spType && derivedType && spType !== derivedType) {
+    issues.push(createValidationIssue({
+      code: 'business-rule-searchparam-derived-type-mismatch',
+      path: 'SearchParameter',
+      resourceType: 'SearchParameter',
+      customMessage:
+        `The type ${spType} is different to the type ${derivedType} in the derivedFrom SearchParameter (${derivedFrom})`,
+      severityOverride: 'error',
+    }));
+  }
+
+  const derivedExpression = typeof derivedSp.expression === 'string' ? derivedSp.expression.trim() : '';
+  if (
+    expression
+    && derivedExpression
+    && !areSearchExpressionsCompatible(expression, derivedExpression, activeBases, derivedBases)
+  ) {
+    issues.push(createValidationIssue({
+      code: 'business-rule-searchparam-derived-expression-incompatible',
+      path: 'SearchParameter',
+      resourceType: 'SearchParameter',
+      customMessage:
+        `The expression '${expression}' is not compatible with the expression '${derivedExpression}' ` +
+        `in the derivedFrom SearchParameter ${derivedFrom}, and this likely indicates that the derivation relationship is not valid`,
+      severityOverride: 'warning',
+    }));
+  }
+
   return issues;
-}
-
-function findInvalidRootSegment(
-  expression: string,
-  baseType: string,
-  elements: ElementDefinition[],
-): string | undefined {
-  const knownProps = new Set<string>(BUILTIN_RESOURCE_PROPS);
-  const prefix = `${baseType}.`;
-  for (const el of elements) {
-    if (!el.path?.startsWith(prefix)) continue;
-    const rest = el.path.slice(prefix.length);
-    if (rest.includes('.')) continue;
-    if (rest.endsWith('[x]')) {
-      const stem = rest.slice(0, -3);
-      knownProps.add(stem);
-      for (const type of el.type ?? []) {
-        if (type.code) {
-          knownProps.add(`${stem}${type.code[0].toUpperCase()}${type.code.slice(1)}`);
-        }
-      }
-    } else {
-      knownProps.add(rest);
-    }
-  }
-
-  const branches = expression.split('|').map(part => part.trim());
-  for (const branch of branches) {
-    const match = branch.match(new RegExp(`^${escapeRegExp(baseType)}\\.([A-Za-z_][A-Za-z0-9_]*)(?!\\s*\\()`));
-    if (!match) continue;
-    const prop = match[1];
-    if (!knownProps.has(prop)) return prop;
-  }
-  return undefined;
-}
-
-function extractReferencedExtensionUrls(expression: string): string[] {
-  const urls = new Set<string>();
-  const matches = expression.matchAll(/\.extension\(\s*'([^']+)'\s*\)/g);
-  for (const match of matches) {
-    if (match[1]) urls.add(match[1]);
-  }
-  return [...urls];
 }
 
 async function loadSdSafe(
@@ -137,10 +199,6 @@ async function loadSdSafe(
   } catch {
     return null;
   }
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

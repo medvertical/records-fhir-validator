@@ -1,4 +1,4 @@
-import type { AxiosResponse } from 'axios';
+import type { TerminologyHttpResponse as AxiosResponse } from '../terminology-http-transport.js';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';

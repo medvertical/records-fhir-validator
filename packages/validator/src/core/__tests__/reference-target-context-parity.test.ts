@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_VALIDATION_SETTINGS_R4 } from '@records-fhir/validation-types';
+import { DEFAULT_ENGINE_VALIDATION_SETTINGS_R4 as DEFAULT_VALIDATION_SETTINGS_R4 } from '@records-fhir/validation-types';
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { setProfileSource } from '../../persistence/profile-source.js';
 import { RecordsValidator } from '../validator-engine.js';

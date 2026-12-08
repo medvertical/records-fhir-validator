@@ -1,9 +1,16 @@
 import { logger } from '../logger.js';
-import { getTerminologyHttpTransport } from './terminology-http-transport.js';
+import {
+  getTerminologyHttpTransport,
+  isDefaultTerminologyHttpTransport,
+} from './terminology-http-transport.js';
 import type { TerminologyRequestConfigBuilder } from './terminology-api-request-config.js';
 import { getTerminologyServerScope } from './terminology-server-scope.js';
 import type { FhirVersion } from './valueset-expansion-cache-key.js';
-import type { TerminologyApiAuthConfig, TerminologyServerDescriptor } from './valueset-types.js';
+import type {
+  TerminologyApiAuthConfig,
+  TerminologyResolutionConfig,
+  TerminologyServerDescriptor,
+} from './valueset-types.js';
 
 function extractSnomedEdition(value: string): string | undefined {
   const normalized = value.trim();
@@ -17,6 +24,7 @@ export interface ProbedTerminologyServerCapabilities {
   notableSystems: string[];
   supportsValidateCode: boolean;
   supportsExpansion: boolean;
+  supportsBatch: boolean;
   probedAt: number;
 }
 
@@ -31,10 +39,12 @@ const DEFAULT_CAPABILITY_PROBE_TIMEOUT_MS = 2_500;
 const MAX_CAPABILITY_CACHE_ENTRIES = 64;
 const capabilityCache = new Map<string, ProbedTerminologyServerCapabilities>();
 const pendingProbes = new Map<string, Promise<ProbedTerminologyServerCapabilities>>();
+const batchUnsupportedScopes = new Set<string>();
 
 export function clearTerminologyServerCapabilitiesCache(): void {
   capabilityCache.clear();
   pendingProbes.clear();
+  batchUnsupportedScopes.clear();
 }
 
 export function getCachedTerminologyServerCapabilities(
@@ -42,6 +52,55 @@ export function getCachedTerminologyServerCapabilities(
   auth?: TerminologyApiAuthConfig,
 ): ProbedTerminologyServerCapabilities | undefined {
   return capabilityCache.get(getTerminologyServerScope(serverUrl.replace(/\/+$/, ''), auth));
+}
+
+export function isTerminologyServerBatchUnsupported(
+  serverUrl: string,
+  auth?: TerminologyApiAuthConfig,
+): boolean {
+  return batchUnsupportedScopes.has(getTerminologyServerScope(serverUrl.replace(/\/+$/, ''), auth));
+}
+
+export function isTerminologyServerBatchSupported(
+  serverUrl: string,
+  auth?: TerminologyApiAuthConfig,
+): boolean {
+  const scope = getTerminologyServerScope(serverUrl.replace(/\/+$/, ''), auth);
+  if (batchUnsupportedScopes.has(scope)) return false;
+  return capabilityCache.get(scope)?.supportsBatch === true;
+}
+
+export function markTerminologyServerBatchUnsupported(
+  serverUrl: string,
+  auth?: TerminologyApiAuthConfig,
+): void {
+  const scope = getTerminologyServerScope(serverUrl.replace(/\/+$/, ''), auth);
+  if (batchUnsupportedScopes.size >= MAX_CAPABILITY_CACHE_ENTRIES * 2) {
+    const oldest = batchUnsupportedScopes.values().next().value;
+    if (oldest !== undefined) batchUnsupportedScopes.delete(oldest);
+  }
+  batchUnsupportedScopes.add(scope);
+  const cached = capabilityCache.get(scope);
+  if (cached && cached.supportsBatch) {
+    capabilityCache.set(scope, { ...cached, supportsBatch: false });
+  }
+}
+
+export function extractCapabilityStatementBatchSupport(data: unknown): boolean {
+  if (!data || typeof data !== 'object') return false;
+  const record = data as { resourceType?: unknown; rest?: unknown };
+  if (record.resourceType !== 'CapabilityStatement' || !Array.isArray(record.rest)) return false;
+  for (const rest of record.rest) {
+    if (!rest || typeof rest !== 'object') continue;
+    const entry = rest as { mode?: unknown; interaction?: unknown };
+    if (entry.mode !== 'server' || !Array.isArray(entry.interaction)) continue;
+    if (entry.interaction.some(item =>
+      item && typeof item === 'object' && (item as { code?: unknown }).code === 'batch',
+    )) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function mapFhirVersionString(raw: unknown): FhirVersion | undefined {
@@ -135,12 +194,16 @@ export async function probeTerminologyServerCapabilities(
     if (metadataResult.status === 'rejected' && terminologyResult.status === 'rejected') {
       logger.debug('[TerminologyCapabilitiesProbe] Failed to probe server capabilities', { serverScope: scope });
     }
+    const supportsBatch = !batchUnsupportedScopes.has(scope)
+      && metadataResult.status === 'fulfilled'
+      && extractCapabilityStatementBatchSupport(metadataResult.value);
     const capabilities: ProbedTerminologyServerCapabilities = {
       fhirVersions,
       snomedEditions: txFields.snomedEditions,
       notableSystems: txFields.notableSystems,
       supportsValidateCode: txFields.supportsValidateCode,
       supportsExpansion: txFields.supportsExpansion,
+      supportsBatch,
       probedAt: Date.now(),
     };
     if (capabilityCache.size >= MAX_CAPABILITY_CACHE_ENTRIES) {
@@ -155,6 +218,31 @@ export async function probeTerminologyServerCapabilities(
   return probePromise;
 }
 
+export function maybeAutoProbeTerminologyServerCapabilities(options: {
+  serverUrl: string;
+  auth?: TerminologyApiAuthConfig;
+  config: TerminologyResolutionConfig;
+  explicitBatchOption?: boolean;
+  requestConfigBuilder?: TerminologyRequestConfigBuilder;
+  timeoutMs?: number;
+}): void {
+  if (options.explicitBatchOption === false) return;
+  if (!isDefaultTerminologyHttpTransport(getTerminologyHttpTransport())) return;
+  const normalizedUrl = options.serverUrl.replace(/\/+$/, '');
+  const scope = getTerminologyServerScope(normalizedUrl, options.auth);
+  if (batchUnsupportedScopes.has(scope) || capabilityCache.has(scope) || pendingProbes.has(scope)) return;
+  const descriptor = options.config.servers?.find(
+    server => server.url.replace(/\/+$/, '') === normalizedUrl,
+  );
+  if (descriptor?.capabilities?.supportsBatch === false) return;
+  void probeTerminologyServerCapabilities({
+    serverUrl: normalizedUrl,
+    auth: options.auth,
+    requestConfigBuilder: options.requestConfigBuilder,
+    timeoutMs: options.timeoutMs,
+  }).catch(() => undefined);
+}
+
 export async function probeAndApplyServerCapabilities(
   server: TerminologyServerDescriptor,
   requestConfigBuilder?: TerminologyRequestConfigBuilder,
@@ -162,7 +250,8 @@ export async function probeAndApplyServerCapabilities(
 ): Promise<TerminologyServerDescriptor> {
   const needsFhirVersions = !server.fhirVersions || server.fhirVersions.length === 0;
   const needsSnomedEditions = server.snomedEditions === undefined;
-  if (!needsFhirVersions && !needsSnomedEditions) return server;
+  const needsBatchSupport = server.capabilities?.supportsBatch === undefined;
+  if (!needsFhirVersions && !needsSnomedEditions && !needsBatchSupport) return server;
   const probed = await probeTerminologyServerCapabilities({
     serverUrl: server.url,
     auth: server.authConfig,
@@ -173,8 +262,14 @@ export async function probeAndApplyServerCapabilities(
     ...server,
     fhirVersions: needsFhirVersions && probed.fhirVersions.length > 0 ? probed.fhirVersions : server.fhirVersions,
     snomedEditions: needsSnomedEditions ? probed.snomedEditions : server.snomedEditions,
-    capabilities: server.capabilities ?? (probed.notableSystems.length > 0
-      ? { notableSystems: probed.notableSystems, supportsValidateCode: probed.supportsValidateCode, supportsExpansion: probed.supportsExpansion }
-      : undefined),
+    capabilities: {
+      ...(server.capabilities ?? {}),
+      ...(server.capabilities?.notableSystems === undefined && probed.notableSystems.length > 0
+        ? { notableSystems: probed.notableSystems }
+        : {}),
+      supportsValidateCode: server.capabilities?.supportsValidateCode ?? probed.supportsValidateCode,
+      supportsExpansion: server.capabilities?.supportsExpansion ?? probed.supportsExpansion,
+      supportsBatch: server.capabilities?.supportsBatch ?? probed.supportsBatch,
+    },
   };
 }

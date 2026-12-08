@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { ValidationSettings } from '@records-fhir/validation-types';
+import type { EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import { RecordsValidator } from '../validator-engine';
 import type { StructureDefinition } from '../structure-definition-types';
 import type { MultiAspectValidateResult } from '../multi-aspect-types';

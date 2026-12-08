@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setProfileSource } from '../persistence';
 import type { StructureDefinition } from './structure-definition-types';
 import { StructureDefinitionLoader } from './structure-definition-loader';
-import { DEFAULT_VALIDATION_SETTINGS_R4 } from '@records-fhir/validation-types';
+import { DEFAULT_ENGINE_VALIDATION_SETTINGS_R4 as DEFAULT_VALIDATION_SETTINGS_R4 } from '@records-fhir/validation-types';
 import { createValidationDependencySnapshot } from '../validation-dependency-snapshot.js';
 
 describe('StructureDefinitionLoader policy changes', () => {

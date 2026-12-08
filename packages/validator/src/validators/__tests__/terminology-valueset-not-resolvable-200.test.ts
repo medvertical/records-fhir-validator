@@ -1,15 +1,16 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TerminologyApiClient } from '../terminology-api-client.js';
+import { setTerminologyHttpTransport, type TerminologyHttpTransport } from '../terminology-http-transport.js';
 
-const { get } = vi.hoisted(() => ({ get: vi.fn() }));
-vi.mock('axios', async importOriginal => {
-  const actual = await importOriginal<typeof import('axios')>();
-  return { ...actual, default: { ...actual.default, get } };
-});
+const get = vi.fn();
 
 describe('HTTP 200 unresolvable ValueSet caching', () => {
   beforeEach(() => {
     get.mockReset();
+    setTerminologyHttpTransport({ get, post: vi.fn() } as unknown as TerminologyHttpTransport);
+  });
+  afterEach(() => {
+    setTerminologyHttpTransport(undefined);
   });
 
   it('caches value-set-not-found from HTTP 200 Outcomes and skips repeat lookups across codes', async () => {

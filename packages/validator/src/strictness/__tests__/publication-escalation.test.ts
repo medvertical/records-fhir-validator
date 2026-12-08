@@ -65,4 +65,14 @@ describe('applyPublicationEscalation', () => {
     expect(out.severity).toBe('error');
     expect((out.details as { originalSeverity?: string }).originalSeverity).toBe('error');
   });
+
+  it('preserves warning severity for publicationAdvisory issues', () => {
+    const advisory: ValidationIssue = {
+      ...issue('warning', 'measure-shareable-missing-version'),
+      details: { publicationAdvisory: true },
+    } as ValidationIssue;
+    const [out] = applyPublicationEscalation([advisory], true);
+    expect(out.severity).toBe('warning');
+    expect(out).toBe(advisory);
+  });
 });

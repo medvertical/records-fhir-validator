@@ -1,6 +1,6 @@
 {
   "name": "@records-fhir/validation-types",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Validation-domain types and runtime schemas, settings policies and fix suggestions for the Records FHIR validator. No database coupling.",
   "type": "module",
   "license": "Apache-2.0",
@@ -66,10 +66,6 @@
     "./validation/settings-types": {
       "types": "./dist/validation/settings-types.d.ts",
       "import": "./dist/validation/settings-types.js"
-    },
-    "./validation/structural-engines": {
-      "types": "./dist/validation/structural-engines.d.ts",
-      "import": "./dist/validation/structural-engines.js"
     },
     "./workflows/fsh-project-review": {
       "types": "./dist/workflows/fsh-project-review.d.ts",

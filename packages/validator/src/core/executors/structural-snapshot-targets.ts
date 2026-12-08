@@ -1,5 +1,6 @@
 import { getValidationTargets } from '../../business-rules/index.js';
 import type { ElementDefinition } from '../structure-definition-types.js';
+import type { StructuralPlainElementMeta } from '../compiled-profile-plan.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { getDirectValue, isValueEmpty } from './structural-executor-helpers.js';
 
@@ -10,7 +11,13 @@ export function shouldSkipAbsentPlainElement(
   elementDef: ElementDefinition,
   resourceType: string,
   present: ReadonlySet<string>,
+  meta?: StructuralPlainElementMeta,
 ): boolean {
+  if (meta) {
+    if (meta.rootType !== resourceType) return false;
+    if (meta.parentPath !== resourceType && !present.has(meta.parentPath)) return true;
+    return meta.isOptionalPlain && !present.has(elementDef.path);
+  }
   const path = elementDef.path;
   if (!path.startsWith(`${resourceType}.`) || !PLAIN_FHIR_PATH.test(path)) return false;
   const parent = path.slice(0, path.lastIndexOf('.'));

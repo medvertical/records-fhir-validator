@@ -58,9 +58,6 @@ export type ProfileSourcesConfig = import('./settings-schema.js').ProfileSources
  */
 export type EngineValidationSettings = import('./settings-schema.js').EngineValidationSettingsZod;
 
-/** @deprecated Use EngineValidationSettings (or Records' app ValidationSettings). */
-export type ValidationSettings = EngineValidationSettings;
-
 // ============================================================================
 // Settings Update and Validation
 // ============================================================================
@@ -69,9 +66,6 @@ export type ValidationSettings = EngineValidationSettings;
  * Deep-partial update type, derived from the canonical engine runtime schema.
  */
 export type EngineValidationSettingsUpdate = import('./settings-schema.js').EngineValidationSettingsUpdateZod;
-
-/** @deprecated Use EngineValidationSettingsUpdate (or Records' app ValidationSettingsUpdate). */
-export type ValidationSettingsUpdate = EngineValidationSettingsUpdate;
 
 /**
  * Validation result for settings validation

@@ -14,13 +14,10 @@ describe('Coding.version binding delegation', () => {
         parameter: [{ name: 'result', valueBoolean: true }],
       },
     });
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: { ...actual.default, get },
-        isAxiosError: actual.isAxiosError,
-      };
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(), get  };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
     const { ValueSetValidator } = await import('../valueset-validator');
     const validator = new ValueSetValidator();
@@ -83,6 +80,6 @@ describe('Coding.version binding delegation', () => {
     expect(get.mock.calls[0]?.[1]).toMatchObject({
       params: { system: SNOMED_SYSTEM, systemVersion: UK_VERSION },
     });
-    vi.doUnmock('axios');
+    vi.doUnmock('../terminology-http-transport');
   });
 });

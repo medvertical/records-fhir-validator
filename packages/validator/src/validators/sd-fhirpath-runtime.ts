@@ -6,6 +6,7 @@ import type { CompiledSDFHIRPathExpression } from './sd-fhirpath-expression-cach
 import { withDecimalSourceGuards } from './fhirpath-decimal-guards.js';
 import { createDocumentFhirPathFunctions } from './fhirpath-document-functions.js';
 import { ValueSetCache } from './valueset-cache.js';
+import { evaluateSliceFhirPathFunction } from './slice-fhirpath-function.js';
 
 type FHIRPathAdditionalOptions = NonNullable<Parameters<CompiledSDFHIRPathExpression>[2]>;
 type LibraryInvocationTable = NonNullable<FHIRPathAdditionalOptions['userInvocationTable']>;
@@ -22,6 +23,8 @@ const INVOCATION_PARAMETER_TYPES = new Set([
     'String',
 ]);
 
+const activeSliceElementPaths = new WeakMap<object, string | undefined>();
+
 export function createSDFHIRPathInvocationTable(source: FHIRPathContext | (() => FHIRPathContext)): unknown {
     let context: FHIRPathContext | undefined;
     const getContext = () => context ??= typeof source === 'function' ? source() : source;
@@ -31,7 +34,7 @@ export function createSDFHIRPathInvocationTable(source: FHIRPathContext | (() =>
         undefined,
         getContext().valueSetCache ?? new ValueSetCache(),
     );
-    return {
+    const table: Record<string, unknown> = {
         resolve: {
             // A regular function: fhirpath.js binds the evaluation context to
             // `this`, which typed-node wrapping of resolved resources needs.
@@ -69,7 +72,13 @@ export function createSDFHIRPathInvocationTable(source: FHIRPathContext | (() =>
                 getDocFns().resourcesIn.fn(inputs, valueSetArg),
             arity: { 1: ['String'] },
         },
+        slice: {
+            fn: (inputs: unknown[], structureUrl: unknown, sliceName: unknown) =>
+                evaluateSliceFhirPathFunction(inputs, structureUrl, sliceName, getContext(), activeSliceElementPaths.get(table)),
+            arity: { 2: ['String', 'String'] },
+        },
     };
+    return table;
 }
 
 /**
@@ -83,19 +92,32 @@ export function evaluateCompiledSDFHIRPath(
     userInvocationTable?: unknown,
     focusResource?: unknown,
     version: 'R4' | 'R5' | 'R6' = 'R4',
+    profileUrl?: string,
+    elementPath?: string,
 ): unknown {
     const invocationTable = withDecimalSourceGuards(toFHIRPathInvocationTable(userInvocationTable), version);
-    return compiled(
-        context,
-        {
-            resource: focusResource ?? rootResource,
-            rootResource,
-        },
-        {
-            traceFn: () => {},
-            ...(invocationTable ? { userInvocationTable: invocationTable } : {}),
-        },
-    );
+    const hasTableObj = userInvocationTable !== null && typeof userInvocationTable === 'object';
+    const prevPath = hasTableObj ? activeSliceElementPaths.get(userInvocationTable) : undefined;
+    if (hasTableObj && elementPath) activeSliceElementPaths.set(userInvocationTable, elementPath);
+    try {
+        return compiled(
+            context,
+            {
+                resource: focusResource ?? rootResource,
+                rootResource,
+                ...(profileUrl ? { profile: profileUrl } : {}),
+            },
+            {
+                traceFn: () => {},
+                ...(invocationTable ? { userInvocationTable: invocationTable } : {}),
+            },
+        );
+    } finally {
+        if (hasTableObj && elementPath) {
+            if (prevPath === undefined) activeSliceElementPaths.delete(userInvocationTable);
+            else activeSliceElementPaths.set(userInvocationTable, prevPath);
+        }
+    }
 }
 
 export function toFHIRPathInvocationTable(value: unknown): LibraryInvocationTable | undefined {

@@ -33,5 +33,5 @@ export type { EngineLogger } from '../logger.js';
 export type {
   EngineValidationSettings,
   ValidationIssue,
-  ValidationSettings,
+  EngineValidationSettings as ValidationSettings,
 } from '@records-fhir/validation-types';

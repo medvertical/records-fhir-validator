@@ -16,13 +16,10 @@ describe('authoritative SNOMED edition validation', () => {
         ],
       },
     });
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: { ...actual.default, get },
-        isAxiosError: actual.isAxiosError,
-      };
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(), get  };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
     const { TerminologyApiClient } = await import('../terminology-api-client');
     const url = 'https://uk-snomed.example/fhir';
@@ -42,7 +39,7 @@ describe('authoritative SNOMED edition validation', () => {
     expect(unverified).toMatchObject({ valid: true, reason: 'national-extension-unverified' });
     expect(authoritative).toMatchObject({ valid: false, reason: 'code-unknown' });
     expect(get).toHaveBeenCalledTimes(2);
-    vi.doUnmock('axios');
+    vi.doUnmock('../terminology-http-transport');
   });
 
   it('keeps an authoritative HTTP 422 rejection invalid', async () => {
@@ -58,13 +55,10 @@ describe('authoritative SNOMED edition validation', () => {
       },
     });
     const get = vi.fn().mockRejectedValue(error);
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: { ...actual.default, get },
-        isAxiosError: actual.isAxiosError,
-      };
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(), get  };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
     const { TerminologyApiClient } = await import('../terminology-api-client');
     const url = 'https://uk-snomed.example/fhir';
@@ -80,6 +74,6 @@ describe('authoritative SNOMED edition validation', () => {
 
     expect(result).toMatchObject({ valid: false, reason: 'code-unknown' });
     expect(get).toHaveBeenCalledTimes(1);
-    vi.doUnmock('axios');
+    vi.doUnmock('../terminology-http-transport');
   });
 });

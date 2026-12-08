@@ -96,7 +96,7 @@ function createConstraintRules(context: DedupeContext): DedupeSuppressionRule[] 
     rule('profile-extension-min-over-structural-cardinality', issue =>
       isRedundantProfileExtensionCardinalityIssue(issue, context.profileExtensionMinPaths)),
     rule('profile-slice-min-over-structural-cardinality', issue =>
-      isRedundantProfileSliceCardinalityIssue(issue, context.profileSliceMinPaths)),
+      isRedundantProfileSliceCardinalityIssue(issue, context.profileSliceMinPaths, context.profileSliceMinCounts)),
     rule('extension-max-over-slice-max', issue =>
       isRedundantExtensionSliceMaxIssue(issue, context.profileExtensionMaxKeys)),
     rule('mustsupport-over-best-practice-presence', issue =>

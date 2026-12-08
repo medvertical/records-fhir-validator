@@ -1,8 +1,7 @@
 import * as fs from 'fs';
 import * as https from 'https';
 import { createHash } from 'node:crypto';
-import type { AxiosRequestConfig } from 'axios';
-import { getTerminologyHttpTransport } from './terminology-http-transport.js';
+import { getTerminologyHttpTransport, type TerminologyHttpRequestConfig } from './terminology-http-transport.js';
 import { logger } from '../logger.js';
 import type { TerminologyApiAuthConfig, TerminologyServerOverride } from './valueset-types.js';
 import { validationFailureMetadata } from '../utils/validation-execution-failure.js';
@@ -40,7 +39,7 @@ export class TerminologyRequestConfigBuilder {
     authOverride: TerminologyApiAuthConfig | undefined,
     timeout: number,
     params?: Record<string, unknown>,
-  ): Promise<AxiosRequestConfig> {
+  ): Promise<TerminologyHttpRequestConfig> {
     const auth = authOverride ?? this.getDefaultAuth();
     const httpsAgent = this.buildHttpsAgent(auth);
 

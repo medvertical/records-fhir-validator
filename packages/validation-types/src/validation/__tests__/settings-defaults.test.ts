@@ -4,13 +4,13 @@ import {
   R4_DEFAULT_INCLUDED_RESOURCE_TYPES,
   R5_DEFAULT_INCLUDED_RESOURCE_TYPES,
   getDefaultPerformanceSettings,
-  getDefaultValidationSettingsForVersion,
+  getDefaultEngineValidationSettingsForVersion,
 } from '../settings-utils';
-import { parseSettings } from '../settings-schema';
+import { parseEngineSettings } from '../settings-schema';
 
 describe('validation settings defaults', () => {
   it.each(['R4', 'R5', 'R6'] as const)('starts %s without domain package pins', version => {
-    const settings = getDefaultValidationSettingsForVersion(version);
+    const settings = getDefaultEngineValidationSettingsForVersion(version);
     expect(settings.packageDownload?.pinnedVersions).toEqual({});
     expect('hapiConfig' in settings).toBe(false);
     expect('listViewPollingInterval' in settings).toBe(false);
@@ -21,12 +21,12 @@ describe('validation settings defaults', () => {
   });
 
   it('enables Bundle validation in generated default settings', () => {
-    expect(getDefaultValidationSettingsForVersion('R4').resourceTypes.includedTypes).toContain('Bundle');
-    expect(getDefaultValidationSettingsForVersion('R5').resourceTypes.includedTypes).toContain('Bundle');
+    expect(getDefaultEngineValidationSettingsForVersion('R4').resourceTypes.includedTypes).toContain('Bundle');
+    expect(getDefaultEngineValidationSettingsForVersion('R5').resourceTypes.includedTypes).toContain('Bundle');
   });
 
   it.each(['R4', 'R5', 'R6'] as const)('exposes %s as the canonical top-level version', version => {
-    expect(getDefaultValidationSettingsForVersion(version).fhirVersion).toBe(version);
+    expect(getDefaultEngineValidationSettingsForVersion(version).fhirVersion).toBe(version);
   });
 
   it('covers clinical R4 resource types that must not be omitted from a default full run', () => {
@@ -43,11 +43,11 @@ describe('validation settings defaults', () => {
   });
 
   it('disables imposed profile policies by default', () => {
-    expect(getDefaultValidationSettingsForVersion('R4').imposedProfiles).toEqual({
+    expect(getDefaultEngineValidationSettingsForVersion('R4').imposedProfiles).toEqual({
       enabled: false,
       policies: [],
     });
-    expect(getDefaultValidationSettingsForVersion('R5').imposedProfiles).toEqual({
+    expect(getDefaultEngineValidationSettingsForVersion('R5').imposedProfiles).toEqual({
       enabled: false,
       policies: [],
     });
@@ -55,13 +55,13 @@ describe('validation settings defaults', () => {
 
   it('allows the curated NPHIES R4 package to resolve declared profiles', () => {
     expect(
-      getDefaultValidationSettingsForVersion('R4').packageDownload?.approvedPackages,
+      getDefaultEngineValidationSettingsForVersion('R4').packageDownload?.approvedPackages,
     ).toContain('nphies-fs');
   });
 
   it('excludes core example archives and includes DE/EU/DACH/Benelux/International allowlists', () => {
-    const r4Approved = getDefaultValidationSettingsForVersion('R4').packageDownload?.approvedPackages ?? [];
-    const r5Approved = getDefaultValidationSettingsForVersion('R5').packageDownload?.approvedPackages ?? [];
+    const r4Approved = getDefaultEngineValidationSettingsForVersion('R4').packageDownload?.approvedPackages ?? [];
+    const r5Approved = getDefaultEngineValidationSettingsForVersion('R5').packageDownload?.approvedPackages ?? [];
 
     expect(r4Approved).not.toContain('hl7.fhir.r4.examples');
     expect(r5Approved).not.toContain('hl7.fhir.r5.examples');
@@ -109,12 +109,12 @@ describe('validation settings defaults', () => {
       maxConcurrent: 12,
       batchSize: 100,
     });
-    expect(getDefaultValidationSettingsForVersion('R4').performance).toEqual(getDefaultPerformanceSettings());
-    expect(getDefaultValidationSettingsForVersion('R5').performance).toEqual(getDefaultPerformanceSettings());
+    expect(getDefaultEngineValidationSettingsForVersion('R4').performance).toEqual(getDefaultPerformanceSettings());
+    expect(getDefaultEngineValidationSettingsForVersion('R5').performance).toEqual(getDefaultPerformanceSettings());
   });
 
   it('restores runtime health defaults for legacy terminology servers', () => {
-    const defaults = getDefaultValidationSettingsForVersion('R4');
+    const defaults = getDefaultEngineValidationSettingsForVersion('R4');
     const terminologyServers = defaults.terminologyServers?.map(({
       failureCount: _failureCount,
       lastFailureTime: _lastFailureTime,
@@ -123,7 +123,7 @@ describe('validation settings defaults', () => {
       ...server
     }) => server);
 
-    const parsed = parseSettings({ ...defaults, terminologyServers });
+    const parsed = parseEngineSettings({ ...defaults, terminologyServers });
 
     expect(parsed.terminologyServers?.[0]).toMatchObject({
       failureCount: 0,

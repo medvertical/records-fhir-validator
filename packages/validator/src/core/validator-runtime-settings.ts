@@ -1,4 +1,4 @@
-import type { ValidationSettings } from '@records-fhir/validation-types';
+import type { EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import { normalizeProfileSourcesConfig } from '@records-fhir/validation-types';
 import type { TerminologyResolutionConfig } from '../validators/valueset-validator.js';
 import { DEFAULT_RESOLUTION_CONFIG } from '../validators/valueset-types.js';

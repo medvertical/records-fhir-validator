@@ -119,6 +119,7 @@ function buildDisplayIssues(
   isArrayInput: boolean,
 ): ValidationIssue[] {
   const displayIssue = serverIssues.find(issue => issue.code === 'invalid-display' && issue.severity === 'error')
+    ?? serverIssues.find(issue => issue.code === 'invalid-display' && issue.severity === 'warning')
     ?? serverIssues.find(issue => issue.code === 'invalid-display');
   if (!coding.display) return [];
   const expectedDisplay = result.display ?? extractExpectedDisplay(displayIssue?.message ?? result.message);
@@ -135,10 +136,15 @@ function buildDisplayIssues(
     ))
   ) return [];
 
-  // A wrong display is an error, as the reference validator and the server
-  // itself grade it, unless the server was asked to report displays as warnings.
+  // Preserve informational and warning display diagnostics from the server;
+  // never promote an 'information' display notice into a false-positive error.
+  const severity: ValidationIssue['severity'] = displayIssue.severity === 'information'
+    ? 'information'
+    : displayIssue.severity === 'warning'
+      ? 'warning'
+      : 'error';
   return [createTerminologyIssue({
-    severity: displayIssue.severity === 'warning' ? 'warning' : 'error',
+    severity,
     code: 'terminology-display-mismatch',
     message: displayIssue.message
       || result.message

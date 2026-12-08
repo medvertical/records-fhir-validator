@@ -9,6 +9,20 @@ This package ships in lockstep with `@records-fhir/validator`; cross-
 package changes are noted in that package's CHANGELOG. This file
 captures changes that affect type-package consumers directly.
 
+## [0.4.0] — 2026-12-06
+
+Ships with `@records-fhir/validator` 0.14.0 (WP-REC-75 final removal of remaining Records-platform DTOs, curated presets, and deprecated `ValidationSettings` aliases).
+
+### Changed
+
+- Keep `normalizeCanonicalPath` and `normalizeMessageText` as neutral engine helpers in `validation/text-normalization.ts` (re-exported from package root).
+- Align `VALIDATION_CONFIGS` (`STRICT`, `BALANCED`, `FAST`) aspect engines to `'records'` / `'fhirpath'` / `'custom'` instead of legacy `'schema'` / `'hapi'` / `'server'` defaults.
+
+### Removed
+
+- **Breaking (platform-only DTOs & curated presets moved to Records `shared/validation/`):** Removed `dtos.ts` (`ValidationResultPerAspectDTO`, `AggregatedValidationResult`, `ValidationMessageGroupDTO`, `ResourceMessagesDTO`, `ValidationSettingsSnapshot`, `computeValidationScore`, `aggregateAspectScores`), `results.ts` (`ValidationResult`, `ValidationAspectResult`, `EnhancedValidationSummary`, `ValidationProgress`, `ValidationRunSummary`, `ValidationMetrics`), `finding-source.ts`, `issue-summary.ts`, `structural-engines.ts` (and `./validation/structural-engines` subpath), `ValidationStatus` / `ValidationAction` enums, `bundled-profile-plan.ts`, and MII/EHDS program presets (`MII_2026_*`, `HL7_EU_EHDS_2026_*`, `createMii2026ValidationSettings`, `createEhds2026ValidationSettings`). Neutral `FHIR_CORE_*` package pins remain in `@records-fhir/validation-types`.
+- **Breaking (deprecated aliases removed):** Removed `ValidationSettings`, `ValidationSettingsUpdate`, `PublicValidationSettings`, `ValidationSettingsSchema`, `ValidationSettingsUpdateSchema`, `PackageDownloadConfigSchema`, `parseSettings`, `safeParseSettings`, `parseSettingsUpdate`, `safeParseSettingsUpdate`, `DEFAULT_VALIDATION_SETTINGS_R4` / `R5`, `createDefaultValidationSettings`, `getDefaultValidationSettings*`, `buildSecretFreeValidationSettingsCacheProjection`, `buildNormalizedAspectProjection`, and `buildNormalizedPackageDownloadProjection`. Use the explicit `Engine*` equivalents.
+
 ## [0.3.0] — 2026-12-03
 
 Ships with `@records-fhir/validator` 0.13.0 (`0.2.7` shipped with `@records-fhir/validator` 0.12.0; contains pre-`1.0` breaking cleanup moving platform-only modules out of the OSS package).

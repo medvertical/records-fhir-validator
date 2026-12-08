@@ -57,12 +57,13 @@ export async function resolveVersionedLocalBinding(
 
   const membership = await matchesValueSet(valueSetUrl, new Set());
   if (membership === null) return 'unverified';
-  return membership ? 'valid' : exact ? 'invalid' : 'unverified';
+  return membership ? 'valid' : exact || hasVersionedCanonical(valueSetUrl) ? 'invalid' : 'unverified';
 
   async function matchesValueSet(reference: string, visited: Set<string>): Promise<Membership> {
     if (visited.has(reference) || visited.size >= 20) return null;
     const valueSet = await loader.loadValueSetResource(reference, fhirVersion);
     const [url, requestedVersion] = reference.split('|');
+    const pinnedValueSet = Boolean(requestedVersion);
     if (!valueSet || valueSet.url !== url || (requestedVersion && valueSet.version !== requestedVersion)
       || hasUnknownTerminologyModifiers(valueSet as unknown as Record<string, unknown>)
       || hasUnknownTerminologyModifiers(valueSet.compose as unknown as Record<string, unknown>)) return null;
@@ -78,15 +79,15 @@ export async function resolveVersionedLocalBinding(
         || pinned && pinned !== version;
     })) return null;
     const next = new Set(visited).add(reference);
-    const included = union(await Promise.all(valueSet.compose.include.map(entry => matchesEntry(entry, next))));
-    if (included === false) return false;
-    const excluded = union(await Promise.all((valueSet.compose.exclude ?? []).map(entry => matchesEntry(entry, next))));
+    const included = union(await Promise.all(valueSet.compose.include.map(entry => matchesEntry(entry, next, pinnedValueSet))));
+    if (included === false) return exact || pinnedValueSet ? false : null;
+    const excluded = union(await Promise.all((valueSet.compose.exclude ?? []).map(entry => matchesEntry(entry, next, pinnedValueSet))));
     if (excluded === true) return false;
     if (included === true && excluded === false) return true;
     return exact && codeSystem ? qualifiedExpansionMembership(valueSet, codeSystem, code, version) : null;
   }
 
-  async function matchesEntry(entry: ValueSetComposeInclude, visited: Set<string>): Promise<Membership> {
+  async function matchesEntry(entry: ValueSetComposeInclude, visited: Set<string>, pinnedValueSet: boolean): Promise<Membership> {
     if (hasUnknownTerminologyModifiers(entry)) return null;
     const piped = entry.system?.split('|')[1];
     if (piped && entry.version && piped !== entry.version) return null;
@@ -103,6 +104,8 @@ export async function resolveVersionedLocalBinding(
       const listed = entry.concept?.length ? entry.concept.some(concept =>
         codeSystemCodesEquivalent(concept.code, code, exact && codeSystem ? codeSystem.caseSensitive : true, canonical)) : undefined;
       if (listed !== undefined && (exact || entry.version || pipedVersion)) constraints.push(listed);
+      else if (listed === false && pinnedValueSet && !entry.concept!.some(concept =>
+        codeSystemCodesEquivalent(concept.code, code, false, canonical))) constraints.push(false);
       else if (!exact) constraints.push(null);
     } else if (entry.concept?.length || entry.version) {
       return null;
@@ -114,6 +117,11 @@ export async function resolveVersionedLocalBinding(
     if (constraints.includes(false)) return false;
     return !constraints.length || constraints.includes(null) ? null : true;
   }
+}
+
+function hasVersionedCanonical(reference: string): boolean {
+  const pipe = reference.indexOf('|');
+  return pipe > 0 && pipe < reference.length - 1;
 }
 
 function union(values: Membership[]): Membership {

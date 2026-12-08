@@ -4,7 +4,11 @@ import type { StructureDefinitionLoader } from './structure-definition-loader.js
 import type { SnapshotGenerator } from './snapshot-generator.js';
 import { buildBundleDocumentContextIssues, type BundleDocumentContextChildResult } from './bundle-document-context.js';
 import { loadProfileWithSnapshot } from './profile-loader-utils.js';
-import { getBundleEntryAlternativeProfiles, getBundleEntryRequiredProfile } from './bundle-entry-slice-definitions.js';
+import {
+  createBundleEntryDiscriminatedProfileResolver,
+  getBundleEntryAlternativeProfiles,
+  getBundleEntryRequiredProfile,
+} from './bundle-entry-slice-definitions.js';
 import { validateSingleEntryAlternativeProfiles } from './bundle-entry-alternative-profiles.js';
 import { isFhirResource, type FhirResource } from './fhir-resource.js';
 import { validateBundleCompositionTargets } from './bundle-composition-target-validation.js';
@@ -57,12 +61,11 @@ export async function validateBundleEntryResources(
     ?? getDeclaredProfile(bundle)
     ?? 'http://hl7.org/fhir/StructureDefinition/Bundle';
   const bundleStructureDef = await loadProfileWithSnapshot(
-    deps.sdLoader,
-    deps.profileCache,
-    deps.snapshotGenerator,
-    bundleProfileUrl,
-    fhirVersion,
+    deps.sdLoader, deps.profileCache, deps.snapshotGenerator, bundleProfileUrl, fhirVersion,
   ) ?? undefined;
+  const resolveDiscriminatedSliceProfile = await createBundleEntryDiscriminatedProfileResolver(
+    bundleStructureDef, url => deps.sdLoader.loadProfile(url, fhirVersion),
+  );
 
   for (let i = 0; i < entries.length; i++) {
     const entry = asRecord(entries[i]);
@@ -71,13 +74,12 @@ export async function validateBundleEntryResources(
 
     // Let the nested validator infer profiles so it retains code-inferred provenance.
     const declaredProfile = getDeclaredProfile(entryResource);
-    const alternativeProfiles = declaredProfile
-      ? []
-      : getBundleEntryAlternativeProfiles(entryResource.resourceType, bundleStructureDef);
-    let profileUrl = declaredProfile || getBundleEntryRequiredProfile(
-      { entryResource, resourceType: entryResource.resourceType },
-      bundleStructureDef,
-    ) || getImplementationGuideGlobalProfile(entryResource.resourceType, deps.supportingResources) || undefined;
+    const alternativeProfiles = declaredProfile ? [] : getBundleEntryAlternativeProfiles(entryResource.resourceType, bundleStructureDef);
+    let profileUrl = declaredProfile
+      || getBundleEntryRequiredProfile({ entryResource, resourceType: entryResource.resourceType }, bundleStructureDef)
+      || resolveDiscriminatedSliceProfile?.(entry!, entryResource.resourceType)
+      || getImplementationGuideGlobalProfile(entryResource.resourceType, deps.supportingResources)
+      || undefined;
 
     let entryIssues: ValidationIssue[];
     try {

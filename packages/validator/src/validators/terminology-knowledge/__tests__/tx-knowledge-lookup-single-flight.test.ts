@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { AxiosResponse } from 'axios';
+import type { TerminologyHttpResponse as AxiosResponse } from '../../terminology-http-transport.js';
 import { setTerminologyHttpTransport } from '../../terminology-http-transport.js';
 import type { TerminologyResolutionConfig } from '../../valueset-types.js';
 import { TxKnowledgeLookupClient } from '../tx-knowledge-lookup.js';

@@ -1,14 +1,18 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/index.js';
 import type { QuestionnaireQuantity } from './questionnaire-types.js';
+import type { ValueSetCache } from './valueset-cache.js';
+import { versionedCacheKey } from './valueset-package-utils.js';
 
 export function validateQuestionnaireQuantityAnswer(
     quantity: QuestionnaireQuantity,
     extensions: Array<Record<string, unknown>>,
     answerPath: string,
+    cache?: ValueSetCache,
 ): ValidationIssue[] {
     const issues: ValidationIssue[] = [];
     const unitOptionUrl = 'http://hl7.org/fhir/StructureDefinition/questionnaire-unitOption';
+    const unitValueSetUrl = 'http://hl7.org/fhir/StructureDefinition/questionnaire-unitValueSet';
     const minQuantityUrl = 'http://hl7.org/fhir/uv/sdc/StructureDefinition/sdc-questionnaire-minQuantity';
     const maxQuantityUrl = 'http://hl7.org/fhir/uv/sdc/StructureDefinition/sdc-questionnaire-maxQuantity';
 
@@ -36,6 +40,14 @@ export function validateQuestionnaireQuantityAnswer(
         }
     }
 
+    const unitValueSetExt = extensions.find(e => e?.url === unitValueSetUrl);
+    const unitVs = typeof unitValueSetExt?.valueCanonical === 'string'
+        ? unitValueSetExt.valueCanonical
+        : (typeof unitValueSetExt?.valueUri === 'string' ? unitValueSetExt.valueUri : undefined);
+    if (unitVs) {
+        issues.push(...validateQuantityUnitValueSet(quantity, unitVs, answerPath, cache));
+    }
+
     for (const ext of extensions) {
         if (ext?.url !== minQuantityUrl && ext?.url !== maxQuantityUrl) continue;
         const bound = asQuestionnaireQuantity(ext.valueQuantity);
@@ -44,6 +56,60 @@ export function validateQuestionnaireQuantityAnswer(
     }
 
     return issues;
+}
+
+function validateQuantityUnitValueSet(
+    quantity: QuestionnaireQuantity,
+    valueSetUrl: string,
+    answerPath: string,
+    cache?: ValueSetCache,
+): ValidationIssue[] {
+    if (!quantity.code) {
+        return [createUnitNotInValueSetIssue(quantity, valueSetUrl, answerPath)];
+    }
+    if (!cache) return [];
+
+    const [baseUrl, requestedVersion] = valueSetUrl.split('|');
+    const expanded = cache.getExpandedCodesForMembership(valueSetUrl)
+        ?? cache.getExpandedCodesForMembership(baseUrl);
+    if (expanded && expanded.size > 0) {
+        const fullCode = quantity.system ? `${quantity.system}|${quantity.code}` : quantity.code;
+        if (!expanded.has(fullCode) && !expanded.has(quantity.code)) {
+            return [createUnitNotInValueSetIssue(quantity, valueSetUrl, answerPath)];
+        }
+        return [];
+    }
+
+    const fhirVersion = cache.sourceContexts.context()?.fhirVersion;
+    const scopedKey = versionedCacheKey(baseUrl, requestedVersion || undefined, fhirVersion);
+    const vs = cache.getValueSetFile(scopedKey)
+        ?? cache.getValueSetFile(valueSetUrl)
+        ?? cache.getValueSetFile(baseUrl);
+    const includes = vs?.compose?.include;
+    if (Array.isArray(includes) && includes.length > 0
+        && includes.every(inc => typeof inc.system === 'string' && !inc.valueSet?.length)) {
+        const allowedSystems = new Set(includes.map(inc => inc.system as string));
+        if (!quantity.system || !allowedSystems.has(quantity.system)) {
+            return [createUnitNotInValueSetIssue(quantity, valueSetUrl, answerPath)];
+        }
+    }
+    return [];
+}
+
+function createUnitNotInValueSetIssue(
+    quantity: QuestionnaireQuantity,
+    valueSetUrl: string,
+    answerPath: string,
+): ValidationIssue {
+    return createValidationIssue({
+        code: 'invariant',
+        path: answerPath,
+        resourceType: 'QuestionnaireResponse',
+        customMessage:
+            `The value ${formatQuantityForMessage(quantity)} has a unit ` +
+            `that is not in the unit value set '${valueSetUrl}'`,
+        severityOverride: 'error',
+    });
 }
 
 function formatQuantityForMessage(q: QuestionnaireQuantity): string {

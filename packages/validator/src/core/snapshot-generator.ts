@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+  qualifyInheritedContentReferences,
   recordSnapshotTypeSources, snapshotTypeProfileKey, snapshotTypeSource,
   snapshotTargetProfileSource, snapshotTypeRecursionKey,
 } from './snapshot-type-profile-authority.js';
@@ -189,9 +190,10 @@ export class SnapshotGenerator {
     logger.info('[SnapshotGenerator] Generating snapshot', profileCanonicalMetadata(profileSD.url));
 
     const differential = this.elementMerger.normalizeDifferential(profileSD.differential?.element || []);
-    recordSnapshotTypeSources(baseSnapshot, baseProfile);
+    const qualifiedBaseSnapshot = qualifyInheritedContentReferences(baseSnapshot, baseProfile.url, profileSD);
+    recordSnapshotTypeSources(qualifiedBaseSnapshot, baseProfile);
     recordSnapshotTypeSources(differential, profileSD);
-    const effectiveElements = this.elementMerger.merge(baseSnapshot, differential, false);
+    const effectiveElements = this.elementMerger.merge(qualifiedBaseSnapshot, differential, false);
     const { profiles: typeProfiles, deps: typeDeps, complete: typeDepsComplete, basisVerified: typeDepsBasisVerified } =
       await this.loadTypeProfiles(effectiveElements, differential, options, profileSD, expanding);
     const allBasisVerified = baseBasisVerified && typeDepsBasisVerified;
@@ -214,7 +216,7 @@ export class SnapshotGenerator {
         verifiedBasis, basisCacheKey, allBasisVerified, cachedSnapshot);
       return { elements: cachedSnapshot, resultKey: basisKey, basisVerified: allBasisVerified };
     }
-    const snapshot = this.elementMerger.merge(baseSnapshot, differential, applyConstraints, typeProfiles);
+    const snapshot = this.elementMerger.merge(qualifiedBaseSnapshot, differential, applyConstraints, typeProfiles);
 
     if (owner === this.sdLoader.getDependencyCaptureScope?.()) {
       if (cacheKey) this.snapshotCache.set(cacheKey, snapshot);

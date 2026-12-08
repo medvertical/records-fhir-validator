@@ -25,6 +25,7 @@ interface ExpansionBuildResult {
   conceptCount: number;
   coverage: TwoPhaseExpansionCoverage;
   source: 'expansion' | 'compose' | 'none';
+  valueSetVersion?: string;
 }
 
 interface CachedExpansion {
@@ -33,6 +34,7 @@ interface CachedExpansion {
   conceptCount: number;
   coverage: TwoPhaseExpansionCoverage;
   source: 'expansion' | 'compose' | 'none';
+  valueSetVersion?: string;
 }
 
 export class TwoPhaseTerminologyExpansion {
@@ -102,6 +104,25 @@ export class TwoPhaseTerminologyExpansion {
     };
   }
 
+  getCompleteExpandedCodes(
+    valueSetUrl: string,
+    fhirVersion?: FhirVersion,
+  ): { codes: Set<string>; valueSetVersion?: string } | undefined {
+    const cacheKey = this.packageLoader.contextCacheKey?.(`${fhirVersion ?? 'any'}|${valueSetUrl}`)
+      ?? canonicalPinCacheKey(`${fhirVersion ?? 'any'}|${valueSetUrl}`);
+    const cached = this.cache.get(cacheKey);
+    if (!cached || cached.coverage !== 'complete') return undefined;
+    const codes = new Set<string>(cached.bareCodes);
+    for (const [system, systemCodes] of cached.codesBySystem) {
+      for (const code of systemCodes) {
+        codes.add(`${system}|${code}`);
+        const alternate = v2YesNoAlternateSystem(system, code, fhirVersion);
+        if (alternate) codes.add(`${alternate}|${code}`);
+      }
+    }
+    return { codes, valueSetVersion: cached.valueSetVersion };
+  }
+
   private async getExpansion(valueSetUrl: string, fhirVersion?: FhirVersion): Promise<CachedExpansion> {
     const cacheKey = this.packageLoader.contextCacheKey?.(`${fhirVersion ?? 'any'}|${valueSetUrl}`) ?? canonicalPinCacheKey(`${fhirVersion ?? 'any'}|${valueSetUrl}`);
     const cached = this.cache.get(cacheKey);
@@ -129,14 +150,22 @@ export class TwoPhaseTerminologyExpansion {
     fhirVersion: FhirVersion | undefined,
     cacheRevision: number,
   ): Promise<CachedExpansion> {
-    const valueSet = await this.packageLoader.loadValueSetResource(valueSetUrl, fhirVersion);
-    const built = valueSet
+    const valueSet = typeof this.packageLoader.loadValueSetResource === 'function'
+      ? await this.packageLoader.loadValueSetResource(valueSetUrl, fhirVersion)
+      : null;
+    const [requestedUrl, requestedVersion] = valueSetUrl.split('|');
+    const matchesRequestedIdentity = Boolean(
+      valueSet
+      && valueSet.url === requestedUrl
+      && (!requestedVersion || valueSet.version === requestedVersion),
+    );
+    const built = valueSet && matchesRequestedIdentity
       ? await this.buildExpansion(valueSet, new Set(), 0, fhirVersion)
       : {
           codesBySystem: new Map<string, Set<string>>(),
           bareCodes: new Set<string>(),
           conceptCount: 0,
-          coverage: 'none' as const,
+          coverage: valueSet ? 'partial' as const : 'none' as const,
           source: 'none' as const,
         };
 
@@ -166,9 +195,23 @@ export class TwoPhaseTerminologyExpansion {
     _depth: number,
     fhirVersion?: FhirVersion,
   ): Promise<ExpansionBuildResult> {
+    let requiresAuthoritativePath = requiresInactiveCheck(valueSet) || requiresVersionedComposeCheck(valueSet);
     const result = await expandFiniteValueSet(valueSet, {
-      valueSet: reference => this.packageLoader.loadValueSetResource(reference, fhirVersion),
-      codeSystem: (system, version) => this.packageLoader.loadCodeSystem(system, fhirVersionToMajor(fhirVersion), version),
+      valueSet: async reference => {
+        const nested = typeof this.packageLoader.loadValueSetResource === 'function'
+          ? await this.packageLoader.loadValueSetResource(reference, fhirVersion)
+          : null;
+        if (nested && (requiresInactiveCheck(nested) || requiresVersionedComposeCheck(nested))) {
+          requiresAuthoritativePath = true;
+        }
+        return nested;
+      },
+      codeSystem: (system, version) =>
+        typeof this.packageLoader.loadCodeSystemForValueSet === 'function'
+          ? this.packageLoader.loadCodeSystemForValueSet(valueSet, system, fhirVersion, version)
+          : typeof this.packageLoader.loadCodeSystem === 'function'
+            ? this.packageLoader.loadCodeSystem(system, fhirVersionToMajor(fhirVersion), version)
+            : Promise.resolve(null),
     }, this.maxCachedCodesPerExpansion, visited);
     const codesBySystem = new Map<string, Set<string>>();
     const bareCodes = new Set<string>();
@@ -183,14 +226,40 @@ export class TwoPhaseTerminologyExpansion {
       }
       bareCodes.add(concept.code);
     }
+    const coverage: TwoPhaseExpansionCoverage = requiresAuthoritativePath && result.coverage === 'complete'
+      ? 'partial'
+      : result.coverage;
     return {
       codesBySystem,
       bareCodes,
       conceptCount: result.concepts.length,
-      coverage: result.coverage,
-      source: result.concepts.length || result.coverage === 'complete' ? result.source : 'none',
+      coverage,
+      source: result.concepts.length || coverage === 'complete' ? result.source : 'none',
+      valueSetVersion: valueSet.version,
     };
   }
+}
+
+function requiresVersionedComposeCheck(valueSet: ValueSet): boolean {
+  const entries = [...(valueSet.compose?.include ?? []), ...(valueSet.compose?.exclude ?? [])];
+  return entries.some(entry => Boolean(entry.version) || Boolean(entry.system?.includes('|')));
+}
+
+function requiresInactiveCheck(valueSet: ValueSet): boolean {
+  return valueSet.compose?.inactive !== undefined
+    || hasInactiveExpansionEntry(valueSet.expansion?.contains);
+}
+
+function hasInactiveExpansionEntry(
+  contains: ReadonlyArray<{ inactive?: boolean; contains?: ReadonlyArray<{ inactive?: boolean; contains?: unknown[] }> }> | undefined,
+  depth = 0,
+): boolean {
+  if (!Array.isArray(contains) || depth > 30) return false;
+  for (const entry of contains) {
+    if (entry.inactive === true) return true;
+    if (entry.contains && hasInactiveExpansionEntry(entry.contains as typeof contains, depth + 1)) return true;
+  }
+  return false;
 }
 
 function normalizePositiveInteger(value: number, fallback: number): number {

@@ -109,6 +109,7 @@ export function validateCodeSystemExtraPropertyRules(
     const ownCodes = collectOwnCodes(codeSystem.concept);
     const supplements = getString(codeSystem.supplements);
     const baseCs = supplements ? resolveBaseCodeSystem(supplements, cache) : undefined;
+    const reportedInvalid = new Set<string>();
     for (const node of walkWithDepth(codeSystem.concept, 'CodeSystem.concept')) {
       const props = Array.isArray(node.concept.property) ? node.concept.property : [];
       for (let j = 0; j < props.length; j++) {
@@ -118,12 +119,15 @@ export function validateCodeSystemExtraPropertyRules(
         if (!propCode || !valueCode || !codeTypedProps.has(propCode)) continue;
         if (ownCodes.has(valueCode)) continue;
         if (baseCs && codeSystemHasCode(baseCs, valueCode)) continue;
+        const dedupeKey = `${propCode}|${valueCode}`;
+        if (reportedInvalid.has(dedupeKey)) continue;
+        reportedInvalid.add(dedupeKey);
         issues.push(createValidationIssue({
           code: 'tx-codesystem-property-code-not-in-system',
           path: `${node.path}.property[${j}]`,
           resourceType: 'CodeSystem',
           customMessage: `The code '${valueCode}' is not a valid code in this code system`,
-          severityOverride: 'error',
+          severityOverride: 'warning',
         }));
       }
     }

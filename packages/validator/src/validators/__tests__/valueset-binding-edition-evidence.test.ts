@@ -1,4 +1,4 @@
-import axios from 'axios';
+import { getTerminologyHttpTransport } from '../terminology-http-transport.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ValueSet } from '../../types/fhir-types.js';
 import { extractValueSetValidateCodeEvidence } from '../terminology-parameters.js';
@@ -106,7 +106,7 @@ describe('ValueSet binding CodeSystem edition evidence', () => {
   });
 
   it('records passing live $validate-code binding with requested Edition X and not-reported edition without creating findings', async () => {
-    const getSpy = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+    const getSpy = vi.spyOn(getTerminologyHttpTransport(), 'get').mockImplementation(async (url, config) => {
       expect(url).toBe('https://tx-primary.example.test/fhir/ValueSet/$validate-code');
       expect((config?.params as Record<string, string>)?.systemVersion).toBe(EDITION_X);
       return parametersPayload([
@@ -159,7 +159,7 @@ describe('ValueSet binding CodeSystem edition evidence', () => {
   });
 
   it('records failing live $validate-code with explicit Edition Y and preserves evidence on cache hit', async () => {
-    const getSpy = vi.spyOn(axios, 'get').mockResolvedValue(parametersPayload([
+    const getSpy = vi.spyOn(getTerminologyHttpTransport(), 'get').mockResolvedValue(parametersPayload([
       { name: 'result', valueBoolean: false },
       { name: 'message', valueString: 'Code is not in ValueSet in Edition Y' },
       { name: 'system', valueUri: SNOMED },
@@ -236,7 +236,7 @@ describe('ValueSet binding CodeSystem edition evidence', () => {
   });
 
   it('attributes multi-server fallback evidence strictly to the server that delivered the outcome', async () => {
-    const getSpy = vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const getSpy = vi.spyOn(getTerminologyHttpTransport(), 'get').mockImplementation(async url => {
       if (url.startsWith('https://tx-first.example.test')) {
         throw new Error('Primary server unavailable');
       }
@@ -368,7 +368,7 @@ describe('ValueSet binding CodeSystem edition evidence', () => {
   });
 
   it('preserves remote $expand CodeSystem edition provenance across TerminologyApiHost delegation and host cache hits', async () => {
-    const getSpy = vi.spyOn(axios, 'get').mockResolvedValue({
+    const getSpy = vi.spyOn(getTerminologyHttpTransport(), 'get').mockResolvedValue({
       status: 200,
       data: {
         resourceType: 'ValueSet',

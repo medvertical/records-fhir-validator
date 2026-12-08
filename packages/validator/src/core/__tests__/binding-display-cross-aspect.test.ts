@@ -1,9 +1,9 @@
-import axios from 'axios';
+import { getTerminologyHttpTransport, TerminologyHttpError } from '../../validators/terminology-http-transport.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { DEFAULT_VALIDATION_SETTINGS_R4 } from '@records-fhir/validation-types';
+import { DEFAULT_ENGINE_VALIDATION_SETTINGS_R4 as DEFAULT_VALIDATION_SETTINGS_R4 } from '@records-fhir/validation-types';
 import { getProfileSource, setProfileSource } from '../../persistence/index.js';
 import { RecordsValidator } from '../validator-engine.js';
 import type { ElementDefinition, StructureDefinition } from '../structure-definition-types.js';
@@ -59,9 +59,9 @@ async function fixture(bindingVersion = '2.82') {
 for (const api of ['single', 'multi'] as const) it.each([
   'positive', 'display-negative', 'code-negative', 'wrong-version', 'timeout', 'delegation-disabled', 'different-binding-version',
 ])(`${api} keeps cross-aspect display evidence precise: %s`, async mode => {
-  const get = vi.spyOn(axios, 'get').mockImplementation(async () => {
-    if (mode === 'timeout') throw new axios.AxiosError('Timeout', 'ECONNABORTED');
-    return { data: { resourceType: 'Parameters', parameter: [
+  const get = vi.spyOn(getTerminologyHttpTransport(), 'get').mockImplementation(async () => {
+    if (mode === 'timeout') throw new TerminologyHttpError('Timeout', { code: 'ECONNABORTED' });
+    return { status: 200, statusText: 'OK', headers: {}, data: { resourceType: 'Parameters', parameter: [
       { name: 'result', valueBoolean: !['display-negative', 'code-negative'].includes(mode) },
       { name: 'version', valueString: mode === 'wrong-version' ? '2.81' : '2.82' },
       ...(mode === 'display-negative' ? [{ name: 'issues', resource: { resourceType: 'OperationOutcome', issue: [

@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
-import { DEFAULT_VALIDATION_SETTINGS_R4 } from '@records-fhir/validation-types';
+import { DEFAULT_ENGINE_VALIDATION_SETTINGS_R4 as DEFAULT_VALIDATION_SETTINGS_R4 } from '@records-fhir/validation-types';
 import { RecordsValidator } from '../validator-engine';
 import type { StructureDefinition } from '../structure-definition-types';
 import { setProfileSource } from '../../persistence/profile-source';

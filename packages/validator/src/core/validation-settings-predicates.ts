@@ -1,4 +1,4 @@
-import type { ValidationSettings } from '@records-fhir/validation-types';
+import type { EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 
 /**
  * Settings predicates that decide whether an optional validation pass runs.

@@ -1,6 +1,6 @@
 import { ProfileReferenceUnavailableError } from './profile-reference-authority.js';
 import type { ProfileCache } from '../cache/profile-cache.js';
-import type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
+import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import type { ProfileSourceContext } from '../persistence/index.js';
 import { getIncompatibleProfileResourceType, isUsableResourceBaseProfile } from './profile-resource-type.js';
 import type { SnapshotGenerator } from './snapshot-generator.js';

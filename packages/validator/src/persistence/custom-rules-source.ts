@@ -1,3 +1,5 @@
+import { getActiveValidatorInstanceDiStore } from '../core/validator-instance-di-store.js';
+
 /** Rule shape consumed by the engine's custom-rule executor. */
 export interface EngineCustomRule {
     ruleId: string;
@@ -32,5 +34,5 @@ export function setCustomRulesSource(source: CustomRulesSource): void {
 }
 
 export function getCustomRulesSource(): CustomRulesSource {
-    return activeCustomRulesSource;
+    return (getActiveValidatorInstanceDiStore()?.customRulesSource as CustomRulesSource | undefined) ?? activeCustomRulesSource;
 }

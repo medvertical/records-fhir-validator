@@ -1,27 +1,28 @@
 /**
  * Barrel Export Test
- * 
- * Ensures that the barrel export (index.ts) properly exports all types
- * and that direct imports are not used elsewhere in the codebase.
+ *
+ * Ensures that the package barrel exports the pure validation-engine types
+ * and constants without leaking Records platform-only DTOs.
  */
 
 import { describe, it, expect } from 'vitest';
 
-// Test that we can import from the barrel export
 import type {
+  EngineValidationAspect,
+  EngineValidationSettings,
   ValidationAspect,
   ValidationSeverity,
   ValidationStrictness,
   ValidationIssue,
-  ValidationResult,
-  ValidationSettings,
-  ValidationAspectConfig
-} from '../index';
+  ValidationAspectConfig,
+} from '../index.js';
 
-describe('Barrel Export (shared/validation/index.ts)', () => {
-  it('should export ValidationAspect type', () => {
+describe('Barrel Export (@records-fhir/validation-types)', () => {
+  it('should export ValidationAspect and EngineValidationAspect types', () => {
     const aspect: ValidationAspect = 'structural';
+    const engineAspect: EngineValidationAspect = 'structural';
     expect(aspect).toBe('structural');
+    expect(engineAspect).toBe('structural');
   });
 
   it('should export ValidationSeverity type', () => {
@@ -39,26 +40,13 @@ describe('Barrel Export (shared/validation/index.ts)', () => {
       aspect: 'structural',
       severity: 'error',
       message: 'Test issue',
-      path: 'test.path'
+      path: 'test.path',
     };
     expect(issue.aspect).toBe('structural');
   });
 
-  it('should export ValidationResult interface', () => {
-    const result: ValidationResult = {
-      resourceId: 'test-001',
-      resourceType: 'Patient',
-      isValid: true,
-      issues: [],
-      aspects: [],
-      validatedAt: new Date(),
-      validationTime: 100
-    };
-    expect(result.resourceId).toBe('test-001');
-  });
-
-  it('should export ValidationSettings interface', () => {
-    const settings: ValidationSettings = {
+  it('should export EngineValidationSettings interface', () => {
+    const settings: EngineValidationSettings = {
       aspects: {
         structural: { enabled: true, severity: 'error' },
         profile: { enabled: true, severity: 'warning' },
@@ -70,13 +58,13 @@ describe('Barrel Export (shared/validation/index.ts)', () => {
       },
       performance: {
         maxConcurrent: 5,
-        batchSize: 50
+        batchSize: 50,
       },
       resourceTypes: {
         enabled: false,
         includedTypes: [],
-        excludedTypes: []
-      }
+        excludedTypes: [],
+      },
     };
     expect(settings.aspects.structural.enabled).toBe(true);
   });
@@ -84,17 +72,19 @@ describe('Barrel Export (shared/validation/index.ts)', () => {
   it('should export ValidationAspectConfig interface', () => {
     const config: ValidationAspectConfig = {
       enabled: true,
-      severity: 'error'
+      severity: 'error',
     };
     expect(config.enabled).toBe(true);
   });
 
-  it('should export constants', async () => {
-    // Import constants to verify they're exported
-    const { DEFAULT_VALIDATION_STRICTNESS, ENGINE_VALIDATION_ASPECTS, VALIDATION_ASPECTS } = await import('../index');
-    expect(DEFAULT_VALIDATION_STRICTNESS).toBe('standard');
-    expect(VALIDATION_ASPECTS).toHaveLength(8);
-    expect(ENGINE_VALIDATION_ASPECTS).toHaveLength(7);
+  it('should export engine constants without deprecated settings aliases', async () => {
+    const mod = await import('../index.js');
+    expect(mod.DEFAULT_VALIDATION_STRICTNESS).toBe('standard');
+    expect(mod.VALIDATION_ASPECTS).toHaveLength(8);
+    expect(mod.ENGINE_VALIDATION_ASPECTS).toHaveLength(7);
+    expect('ValidationSettingsSchema' in mod).toBe(false);
+    expect('DEFAULT_VALIDATION_SETTINGS_R4' in mod).toBe(false);
+    expect('MII_2026_PACKAGE_SET' in mod).toBe(false);
+    expect('FindingSource' in mod).toBe(false);
   });
 });
-

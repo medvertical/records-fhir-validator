@@ -1,8 +1,9 @@
-import type { ValidationSettings, ValidationIssue } from '@records-fhir/validation-types';
+import type { EngineValidationSettings as ValidationSettings, ValidationIssue } from '@records-fhir/validation-types';
 import { logger } from '../logger.js';
 import { addR6WarningIfNeeded } from '../utils/r6-support-warnings.js';
 import { extractReferences } from './reference-format-validator.js';
 import { validateContainedReferenceIssues } from './reference-contained-validation.js';
+import { validateParametersReferenceIssues } from './parameters-reference-validation.js';
 import { validateExtractedReferences } from './reference-extracted-validation.js';
 import {
   normalizeReferenceValidationArgs,
@@ -71,6 +72,12 @@ export class ReferenceValidationWorkflow {
         this.constraintValidator,
       ));
       issues.push(...await validateContainedReferenceIssues(resource, effectiveResourceType));
+      issues.push(...await validateParametersReferenceIssues(
+        resource,
+        effectiveResourceType,
+        extractedReferences,
+        resourceFetcher,
+      ));
       issues.push(...await this.runtime.validateRecursiveReferences(
         resource,
         effectiveResourceType,

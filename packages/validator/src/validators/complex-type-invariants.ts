@@ -61,7 +61,7 @@ function isFhirDateTimeBackwards(start: string, end: string): boolean {
     const startRange = parseFhirDateTimeRange(start);
     const endRange = parseFhirDateTimeRange(end);
     if (startRange && endRange) {
-        return startRange.startMillis > endRange.endMillis;
+        return startRange.endMillis > endRange.endMillis;
     }
 
     return end < start;

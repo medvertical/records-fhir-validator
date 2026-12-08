@@ -5,7 +5,7 @@ import { buildMultiAspectValidateCallback } from './multi-aspect-validate-callba
 import type { MultiAspectValidateResult } from './multi-aspect-types.js';
 import { shouldPrepareProfileBatch } from './batch-resource-planning.js';
 import { isCustomRuleReleaseModelCoherent } from '../custom-rules/applicability.js';
-import { isPackageCatalogPreparationActive, withPackageCatalogPreparation } from './package-catalog-preparation.js';
+import { isPackageCatalogPreparationActive, PreparedProfileBasisChangedError, withPackageCatalogPreparation } from './package-catalog-preparation.js';
 import { isFullValidationDependencySnapshotActive } from '../validation-dependency-snapshot.js';
 import {
   createRecordsBatchValidationContext,
@@ -18,7 +18,9 @@ import { validateRecordsAspects } from './validator-aspect-validation.js';
 
 export { createRecordsBatchValidationContext, validateRecordsAspects, type RecordsBatchValidationContext };
 
-export function withOptionalPackageCatalogPreparation<T>(
+const MAX_AUTO_DOWNLOAD_BASIS_RETRIES = 4;
+
+export async function withOptionalPackageCatalogPreparation<T>(
   resources: unknown[],
   options: { profileUrl?: string; terminologySnapshotSha256?: string; recursionDepth?: number },
   run: () => Promise<T>,
@@ -29,7 +31,17 @@ export function withOptionalPackageCatalogPreparation<T>(
     || !shouldPrepareProfileBatch(resources, options)) {
     return run();
   }
-  return withPackageCatalogPreparation(run);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await withPackageCatalogPreparation(run);
+    } catch (error) {
+      if (!(error instanceof PreparedProfileBasisChangedError)
+        || error.reason !== 'package-installed'
+        || attempt >= MAX_AUTO_DOWNLOAD_BASIS_RETRIES) {
+        throw error;
+      }
+    }
+  }
 }
 
 export function validateRecordsBatch(

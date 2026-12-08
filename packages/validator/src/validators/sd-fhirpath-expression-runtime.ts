@@ -51,7 +51,9 @@ export class SDFHIRPathExpressionRuntime {
       evaluateExpression: (expression, context, root, table, version, terminology, focus) => {
         const input = this.primitiveContext.prepare(context, target.resolveRootResource, target.path,
           target.fhirVersion, root, focus, target.decimalInput);
-        return this.evaluateExpression(expression, input.context, input.rootResource, table, version, terminology, input.focusResource);
+        return this.evaluateExpression(
+          expression, input.context, input.rootResource, table, version, terminology, input.focusResource, target.profileUrl, target.path,
+        );
       },
     });
   }
@@ -64,6 +66,8 @@ export class SDFHIRPathExpressionRuntime {
     fhirVersion: FhirVersion = 'R4',
     terminologyResolver?: FHIRPathTerminologyResolver,
     focusResource?: unknown,
+    profileUrl?: string,
+    elementPath?: string,
   ): unknown | Promise<unknown> {
     expression = normalizePrimitiveConstraintExpression(expression, context);
     if (terminologyResolver && hasAsyncFHIRPathTerminology(expression)) {
@@ -90,11 +94,11 @@ export class SDFHIRPathExpressionRuntime {
             ...createDocumentFhirPathFunctions(rootResource, undefined, this.valueSetCache, resolved),
           }
           : userInvocationTable;
-        return this.evaluateCompiledSync(expression, context, rootResource, table, fhirVersion, focusResource);
+        return this.evaluateCompiledSync(expression, context, rootResource, table, fhirVersion, focusResource, profileUrl, elementPath);
       });
     }
 
-    return this.evaluateCompiledSync(expression, context, rootResource, userInvocationTable, fhirVersion, focusResource);
+    return this.evaluateCompiledSync(expression, context, rootResource, userInvocationTable, fhirVersion, focusResource, profileUrl, elementPath);
   }
 
   private evaluateCompiledSync(
@@ -104,6 +108,8 @@ export class SDFHIRPathExpressionRuntime {
     userInvocationTable: unknown,
     fhirVersion: FhirVersion,
     focusResource: unknown,
+    profileUrl?: string,
+    elementPath?: string,
   ): unknown {
     const compiled = this.expressionCache.getOrCompile(expression, fhirVersion);
     if (!compiled) throw new Error(`Failed to compile FHIRPath expression: ${expression}`);
@@ -114,6 +120,8 @@ export class SDFHIRPathExpressionRuntime {
       userInvocationTable,
       focusResource,
       fhirVersion,
+      profileUrl,
+      elementPath,
     );
   }
 }

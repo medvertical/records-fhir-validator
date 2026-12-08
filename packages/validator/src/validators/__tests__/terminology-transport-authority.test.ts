@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TerminologyApiClient } from '../terminology-api-client.js';
+import { setTerminologyHttpTransport, type TerminologyHttpTransport } from '../terminology-http-transport.js';
 import {
   computeRateLimitBackoffMs,
   executeWithRateLimitRetry,
@@ -7,11 +8,7 @@ import {
 } from '../terminology-api-error-policy.js';
 import { buildCodeSystemResultIssues } from '../../core/executors/terminology-code-system-result-issues.js';
 
-const { get } = vi.hoisted(() => ({ get: vi.fn() }));
-vi.mock('axios', async importOriginal => {
-  const actual = await importOriginal<typeof import('axios')>();
-  return { ...actual, default: { ...actual.default, get } };
-});
+const get = vi.fn();
 
 const system = 'http://snomed.info/sct';
 const code = '53741008';
@@ -42,7 +39,13 @@ const broken = [
 ] as const;
 
 describe('terminology transport responses cannot invent code authority', () => {
-  beforeEach(() => { get.mockReset(); });
+  beforeEach(() => {
+    get.mockReset();
+    setTerminologyHttpTransport({ get, post: vi.fn() } as unknown as TerminologyHttpTransport);
+  });
+  afterEach(() => {
+    setTerminologyHttpTransport(undefined);
+  });
 
   describe.each([400, 404, 422])('HTTP %s', status => {
     it.each(broken)('reports %s as a retryable execution failure in both operations', async (_name, body) => {

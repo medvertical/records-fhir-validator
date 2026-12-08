@@ -1,10 +1,16 @@
 #!/usr/bin/env node
-import { mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { parseArgs, usage } from './cli-args.js';
+import {
+  extractPackPackagePins,
+  loadAdvisorRulesFromFile,
+  loadCompiledPackFromFile,
+  loadLockfilePackagePins,
+} from './cli-config-loaders.js';
 import { renderCliOutput } from './cli-renderer.js';
-import { findInputFiles, runValidation } from './cli-runner.js';
+import { findInputFiles, runValidation, runValidationFromContent } from './cli-runner.js';
 import type { CliOptions } from './cli-types.js';
 import { setEngineLogger } from './logger.js';
 import { PackageInstallationStore } from './package/package-installation-store.js';
@@ -27,6 +33,21 @@ try {
     if (!statSync(options.packageCache).isDirectory()) throw new Error('--package-cache must name a directory');
     process.env.FHIR_PACKAGE_CACHE_PATH = options.packageCache;
   }
+  if (options.lockfile) {
+    options.lockfile = resolve(options.lockfile);
+    const lockPins = loadLockfilePackagePins(options.lockfile);
+    options.igs = { ...lockPins, ...(options.igs ?? {}) };
+  }
+  if (options.pack) {
+    options.pack = resolve(options.pack);
+    const pack = loadCompiledPackFromFile(options.pack);
+    const packPins = extractPackPackagePins(pack);
+    options.igs = { ...packPins, ...(options.igs ?? {}) };
+  }
+  if (options.advisor) {
+    options.advisor = resolve(options.advisor);
+    loadAdvisorRulesFromFile(options.advisor);
+  }
   if (options.igs) {
     const cache = new PackageInstallationStore(process.env.FHIR_PACKAGE_CACHE_PATH ?? resolve(homedir(), '.fhir', 'packages'));
     for (const [id, version] of Object.entries(options.igs)) {
@@ -41,20 +62,22 @@ try {
   process.exit(2);
 }
 
-let files: string[];
-try {
-  files = findInputFiles(options);
-} catch (err) {
-  const message = err instanceof Error ? err.message : String(err);
-  if (
-    message === 'No FHIR JSON, XML, or NDJSON files found.'
-    || message === 'No FHIR input files matched the include/exclude filters.'
-  ) {
-    console.error(message);
-  } else {
-    console.error(`Could not read input path: ${message}`);
+let files: string[] = [];
+if (!options.stdin || options.paths.length > 0) {
+  try {
+    files = findInputFiles(options);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (
+      message === 'No FHIR JSON, XML, or NDJSON files found.'
+      || message === 'No FHIR input files matched the include/exclude filters.'
+    ) {
+      console.error(message);
+    } else {
+      console.error(`Could not read input path: ${message}`);
+    }
+    process.exit(2);
   }
-  process.exit(2);
 }
 
 if (options.txServer || options.offline) {
@@ -67,7 +90,9 @@ if (options.txServer || options.offline) {
   });
 }
 
-const { summary, results } = await runValidation(files, options);
+const { summary, results } = options.stdin && files.length === 0
+  ? await runValidationFromContent(readFileSync(0, 'utf8'), '<stdin>', options)
+  : await runValidation(files, options);
 const rendered = renderCliOutput(summary, results, options);
 
 if (options.output) {

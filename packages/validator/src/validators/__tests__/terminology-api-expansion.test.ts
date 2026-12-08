@@ -2,17 +2,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 describe('TerminologyApiClient ValueSet expansion', () => {
   afterEach(() => {
-    vi.doUnmock('axios');
+    vi.doUnmock('../terminology-http-transport');
     vi.resetModules();
   });
 
   it('collects codes recursively from hierarchical server expansions', async () => {
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: {
-          ...actual.default,
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(),
           get: vi.fn().mockResolvedValue({
             data: {
               resourceType: 'ValueSet',
@@ -28,9 +25,8 @@ describe('TerminologyApiClient ValueSet expansion', () => {
               },
             },
           }),
-        },
-        isAxiosError: actual.isAxiosError,
-      };
+         };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     const { TerminologyApiClient } = await import('../terminology-api-client');

@@ -16,7 +16,7 @@ GitHub Action, or Node.js SDK. The SDK also supports authentication and multiple
 [![FHIR](https://img.shields.io/badge/FHIR-R4%20%7C%20R4B%20%7C%20R5%20%7C%20R6-blue)](#fhir-version-support)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](./LICENSE)
 [![R4 acceptance](https://img.shields.io/badge/R4%20acceptance-530%2F530-brightgreen)](#current-candidate-release-acceptance)
-[![MII clean](https://img.shields.io/badge/MII%20clean-442%2F442-brightgreen)](#current-candidate-release-acceptance)
+[![MII clean](https://img.shields.io/badge/MII%20clean-441%2F441-brightgreen)](#current-candidate-release-acceptance)
 
 ## Quick Start
 
@@ -37,9 +37,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: medvertical/records-fhir-validator@v0.13.0
+      - uses: medvertical/records-fhir-validator@v0.14.0
         with:
-          validator-version: '0.13.0'
+          validator-version: '0.14.0'
           paths: |
             examples/**/*.json
             test/fixtures/**/*.json
@@ -50,9 +50,9 @@ jobs:
 The same two pins apply when validating against a specific profile:
 
 ```yaml
-- uses: medvertical/records-fhir-validator@v0.13.0
+- uses: medvertical/records-fhir-validator@v0.14.0
   with:
-    validator-version: '0.13.0'
+    validator-version: '0.14.0'
     paths: resources/**/*.json
     profile-url: http://hl7.org/fhir/StructureDefinition/Patient
     fhir-version: R4
@@ -68,7 +68,7 @@ Action pinning (always pair a fixed Action ref with an exact `validator-version`
 | Goal | Pin in `uses:` | Notes |
 |---|---|---|
 | Latest stable in current major | `medvertical/records-fhir-validator@v0` | Floating tag, force-moved on stable releases only |
-| Exact released version | `medvertical/records-fhir-validator@v0.13.0` | Immutable consumer tag |
+| Exact released version | `medvertical/records-fhir-validator@v0.14.0` | Immutable consumer tag |
 | Fixed Action source | `medvertical/records-fhir-validator@<commit-sha>` | Full commit SHA; npm version still needs its own pin |
 
 The floating major tag is an explicit opt-in to Action updates. These two pins
@@ -80,9 +80,7 @@ The `validator-v<semver>` tag is the npm mirror/release-page tag. Use
 
 ### npm Package
 
-Add the following to your application's root package.json before installing.
-It selects patched versions of the CSV parser in the UCUM dependency and the
-redirect handler in Axios.
+`@records-fhir/validator` requires **Node.js 22.0 or later** and uses Node's native `fetch` (no `axios` runtime dependency). Add the following to your application's root `package.json` before installing to pin the patched CSV parser in the UCUM dependency (the exported repository also keeps the workspace override entry for legacy lock compatibility).
 [CSV parser advisory](https://github.com/advisories/GHSA-8cw4-87c7-c6xx) ·
 [Redirect handler advisory](https://github.com/advisories/GHSA-mrwp-f3q8-3g9p)
 The exported repository includes this override. npm does not inherit a library's
@@ -103,16 +101,19 @@ within the dependency's existing range.
 ```
 
 ```sh
-npm install @records-fhir/validator@0.13.0 @records-fhir/validation-types@0.3.0
+npm install @records-fhir/validator@0.14.0 @records-fhir/validation-types@0.4.0
 ```
 
-Run the CLI against one file or a folder:
+Run the CLI against one file, a folder, or stdin:
 
 ```sh
 npx --no-install records-fhir-validator ./patient.json
 npx --no-install records-fhir-validator ./fixtures --fail-on=warning
 npx --no-install records-fhir-validator ./patient.json --format=json
-npx --no-install records-fhir-validator ./fixtures --summary-only --output validation-report.json
+npx --no-install records-fhir-validator ./fixtures --format=sarif --output results.sarif
+npx --no-install records-fhir-validator ./patient.json --format=operation-outcome
+cat ./patient.json | npx --no-install records-fhir-validator --stdin --format=json
+npx --no-install records-fhir-validator ./fixtures --lockfile .records-lock.json --advisor ./advisor.json
 ```
 
 Useful CLI options:
@@ -121,9 +122,17 @@ Useful CLI options:
 |---|---|---|
 | `--profile-url <url>` | declared or FHIR-implied profiles, then the base profile | Override profile selection with one canonical profile for every resource. |
 | `--tx-server <url>` | unset | Consult this FHIR terminology server when local evidence is insufficient. |
+| `--package-cache <path>` | Default package sources | Use only this local FHIR package cache. |
+| `--ig <id#version>` | unset | Pin an installed IG package version. Repeatable. |
+| `--lockfile <file>` | unset | Load pinned IG package versions from a `.records-lock.json` file. |
+| `--advisor <file>` | unset | Apply advisor/suppression rules (native JSON, HL7 `advisor.json`, Firely QC, gematik JSON). |
+| `--pack <file>` | unset | Apply a `CompiledValidationPack` JSON file (policy, pins, message transforms). |
+| `--stdin` / `-` | off | Read a single FHIR JSON or XML resource from stdin. |
+| `--offline` | off | Disable package downloads and remote terminology. |
+| `--workers <1-16>` | auto | Control parallel worker threads for multi-file folder runs. |
 | `--fhir-version R4\|R4B\|R5\|R6` | `R4` | Select the public FHIR version. |
 | `--fail-on error\|warning\|none` | `error` | Control the process exit threshold. |
-| `--format text\|json` | `text` | Print human-readable lines or structured JSON. |
+| `--format text\|json\|sarif\|operation-outcome` | `text` | Print `file:line:col` text lines, JSON, SARIF 2.1.0, or FHIR `OperationOutcome`. |
 | `--output <file>` | stdout | Write validation output to a file. Parent directories are created. |
 | `--summary-only` | off | Omit per-issue output and print only aggregate counts. |
 | `--include <glob>` | JSON, XML, and NDJSON globs | Include matching FHIR input files when walking folders. Repeatable or comma-separated. |
@@ -193,19 +202,23 @@ database storage, and UI display:
   "severity": "warning",
   "code": "terminology-binding-preferred",
   "path": "Patient.gender",
-  "message": "Code is outside the preferred value set."
+  "message": "Code is outside the preferred value set.",
+  "sourceLocation": {
+    "line": 4,
+    "column": 13,
+    "endLine": 4,
+    "endColumn": 21,
+    "offset": 62
+  }
 }
 ```
 
-The CLI text mode prints one issue per line and exits according to
-`--fail-on`. JSON mode returns `{ summary, results }`, where each result
-includes `file`, `resourceType`, `profileUrl`, and `issues`. With
-`--summary-only`, JSON mode returns only `{ summary }`.
+The CLI text mode prints one issue per line with `file:line:col` locations and exits according to `--fail-on`. JSON mode returns `{ summary, results }`, where each result includes `file`, `resourceType`, `profileUrl`, and `issues`. With `--summary-only`, JSON mode returns only `{ summary }`. Use `--format=sarif` for SARIF 2.1.0 (GitHub Code Scanning) or `--format=operation-outcome` for standard FHIR `OperationOutcome` output.
 
 ## What Is Included
 
-- `@records-fhir/validator` 0.13.0 - Apache-2.0 validation engine.
-- `@records-fhir/validation-types` 0.3.0 - Apache-2.0 validation-domain types.
+- `@records-fhir/validator` 0.14.0 - Apache-2.0 validation engine.
+- `@records-fhir/validation-types` 0.4.0 - Apache-2.0 validation-domain types.
 - Composite GitHub Action at repository root.
 - Standalone examples under `packages/validator/examples/`.
 - Boundary audit and smoke-test scripts.
@@ -249,9 +262,9 @@ The package supports public FHIR versions `R4`, `R4B`, `R5`, and `R6`. R4B keeps
 
 ### Version and Terminology Architecture
 
-- **Definitions & FHIR releases:** Snapshot-native validation per release family (`R4`, isolated `R4B` `4.3.0` scope, `R5`, and `R6` on the `r5` `fhirpath.js` fallback) without a `VersionConvertor` up-conversion into an internal R5 model and without legacy DSTU2/STU3 support. Evaluates `version-specific-use`, filters versioned core canonicals per release, recognizes `hl7.fhir.xver-extensions` URLs/modifier tables (without inner XVer payload synthesis yet), and resolves unversioned `url|version` canonicals via the 4-stage FHIR Camp 2025 pinning rules (`@records-fhir/validator/package-resolver`).
-- **Terminology client:** No cross-release `ValueSet`/`Parameters` conversion on the wire; configured servers declare `fhirVersions`, `preferredSystems`, and `snomedEditions` for release-aware routing and fallback, and bare servers (e.g. `--tx-server`) are cached-probed via `GET /metadata` and `GET /metadata?mode=terminology` (`TerminologyCapabilities`). Uses `GET` `$validate-code`/`$expand` plus `POST /ValueSet/$validate-code` with `Parameters` and lifted `tx-resource` entries when a canonical URL is unknown, strips harmless R5 metadata on a copy (or returns deterministic `unverified` with `release-incompatible-valueset` for R5-only compose features) when sending R5/R6 inline `ValueSet`s to R4 servers, passes `valueSetVersion`/`systemVersion` and `defaultCodeSystemVersions`, verifies returned `Parameters` versions against requested editions, and keeps unrouted SNOMED national extensions `unverified`.
-- **Host embedding hooks:** Applications with their own definition loader or in-process terminology engine can pass a named-request `TerminologyProvider` via `configureTerminologyResolution({ provider })` or `new RecordsValidator({ terminologyProvider })`, or wire `setProfileSource()`, `withTerminologyApiHost()`, `withMarkdownValidationPolicy()`, or `setTerminologyHttpTransport()` via `@records-fhir/validator/host`. See [Version and Terminology Architecture](./packages/validator/README.md#version-and-terminology-architecture) and [Embedder Boundaries](./packages/validator/README.md#embedder-boundaries).
+- **Definitions & FHIR releases:** Snapshot-native validation per release family (`R4`, isolated `R4B` `4.3.0` scope, `R5`, and `R6` on the `r5` `fhirpath.js` fallback) backed by `WeakMap`-cached `CompiledProfilePlan` O(1) element/choice/slice lookup tables, without a `VersionConvertor` up-conversion into an internal R5 model and without legacy DSTU2/STU3 support. Evaluates `version-specific-use`, filters versioned core canonicals per release, recognizes `hl7.fhir.xver-extensions` URLs/modifier tables (without inner XVer payload synthesis yet), and resolves unversioned `url|version` canonicals via the 4-stage FHIR Camp 2025 pinning rules (`@records-fhir/validator/package-resolver`).
+- **Terminology client & batching:** Uses native `fetch` with no cross-release `ValueSet`/`Parameters` conversion on the wire; configured servers declare `fhirVersions`, `preferredSystems`, and `snomedEditions` for release-aware routing and fallback, and servers are cached-probed via `GET /metadata` and `GET /metadata?mode=terminology` (`TerminologyCapabilities`) including `batch` interaction support. Strictly `coverage: 'complete'` local closed ValueSets use the two-phase pre-expanded fast-path by default, while concurrent uncached remote `$validate-code` calls to batch-capable servers automatically coalesce into FHIR `Bundle` (`type: "batch"`) `POST` requests with per-entry isolation and single-call fallback. Also supports `POST /ValueSet/$validate-code` with lifted `tx-resource` entries, safe R5→R4 inline metadata stripping, `valueSetVersion`/`systemVersion`/`defaultCodeSystemVersions`, edition-checked `Parameters` responses, and unverified preservation for unrouted SNOMED national extensions.
+- **Host embedding hooks & instance-scoped DI:** Applications can pass instance-scoped `profileSource`, `customRulesSource`, `logger`, `terminologyHttpTransport`, `terminologyBrokerObserver`, and `terminologyProvider` directly on `new RecordsValidator({ ... })` for isolated concurrent instances, or configure module defaults via `configureTerminologyResolution({ provider })` and `@records-fhir/validator/host` (`setProfileSource()`, `withTerminologyApiHost()`, `withMarkdownValidationPolicy()`, `setTerminologyHttpTransport()`). See [Version and Terminology Architecture](./packages/validator/README.md#version-and-terminology-architecture) and [Embedder Boundaries](./packages/validator/README.md#embedder-boundaries).
 
 ## Validation Evidence
 
@@ -262,9 +275,9 @@ The exporting package versions are listed above. They are not the measured versi
 
 ### Current candidate release acceptance
 
-Candidate validator 0.13.0; validation-types 0.3.0.
+Candidate validator 0.14.0; validation-types 0.4.0.
 Scoped R4 JSON acceptance was **530/530**. The raw criterion passed **527/530**, with 0 raw failures, 3 skips and 0 runtime errors. The 3 cases accepted by contract retain their Unknown verdicts.
-MII clean precision: **442/442**, with **110 explicit exclusions**. This is clean-corpus precision, not reference parity or site certification.
+MII clean precision: **441/441**, with **111 explicit exclusions**. This is clean-corpus precision, not reference parity or site certification.
 Export verification authenticates the selected artifacts, unchanged validation/measurement inputs and retained input archives. Consumer guidance and evidence-verification tooling are compared separately; the original full inventory and measurement epoch remain unchanged. This does not verify a built runtime or installed profile packages, replay validation, or create a fresh measurement.
 The mandatory release check recomputes the saved SDK outcomes and all separate reference contracts under an identical candidate content inventory. It retains the original measurement epoch and explicitly reports freshlyMeasured=false. Live R4 profile caches and imported terminology are not reloaded or claimed identical by the replay; Unknown membership remains unknown.
 The Records source repository retains the full measurement inputs and replay receipts. This repository publishes the scoped results and SHA-256 digests.

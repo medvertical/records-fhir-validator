@@ -8,7 +8,7 @@
  * - Reference integrity checking
  */
 
-import type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
+import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import { ReferenceValidator } from '../../reference/index.js';
 import { logger } from '../../logger.js';
 import { createExecutorFailureIssue } from './executor-failure-issue.js';

@@ -1,5 +1,8 @@
 import type { StructureDefinition } from './structure-definition-types.js';
 import { getDeclaredProfiles } from './declared-profile-utils.js';
+import { extractSlicingInfo } from '../validators/slice-info-extractor.js';
+import { matchDiscriminator, sliceHasDiscriminatorEvidence } from '../validators/slice-discriminator-matcher.js';
+import { codingMatchesBindingCodes, matchesPattern } from '../validators/slice-utils.js';
 
 interface BundleEntrySliceCandidate {
   resourceType: string;
@@ -104,6 +107,53 @@ export function getBundleEntryAlternativeProfiles(
 ): string[] {
   const unsliced = getUnslicedBundleEntryResourceProfiles(resourceType, structureDef);
   return unsliced.length > 1 ? unsliced : [];
+}
+
+export type BundleEntrySlicingResolver = (
+  entry: Record<string, unknown>,
+  resourceType: string,
+) => string | undefined;
+
+/**
+ * When multiple Bundle.entry slices share a resourceType and are distinguished
+ * by value/pattern discriminators (e.g. `resource.ofType(Observation).code`),
+ * resolve the single matched leaf slice's resource profile for an entry.
+ */
+export async function createBundleEntryDiscriminatedProfileResolver(
+  structureDef: StructureDefinition | undefined,
+  typeProfileResolver: (url: string) => Promise<StructureDefinition | null>,
+): Promise<BundleEntrySlicingResolver | undefined> {
+  const slicing = structureDef?.snapshot?.element.find(element =>
+    element.path === 'Bundle.entry' && !element.sliceName,
+  )?.slicing;
+  if (!structureDef || !slicing?.discriminator?.length) return undefined;
+  if (slicing.discriminator.some(d => d.type === 'profile' && d.path === 'resource')) return undefined;
+  if (!slicing.discriminator.some(d => d.type === 'value' || d.type === 'pattern')) return undefined;
+
+  const info = await extractSlicingInfo('Bundle.entry', structureDef, typeProfileResolver, null, 'Bundle.entry');
+  if (!info || info.slices.length === 0) return undefined;
+  const discriminators = info.slicing.discriminator ?? [];
+
+  return (entry, resourceType) => {
+    const matching = info.slices.filter(slice => {
+      const resolved = discriminators.filter(d => sliceHasDiscriminatorEvidence(slice, d));
+      return resolved.length > 0 && resolved.every(d => matchDiscriminator(
+        entry, slice, d, null, matchesPattern, codingMatchesBindingCodes, info.slices,
+      ));
+    });
+    const leaves = matching.filter(slice => !matching.some(other =>
+      other !== slice && other.sliceName.startsWith(`${slice.sliceName}/`)));
+    const profiles = new Set<string>();
+    for (const slice of leaves) {
+      for (const spec of slice.childTypes?.get('resource') ?? []) {
+        if (spec.code !== resourceType && spec.code !== 'Resource') continue;
+        for (const profile of spec.profile ?? []) {
+          if (typeof profile === 'string' && profile.length > 0) profiles.add(profile);
+        }
+      }
+    }
+    return profiles.size === 1 ? [...profiles][0] : undefined;
+  };
 }
 
 function getUnslicedBundleEntryResourceProfiles(

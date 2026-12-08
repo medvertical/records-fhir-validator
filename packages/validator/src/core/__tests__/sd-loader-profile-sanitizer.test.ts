@@ -47,4 +47,48 @@ describe('sanitizeProfile', () => {
 
     expect(vs1Expression(derived)).toBe(PUBLISHED_VS_1);
   });
+
+  it('downgrades R4.0.1 ucum-vitals-common required binding on Observation.component.value[x] to extensible', () => {
+    const heartrate = {
+      resourceType: 'StructureDefinition',
+      url: 'http://hl7.org/fhir/StructureDefinition/heartrate',
+      baseDefinition: 'http://hl7.org/fhir/StructureDefinition/vitalsigns',
+      type: 'Observation',
+      snapshot: {
+        element: Object.freeze([Object.freeze({
+          id: 'Observation.component.value[x]',
+          path: 'Observation.component.value[x]',
+          binding: Object.freeze({
+            strength: 'required',
+            valueSet: 'http://hl7.org/fhir/ValueSet/ucum-vitals-common|4.0.1',
+          }),
+        })]),
+      },
+    } as unknown as StructureDefinition;
+
+    const sanitized = sanitizeProfile(heartrate);
+    expect(sanitized.snapshot?.element[0].binding?.strength).toBe('extensible');
+  });
+
+  it('keeps R5 ucum-vitals-common bindings and non-vitalsigns profiles unchanged', () => {
+    const r5Heartrate = {
+      resourceType: 'StructureDefinition',
+      url: 'http://hl7.org/fhir/StructureDefinition/heartrate',
+      baseDefinition: 'http://hl7.org/fhir/StructureDefinition/vitalsigns',
+      type: 'Observation',
+      snapshot: {
+        element: [{
+          id: 'Observation.component.value[x]:valueQuantity',
+          path: 'Observation.component.value[x]',
+          sliceName: 'valueQuantity',
+          binding: {
+            strength: 'required',
+            valueSet: 'http://hl7.org/fhir/ValueSet/ucum-vitals-common',
+          },
+        }],
+      },
+    } as unknown as StructureDefinition;
+
+    expect(sanitizeProfile(r5Heartrate).snapshot?.element[0].binding?.strength).toBe('required');
+  });
 });

@@ -70,6 +70,14 @@ export interface PackageMatchCandidate {
     /** Index of the package store the match came from; lower = higher priority. */
     storeRank: number;
     resourceVersion?: string;
+    /** Optional CodeSystem.content value when already known (e.g. 'complete' vs 'not-present'). */
+    content?: string;
+}
+
+function contentCompletenessRank(content: string | undefined): number {
+    if (content === 'complete') return 2;
+    if (content === 'not-present') return 0;
+    return 1;
 }
 
 export function isCanonicalAuthorityPackage(packageName: string, canonical: string): boolean {
@@ -96,11 +104,28 @@ export function isBetterPackageCandidate(
     if (candidate.isPreferredFhirMajor !== current.isPreferredFhirMajor) {
         return candidate.isPreferredFhirMajor;
     }
+    if (candidate.resourceVersion && current.resourceVersion) {
+        const resourceVersionDiff = comparePackageVersions(
+            candidate.resourceVersion,
+            current.resourceVersion,
+        );
+        if (resourceVersionDiff !== 0) {
+            return resourceVersionDiff > 0;
+        }
+    }
+    if (candidate.content !== undefined && current.content !== undefined) {
+        const contentDiff = contentCompletenessRank(candidate.content) - contentCompletenessRank(current.content);
+        if (contentDiff !== 0) {
+            return contentDiff > 0;
+        }
+    }
     // Identical resource versions must resolve to the earlier store: a copy in
     // the user's package cache may not shadow the configured/bundled copy of
     // the same content, or resolution becomes machine-dependent.
     if (candidate.resourceVersion && candidate.resourceVersion === current.resourceVersion) {
-        return candidate.storeRank < current.storeRank;
+        if (candidate.storeRank !== current.storeRank) {
+            return candidate.storeRank < current.storeRank;
+        }
     }
 
     return comparePackageVersions(

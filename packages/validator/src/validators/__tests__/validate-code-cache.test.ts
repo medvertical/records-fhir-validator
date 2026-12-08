@@ -23,21 +23,17 @@ describe('validate-code cache', () => {
     // "HTTP call" returns a deterministic Parameters result; each unique
     // (system, code, valueSet) tuple adds one entry.
     vi.resetModules();
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: {
-          ...actual.default,
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(),
           get: vi.fn().mockResolvedValue({
             data: {
               resourceType: 'Parameters',
               parameter: [{ name: 'result', valueBoolean: true }],
             },
           }),
-        },
-        isAxiosError: actual.isAxiosError,
-      };
+         };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     const { TerminologyApiClient } =
@@ -71,7 +67,7 @@ describe('validate-code cache', () => {
     operationCache.clearValidateCode();
     expect(size()).toBe(0);
 
-    vi.doUnmock('axios');
+    vi.doUnmock('../terminology-http-transport');
   });
 
   it('distinguishes an authoritative negative response from an unavailable check', async () => {
@@ -85,13 +81,10 @@ describe('validate-code cache', () => {
       })
       .mockRejectedValueOnce(new Error('terminology server unavailable'));
 
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: { ...actual.default, get },
-        isAxiosError: actual.isAxiosError,
-      };
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(), get  };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     const { TerminologyApiClient } = await import('../terminology-api-client');
@@ -113,7 +106,7 @@ describe('validate-code cache', () => {
       'required',
     )).resolves.toBe('unverified');
 
-    vi.doUnmock('axios');
+    vi.doUnmock('../terminology-http-transport');
   });
 
   it('coalesces concurrent validate-code requests for the same tuple', async () => {
@@ -123,16 +116,12 @@ describe('validate-code cache', () => {
       resolveGet = resolve;
     }));
 
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: {
-          ...actual.default,
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(),
           get,
-        },
-        isAxiosError: actual.isAxiosError,
-      };
+         };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     const { TerminologyApiClient } =
@@ -157,7 +146,7 @@ describe('validate-code cache', () => {
     await expect(Promise.all([first, second])).resolves.toEqual([true, true]);
     expect(get).toHaveBeenCalledTimes(1);
 
-    vi.doUnmock('axios');
+    vi.doUnmock('../terminology-http-transport');
   });
 
   it('scopes unresolvable ValueSet results to the requested system version', async () => {
@@ -185,16 +174,12 @@ describe('validate-code cache', () => {
         },
       });
 
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: {
-          ...actual.default,
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(),
           get,
-        },
-        isAxiosError: actual.isAxiosError,
-      };
+         };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     const { TerminologyApiClient } =
@@ -232,7 +217,7 @@ describe('validate-code cache', () => {
     )).toBe(false);
     expect(get).toHaveBeenCalledTimes(4);
 
-    vi.doUnmock('axios');
+    vi.doUnmock('../terminology-http-transport');
   });
 
   it('isolates required and fail-open binding results in the validate-code cache', async () => {
@@ -252,16 +237,12 @@ describe('validate-code cache', () => {
       },
     });
 
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: {
-          ...actual.default,
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(),
           get,
-        },
-        isAxiosError: actual.isAxiosError,
-      };
+         };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     const { TerminologyApiClient } =
@@ -302,7 +283,7 @@ describe('validate-code cache', () => {
 
     expect(get).toHaveBeenCalledTimes(4);
 
-    vi.doUnmock('axios');
+    vi.doUnmock('../terminology-http-transport');
   });
 
   it('passes mTLS credentials through the terminology request agent', async () => {
@@ -314,16 +295,12 @@ describe('validate-code cache', () => {
       },
     });
 
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: {
-          ...actual.default,
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(),
           get,
-        },
-        isAxiosError: actual.isAxiosError,
-      };
+         };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     const { TerminologyApiClient } = await import('../terminology-api-client');
@@ -352,23 +329,19 @@ describe('validate-code cache', () => {
     expect(requestConfig.httpsAgent.options.ca).toContain('ca');
     expect(requestConfig.httpsAgent.options.rejectUnauthorized).toBe(false);
 
-    vi.doUnmock('axios');
+    vi.doUnmock('../terminology-http-transport');
   });
 
   it('opens the ValueSet validate-code circuit after transient failures', async () => {
     vi.resetModules();
     const get = vi.fn().mockRejectedValue(new Error('timeout of 5000ms exceeded'));
 
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: {
-          ...actual.default,
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(),
           get,
-        },
-        isAxiosError: actual.isAxiosError,
-      };
+         };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     const { TerminologyApiClient } = await import('../terminology-api-client');
@@ -385,7 +358,7 @@ describe('validate-code cache', () => {
     expect(await client.validateCode('D', 'http://x.sys', 'http://vs/1')).toBe(false);
     expect(get).toHaveBeenCalledTimes(3);
 
-    vi.doUnmock('axios');
+    vi.doUnmock('../terminology-http-transport');
   });
 
   it('keeps the ValueSet validate-code circuit closed after slow HTTP 200 responses', async () => {
@@ -401,16 +374,12 @@ describe('validate-code cache', () => {
       };
     });
 
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: {
-          ...actual.default,
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(),
           get,
-        },
-        isAxiosError: actual.isAxiosError,
-      };
+         };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     try {
@@ -436,7 +405,7 @@ describe('validate-code cache', () => {
       expect(get).toHaveBeenCalledTimes(4);
     } finally {
       vi.useRealTimers();
-      vi.doUnmock('axios');
+      vi.doUnmock('../terminology-http-transport');
     }
   });
 
@@ -444,16 +413,12 @@ describe('validate-code cache', () => {
     vi.resetModules();
     const get = vi.fn();
 
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: {
-          ...actual.default,
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(),
           get,
-        },
-        isAxiosError: actual.isAxiosError,
-      };
+         };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     const { TerminologyApiClient } = await import('../terminology-api-client');
@@ -486,7 +451,7 @@ describe('validate-code cache', () => {
     })]);
     expect(get).not.toHaveBeenCalled();
 
-    vi.doUnmock('axios');
+    vi.doUnmock('../terminology-http-transport');
   });
 
   it('sends Coding.version and keeps SNOMED editions in separate cache entries', async () => {
@@ -497,13 +462,10 @@ describe('validate-code cache', () => {
         parameter: [{ name: 'result', valueBoolean: true }],
       },
     });
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: { ...actual.default, get },
-        isAxiosError: actual.isAxiosError,
-      };
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(), get  };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     const { TerminologyApiClient } = await import('../terminology-api-client');
@@ -522,7 +484,7 @@ describe('validate-code cache', () => {
     expect(get).toHaveBeenCalledTimes(2);
     expect(get.mock.calls[0]?.[1]).toMatchObject({ params: { version: international } });
     expect(get.mock.calls[1]?.[1]).toMatchObject({ params: { version: national } });
-    vi.doUnmock('axios');
+    vi.doUnmock('../terminology-http-transport');
   });
 
   it('isolates direct CodeSystem circuit breakers by terminology server', async () => {
@@ -541,16 +503,12 @@ describe('validate-code cache', () => {
       };
     });
 
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: {
-          ...actual.default,
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(),
           get,
-        },
-        isAxiosError: actual.isAxiosError,
-      };
+         };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     const { TerminologyApiClient } = await import('../terminology-api-client');
@@ -580,7 +538,7 @@ describe('validate-code cache', () => {
       `${healthyServer}/CodeSystem/$validate-code`,
     );
 
-    vi.doUnmock('axios');
+    vi.doUnmock('../terminology-http-transport');
   });
 
   it('does not reuse OAuth tokens across scoped terminology servers', async () => {
@@ -605,17 +563,13 @@ describe('validate-code cache', () => {
       },
     }));
 
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: {
-          ...actual.default,
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(),
           get,
           post,
-        },
-        isAxiosError: actual.isAxiosError,
-      };
+         };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     const { TerminologyApiClient } = await import('../terminology-api-client');
@@ -664,7 +618,7 @@ describe('validate-code cache', () => {
     expect(get.mock.calls[0]?.[1]?.headers.Authorization).toBe('Bearer token-a');
     expect(get.mock.calls[1]?.[1]?.headers.Authorization).toBe('Bearer token-b');
 
-    vi.doUnmock('axios');
+    vi.doUnmock('../terminology-http-transport');
   });
 
   it('isolates direct CodeSystem results by auth scope on a shared server URL', async () => {
@@ -682,16 +636,12 @@ describe('validate-code cache', () => {
       },
     }));
 
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: {
-          ...actual.default,
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(),
           get,
-        },
-        isAxiosError: actual.isAxiosError,
-      };
+         };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     const { TerminologyApiClient } = await import('../terminology-api-client');
@@ -720,7 +670,7 @@ describe('validate-code cache', () => {
     expect(secondResult.valid).toBe(false);
     expect(get).toHaveBeenCalledTimes(2);
 
-    vi.doUnmock('axios');
+    vi.doUnmock('../terminology-http-transport');
   });
 
   it('fails open after the remote CodeSystem validation budget is exhausted', async () => {
@@ -732,16 +682,12 @@ describe('validate-code cache', () => {
       },
     });
 
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: {
-          ...actual.default,
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(),
           get,
-        },
-        isAxiosError: actual.isAxiosError,
-      };
+         };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     const { TerminologyApiClient } = await import('../terminology-api-client');
@@ -779,7 +725,7 @@ describe('validate-code cache', () => {
     expect(exhaustedResult.message).not.toContain('tx.example.com');
     expect(get).toHaveBeenCalledTimes(2);
 
-    vi.doUnmock('axios');
+    vi.doUnmock('../terminology-http-transport');
   });
 
   it('coalesces concurrent direct CodeSystem validations before reserving remote budget', async () => {
@@ -789,16 +735,12 @@ describe('validate-code cache', () => {
       resolveGet = resolve;
     }));
 
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: {
-          ...actual.default,
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(),
           get,
-        },
-        isAxiosError: actual.isAxiosError,
-      };
+         };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     const { TerminologyApiClient } = await import('../terminology-api-client');
@@ -837,26 +779,22 @@ describe('validate-code cache', () => {
       reason: 'remote-budget-exhausted',
     });
 
-    vi.doUnmock('axios');
+    vi.doUnmock('../terminology-http-transport');
   });
 
   it('keeps validator-owned operation caches isolated and clears only its owner', async () => {
     vi.resetModules();
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: {
-          ...actual.default,
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(),
           get: vi.fn().mockResolvedValue({
             data: {
               resourceType: 'Parameters',
               parameter: [{ name: 'result', valueBoolean: true }],
             },
           }),
-        },
-        isAxiosError: actual.isAxiosError,
-      };
+         };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     const { TerminologyApiClient } =
@@ -890,6 +828,6 @@ describe('validate-code cache', () => {
     apiOperationCache.clearValidateCode();
     expect(size()).toBe(0);
 
-    vi.doUnmock('axios');
+    vi.doUnmock('../terminology-http-transport');
   });
 });

@@ -258,6 +258,7 @@ async function validateSubValue(
         fullPath,
         input.profileUrl,
         input.fhirVersion,
+        input.value,
       );
     }
     return [
@@ -297,6 +298,7 @@ async function validateSubValue(
       fullPath,
       input.profileUrl,
       input.fhirVersion,
+      input.value,
     ));
   }
   if (input.subElementDef.path === 'Identifier.system') {

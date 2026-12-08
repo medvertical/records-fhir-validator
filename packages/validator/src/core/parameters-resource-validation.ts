@@ -1,5 +1,6 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import type { FhirResourceRecord } from '../reference/bundle-reference-types.js';
+import type { ElementDefinition, StructureDefinition } from './structure-definition-types.js';
 import { getDeclaredProfiles, getPrimaryDeclaredProfile } from './declared-profile-utils.js';
 import { awaitAllDrained } from '../utils/await-all-drained.js';
 
@@ -8,6 +9,8 @@ export interface ParametersEmbeddedResource {
   /** Instance path of the embedded resource, e.g. "Parameters.parameter[0].resource". */
   pathPrefix: string;
   profileUrl: string;
+  /** Required profile from the enclosing Parameters profile's parameter[:slice].resource type.profile. */
+  requiredProfileUrl?: string;
 }
 
 /**
@@ -19,6 +22,7 @@ export interface ParametersEmbeddedResource {
  */
 export function collectParametersEmbeddedResources(
   resource: unknown,
+  structureDef?: StructureDefinition,
 ): ParametersEmbeddedResource[] {
   if (
     !isRecord(resource)
@@ -27,31 +31,116 @@ export function collectParametersEmbeddedResources(
   ) {
     return [];
   }
+  const elements = structureDef?.snapshot?.element ?? structureDef?.differential?.element ?? [];
   const collected: ParametersEmbeddedResource[] = [];
-  collectFromParameterList(resource.parameter, 'Parameters.parameter', collected);
+  collectFromParameterList(resource.parameter, 'Parameters.parameter', 'Parameters.parameter', undefined, elements, collected);
   return collected;
 }
 
 function collectFromParameterList(
   parameters: unknown[],
   pathPrefix: string,
+  elementPath: string,
+  parentScopeId: string | undefined,
+  elements: readonly ElementDefinition[],
   collected: ParametersEmbeddedResource[],
 ): void {
   parameters.forEach((parameter, index) => {
     if (!isRecord(parameter)) return;
+    const matchedSliceId = findMatchingParameterSliceId(parameter, elementPath, parentScopeId, elements);
     const embedded = parameter.resource;
     if (isRecord(embedded) && typeof embedded.resourceType === 'string') {
+      const declaredPrimary = getPrimaryDeclaredProfile(embedded);
+      const requiredProfileUrl = resolveParameterResourceProfile(
+        embedded.resourceType,
+        elementPath,
+        matchedSliceId,
+        elements,
+      );
       collected.push({
         resource: embedded,
         pathPrefix: `${pathPrefix}[${index}].resource`,
-        profileUrl: getPrimaryDeclaredProfile(embedded)
+        profileUrl: declaredPrimary
+          ?? requiredProfileUrl
           ?? `http://hl7.org/fhir/StructureDefinition/${embedded.resourceType}`,
+        ...(requiredProfileUrl ? { requiredProfileUrl } : {}),
       });
     }
     if (Array.isArray(parameter.part)) {
-      collectFromParameterList(parameter.part, `${pathPrefix}[${index}].part`, collected);
+      collectFromParameterList(
+        parameter.part,
+        `${pathPrefix}[${index}].part`,
+        `${elementPath}.part`,
+        matchedSliceId,
+        elements,
+        collected,
+      );
     }
   });
+}
+
+function findMatchingParameterSliceId(
+  parameter: FhirResourceRecord,
+  elementPath: string,
+  parentScopeId: string | undefined,
+  elements: readonly ElementDefinition[],
+): string | undefined {
+  const paramName = typeof parameter.name === 'string' ? parameter.name : undefined;
+  if (!paramName || elements.length === 0) return undefined;
+  for (const element of elements) {
+    if (element.path !== elementPath || !element.sliceName) continue;
+    const sliceId = element.id ?? `${parentScopeId ? `${parentScopeId}.part` : elementPath}:${element.sliceName}`;
+    if (parentScopeId && !sliceId.startsWith(`${parentScopeId}.`)) continue;
+    const nameElement = elements.find(candidate =>
+      candidate.id === `${sliceId}.name` && candidate.path === `${elementPath}.name`,
+    );
+    const expectedName = extractExpectedName(nameElement);
+    if (expectedName !== undefined && expectedName === paramName) {
+      return sliceId;
+    }
+  }
+  return undefined;
+}
+
+function extractExpectedName(element: ElementDefinition | undefined): string | undefined {
+  if (!element) return undefined;
+  const raw = element as unknown as Record<string, unknown>;
+  for (const key of ['fixedString', 'patternString', 'fixedCode', 'patternCode']) {
+    if (typeof raw[key] === 'string') return raw[key];
+  }
+  return undefined;
+}
+
+/**
+ * Resolves a single unambiguous profile from `Parameters.parameter[:slice].resource`
+ * `type[].profile`. Mirrors `getBundleEntryRequiredProfile`: multiple alternative
+ * profiles on `type.profile` fail open here rather than forcing every alternative.
+ */
+function resolveParameterResourceProfile(
+  resourceType: string,
+  elementPath: string,
+  matchedSliceId: string | undefined,
+  elements: readonly ElementDefinition[],
+): string | undefined {
+  if (elements.length === 0) return undefined;
+  const resourcePath = `${elementPath}.resource`;
+  const sliceResourceElement = matchedSliceId
+    ? elements.find(candidate => candidate.id === `${matchedSliceId}.resource` && candidate.path === resourcePath)
+    : undefined;
+  const targetElement = sliceResourceElement
+    ?? elements.find(candidate => candidate.path === resourcePath && !candidate.sliceName && !candidate.id?.includes(':'));
+  if (!targetElement?.type?.length) return undefined;
+
+  const profiles = new Set<string>();
+  for (const typeEntry of targetElement.type) {
+    const code = typeof typeEntry?.code === 'string' ? typeEntry.code : undefined;
+    if (code && code !== 'Resource' && code !== 'DomainResource' && code !== resourceType) continue;
+    const typeProfiles = Array.isArray(typeEntry?.profile) ? typeEntry.profile : [];
+    for (const profile of typeProfiles) {
+      if (typeof profile === 'string' && profile.length > 0) profiles.add(profile);
+    }
+  }
+  return profiles.size === 1 ? [...profiles][0] : undefined;
 }
 
 export function rebaseParametersEmbeddedIssue(
@@ -84,6 +173,7 @@ export function rebaseParametersEmbeddedIssue(
 interface ParametersValidationOptions {
   recursionDepth: number;
   maxDepth: number;
+  structureDef?: StructureDefinition;
   validate(
     resource: FhirResourceRecord,
     profileUrl: string,
@@ -97,12 +187,16 @@ export async function validateParametersResourceTree(
   options: ParametersValidationOptions,
 ): Promise<ValidationIssue[]> {
   if (options.recursionDepth >= options.maxDepth) return [];
-  const embeddedResources = collectParametersEmbeddedResources(resource);
+  const embeddedResources = collectParametersEmbeddedResources(resource, options.structureDef);
   if (embeddedResources.length === 0) return [];
 
   const nested = await awaitAllDrained(embeddedResources.map(async embedded => {
     const issues: ValidationIssue[] = [];
-    const profiles = [...new Set([embedded.profileUrl, ...getDeclaredProfiles(embedded.resource)])];
+    const profiles = [...new Set([
+      embedded.profileUrl,
+      ...(embedded.requiredProfileUrl ? [embedded.requiredProfileUrl] : []),
+      ...getDeclaredProfiles(embedded.resource),
+    ])];
     for (const [index, profile] of profiles.entries()) {
       issues.push(...await options.validate(embedded.resource, profile, options.recursionDepth + 1, index > 0));
     }

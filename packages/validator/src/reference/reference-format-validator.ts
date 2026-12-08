@@ -140,7 +140,19 @@ export function validateReferenceFormat(
   // Conditional reference: ResourceType?search-params (used in transaction bundles)
   if (/^[A-Z][a-zA-Z]+\?.+$/.test(normalizedReference)) {
     referenceType = 'relative'; // conditional refs are a form of relative reference
-    resourceType = normalizedReference.split('?')[0];
+    const questionIndex = normalizedReference.indexOf('?');
+    resourceType = normalizedReference.slice(0, questionIndex);
+    const query = normalizedReference.slice(questionIndex + 1);
+    if (!isValidConditionalReferenceQuery(query)) {
+      issues.push(createFormatIssue({
+        code: 'invalid-reference-format',
+        message: `Invalid conditional reference query syntax: ${normalizedReference}`,
+        humanReadable: 'Conditional references must use valid FHIR search parameters (ResourceType?param=value)',
+        reference: normalizedReference,
+        context,
+      }));
+      return { isValid: false, referenceType, resourceType, issues };
+    }
     return { isValid: true, referenceType, resourceType, issues };
   }
 
@@ -247,6 +259,21 @@ function isBareRelativeReference(reference: string): boolean {
   if (reference.includes('/')) return false;
   if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(reference)) return false;
   return /^[A-Za-z0-9\-._~%]+$/.test(reference);
+}
+
+const CONDITIONAL_PARAM_NAME = /^[A-Za-z_][A-Za-z0-9_.:-]*$/;
+
+function isValidConditionalReferenceQuery(query: string): boolean {
+  if (!query || query.includes('?')) return false;
+  const pairs = query.split('&');
+  for (const pair of pairs) {
+    if (!pair) return false;
+    const eqIndex = pair.indexOf('=');
+    if (eqIndex <= 0) return false;
+    const name = pair.slice(0, eqIndex);
+    if (!CONDITIONAL_PARAM_NAME.test(name)) return false;
+  }
+  return true;
 }
 
 /**

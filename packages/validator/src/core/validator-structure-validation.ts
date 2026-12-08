@@ -3,6 +3,7 @@ import { logger } from '../logger.js';
 import { createValidationErrorIssue } from './validation-utils.js';
 import type { QuestionnaireContextRegistry } from './questionnaire-context-registry.js';
 import type { LaunchContextMap } from '../validators/questionnaire-sdc-expressions.js';
+import { withQuestionnaireLookup } from '../validators/questionnaire-derivation-context.js';
 import { withIssuesSchemaVersion } from './issue-schema-version.js';
 import { getDeclaredProfiles } from './declared-profile-utils.js';
 import { createSafeValidationFailureMessage } from '../utils/validation-execution-failure.js';
@@ -108,10 +109,13 @@ async function validatePostStructureRules(
     : undefined;
 
   const issues = [
-    ...deps.structuralExecutor.validateResourceIdAndArrays(resource, contextQ, {
-      warnOnUnresolvedQuestionnaireReference: true,
-      launchContext: deps.launchContext,
-    }, fhirVersion),
+    ...withQuestionnaireLookup(
+      url => deps.questionnaireRegistry.get(url),
+      () => deps.structuralExecutor.validateResourceIdAndArrays(resource, contextQ, {
+        warnOnUnresolvedQuestionnaireReference: true,
+        launchContext: deps.launchContext,
+      }, fhirVersion),
+    ),
     ...(await deps.structuralExecutor.validateCompliesWith(resource, fhirVersion)),
   ];
 

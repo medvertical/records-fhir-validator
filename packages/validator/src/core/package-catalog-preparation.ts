@@ -2,31 +2,18 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 
 interface PreparedEntry {
-  value: unknown;
-  fingerprint: string;
-  bytes: number;
-  verify: () => Promise<string | undefined>;
-  verificationRequired: boolean;
+  value: unknown; fingerprint: string; bytes: number;
+  verify: () => Promise<string | undefined>; verificationRequired: boolean;
 }
 interface Preparation {
-  entries: Map<string, PreparedEntry>;
-  owners: WeakMap<object, number>;
-  nextOwner: number;
-  token: object;
-  cleanups: Set<() => void>;
-  bytes: number;
-  generation: number;
-  closed: boolean;
-  changed: boolean;
+  entries: Map<string, PreparedEntry>; owners: WeakMap<object, number>; nextOwner: number;
+  token: object; cleanups: Set<() => void>; bytes: number; generation: number;
+  closed: boolean; changed: boolean; packageInstalled: boolean;
 }
 interface PreparationOptions<T> {
-  admit?: (value: T) => boolean;
-  verifyIfUsed?: boolean;
-  fingerprint?: (value: T) => string | undefined;
-  verifyFingerprint?: () => Promise<string | undefined>;
-  copy?: (value: T) => T;
-  scope?: object;
-  currentScope?: () => object;
+  admit?: (value: T) => boolean; verifyIfUsed?: boolean;
+  fingerprint?: (value: T) => string | undefined; verifyFingerprint?: () => Promise<string | undefined>;
+  copy?: (value: T) => T; scope?: object; currentScope?: () => object;
 }
 
 const active = new AsyncLocalStorage<Preparation | undefined>();
@@ -36,16 +23,27 @@ const MAX_ENTRY_BYTES = 2 * 1024 * 1024;
 const VERIFY_CONCURRENCY = 32;
 let generation = 0;
 
+export type PreparedProfileBasisChangeReason = 'source-changed' | 'package-installed';
+
 export class PreparedProfileBasisChangedError extends Error {
-  constructor() {
+  readonly reason: PreparedProfileBasisChangeReason;
+  constructor(reason: PreparedProfileBasisChangeReason = 'source-changed') {
     super('The local profile basis changed during validation');
     this.name = 'PreparedProfileBasisChangedError';
+    this.reason = reason;
   }
 }
 
-export function clearPreparedPackageDefinitions(): void {
-  generation++;
+export function clearPreparedPackageDefinitions(): void { generation++; }
+
+/** Records an intentional local package install so callers can re-run on a fresh verified basis. */
+export function notifyPreparedPackageInstalled(): void {
+  const preparation = active.getStore();
+  if (!preparation || preparation.closed) return;
+  preparation.changed = preparation.packageInstalled = true;
 }
+
+export function withoutPackageCatalogPreparation<T>(operation: () => Promise<T>): Promise<T> { return active.run(undefined, operation); }
 
 export function isPackageCatalogPreparationActive(): boolean {
   const preparation = active.getStore();
@@ -82,11 +80,13 @@ export async function withPackageCatalogPreparation<T>(operation: () => Promise<
   signal?.throwIfAborted();
   if (active.getStore()) return operation();
   const preparation: Preparation = { entries: new Map(), owners: new WeakMap(), nextOwner: 0,
-    token: Object.freeze({}), cleanups: new Set(), bytes: 0, generation, closed: false, changed: false };
+    token: Object.freeze({}), cleanups: new Set(), bytes: 0, generation, closed: false, changed: false, packageInstalled: false };
   const task = active.run(preparation, async () => {
     try {
       const result = await operation();
       close(preparation);
+      signal?.throwIfAborted();
+      if (preparation.packageInstalled) throw new PreparedProfileBasisChangedError('package-installed');
       await active.run(undefined, () => verify(preparation, signal));
       if (preparation.changed || preparation.generation !== generation) throw new PreparedProfileBasisChangedError();
       return result;

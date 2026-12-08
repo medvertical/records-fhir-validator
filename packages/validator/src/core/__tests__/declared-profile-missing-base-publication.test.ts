@@ -2,7 +2,11 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { VALIDATION_ASPECTS, type ValidationIssue, type ValidationSettings } from '@records-fhir/validation-types';
+import {
+  VALIDATION_ASPECTS,
+  type ValidationIssue,
+  type EngineValidationSettings as ValidationSettings,
+} from '@records-fhir/validation-types';
 import { RecordsValidator } from '../validator-engine';
 import type { RecordsValidatorComponents } from '../validator-engine-components';
 import type { StructureDefinition } from '../structure-definition-types';

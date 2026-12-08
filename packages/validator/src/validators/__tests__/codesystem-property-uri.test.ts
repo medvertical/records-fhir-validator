@@ -84,4 +84,38 @@ describe('TerminologyResourceValidator — HL7 concept-property URI allowlist', 
       path: 'CodeSystem',
     }));
   });
+
+  it('warns once per invalid (property, valueCode) pair when a code-typed property value is not in the CodeSystem', () => {
+    const issues = validator.validate({
+      resourceType: 'CodeSystem',
+      url: 'http://terminology.hl7.org/CodeSystem/v2-0066',
+      status: 'active',
+      content: 'complete',
+      caseSensitive: true,
+      property: [
+        { code: 'status', uri: 'http://terminology.hl7.org/CodeSystem/utg-concept-properties#status', type: 'code' },
+        { code: 'deprecated', uri: 'http://terminology.hl7.org/CodeSystem/utg-concept-properties#v2-table-deprecated', type: 'code' },
+      ],
+      concept: [
+        { code: '1', display: 'One', property: [{ code: 'status', valueCode: 'A' }] },
+        { code: 'F', display: 'Full', property: [{ code: 'deprecated', valueCode: '2.9' }, { code: 'status', valueCode: 'A' }] },
+        { code: '2', display: 'Two', property: [{ code: 'deprecated', valueCode: '2.9' }, { code: 'status', valueCode: 'A' }] },
+      ],
+    }, 'R5');
+
+    const propCodeIssues = issues.filter(i => i.code === 'tx-codesystem-property-code-not-in-system');
+    expect(propCodeIssues).toHaveLength(2);
+    expect(propCodeIssues).toEqual([
+      expect.objectContaining({
+        severity: 'warning',
+        path: 'CodeSystem.concept[0].property[0]',
+        message: "The code 'A' is not a valid code in this code system",
+      }),
+      expect.objectContaining({
+        severity: 'warning',
+        path: 'CodeSystem.concept[1].property[0]',
+        message: "The code '2.9' is not a valid code in this code system",
+      }),
+    ]);
+  });
 });

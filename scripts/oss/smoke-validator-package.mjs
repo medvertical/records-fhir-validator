@@ -107,20 +107,8 @@ try {
 
   await run('npm', ['audit', '--omit=dev', '--audit-level=moderate'], { cwd: packageDir });
 
-  await run(consumerNode, [
-    '--input-type=module',
-    '--eval',
-    [
-      "import { DISPATCHABLE_STRUCTURAL_ENGINES } from '@records-fhir/validation-types/validation/structural-engines';",
-      "if (DISPATCHABLE_STRUCTURAL_ENGINES.join(',') !== 'records,hapi,schema') process.exit(1);",
-    ].join('\n'),
-  ], { cwd: packageDir });
-
-  // Type-only exports erase at runtime, so importing them proves nothing. The
-  // declaration file is what a consumer's compiler reads. Comments are stripped
-  // first and only export statements are searched: a docblock mentioning the
-  // type is emitted into the declaration too, and would satisfy a bare name
-  // match while the export itself was gone.
+  // Verify packed root declaration exports the public engine types without
+  // the deprecated ValidationSettings alias.
   const rootDeclaration = await readFile(
     join(packageDir, 'node_modules', '@records-fhir', 'validator', 'dist', 'index.d.ts'),
     'utf8',
@@ -130,7 +118,7 @@ try {
     .replace(/\/\/[^\n]*/g, '')
     .split(/;\s*\n/)
     .filter((statement) => /^\s*export\b/.test(statement));
-  for (const exported of ['ValidationIssue', 'ValidationSettings']) {
+  for (const exported of ['ValidationIssue', 'EngineValidationSettings']) {
     const pattern = new RegExp(`(?:^|[{,\\s])(?:type\\s+)?${exported}(?:[},\\s]|$)`);
     if (!exportStatements.some((statement) => pattern.test(statement))) {
       throw new Error(
@@ -138,6 +126,10 @@ try {
           + 'signatures name it, so a consumer cannot type what this package returns',
       );
     }
+  }
+  const deprecatedAliasPattern = /(?:^|[{,\s])(?:type\s+)?ValidationSettings(?:[},\s]|$)/;
+  if (exportStatements.some((statement) => deprecatedAliasPattern.test(statement))) {
+    throw new Error('Deprecated ValidationSettings alias must not be exported from @records-fhir/validator root');
   }
 
   const packageCache = join(packageDir, 'fhir-package-cache');
@@ -154,16 +146,29 @@ import {
   setEngineLogger,
   setProfileSource,
 } from '@records-fhir/validator';
+import * as hostSpi from '@records-fhir/validator/host';
+import * as platformBridge from '@records-fhir/validator/internal/platform';
 import { toOperationOutcome } from '@records-fhir/validator/conformance';
-import { createMii2026ValidationSettings } from '@records-fhir/validation-types';
+import { createDefaultEngineValidationSettings } from '@records-fhir/validation-types';
+
+if (typeof hostSpi.createTerminologyProviderHost !== 'function' || 'StructureDefinitionLoader' in hostSpi) {
+  throw new Error('@records-fhir/validator/host must expose public embedder SPI without internal platform loaders');
+}
+if (typeof platformBridge.StructureDefinitionLoader !== 'function') {
+  throw new Error('@records-fhir/validator/internal/platform must expose host platform utilities');
+}
 
 for (const specifier of [
   '@records-fhir/validator/modules',
   '@records-fhir/validator/core/validator-engine',
   '@records-fhir/validator/validators/constraint-validator',
+  '@records-fhir/validator/validators/fhirpath-sandbox',
+  '@records-fhir/validator/validators/fhirpath-as-operator-rewrite',
+  '@records-fhir/validator/custom-rules/applicability',
   '@records-fhir/validation-types/validation/workspace-modules',
   '@records-fhir/validation-types/validation/quality-assessment',
   '@records-fhir/validation-types/validation/quality-document-assertion',
+  '@records-fhir/validation-types/validation/structural-engines',
 ]) {
   try {
     await import(specifier);
@@ -196,22 +201,35 @@ if (typeof validator.validate !== 'function') {
   throw new Error('RecordsValidator.validate is not available');
 }
 
-const miiSettings = createMii2026ValidationSettings({ packageDownload: { autoDownload: false } });
+const pinnedSettings = createDefaultEngineValidationSettings('R4');
+pinnedSettings.packageDownload = {
+  ...pinnedSettings.packageDownload,
+  versionPolicy: 'prefer-stable',
+  requireApproval: false,
+  autoDownload: false,
+  approvedPackages: [
+    ...(pinnedSettings.packageDownload?.approvedPackages ?? []),
+    'de.medizininformatikinitiative.kerndatensatz.base',
+  ],
+  pinnedVersions: {
+    'de.medizininformatikinitiative.kerndatensatz.base': '2026.0.0',
+  },
+};
 const profileUrl = 'https://example.test/StructureDefinition/Patient';
 const { resources } = parseFhirJson(JSON.stringify({
   resourceType: 'Patient', id: 'preset-smoke', meta: { profile: [profileUrl] },
 }));
-const miiResult = await validator.validateBatch(resources, { fhirVersion: 'R4', settings: miiSettings });
-const miiIssues = miiResult.get(resources[0]);
+const pinnedResult = await validator.validateBatch(resources, { fhirVersion: 'R4', settings: pinnedSettings });
+const pinnedIssues = pinnedResult.get(resources[0]);
 const loaded = await validator.loadProfileWithSnapshot(profileUrl, 'R4');
 const pins = validator.getSdLoader().getPackageVersionPins();
-if ('workspaceModules' in (miiSettings.packageDownload ?? {})
-  || 'hapiConfig' in miiSettings
-  || 'listViewPollingInterval' in miiSettings
+if ('workspaceModules' in (pinnedSettings.packageDownload ?? {})
+  || 'hapiConfig' in pinnedSettings
+  || 'listViewPollingInterval' in pinnedSettings
   || pins['de.medizininformatikinitiative.kerndatensatz.base'] !== '2026.0.0'
   || loaded?.url !== profileUrl || loaded?.version !== '2026.0.0'
-  || !Array.isArray(miiIssues) || miiIssues.some(issue => issue.severity === 'error')) {
-  throw new Error('Packed KDS 2026 preset did not validate against the pinned profile: ' + JSON.stringify(miiIssues));
+  || !Array.isArray(pinnedIssues) || pinnedIssues.some(issue => issue.severity === 'error')) {
+  throw new Error('Packed engine settings did not validate against the pinned profile: ' + JSON.stringify(pinnedIssues));
 }
 
 const metadataIssues = await validator.validateMetadata({

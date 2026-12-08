@@ -1,4 +1,4 @@
-import type { ValidationSettings, ValidationIssue } from '@records-fhir/validation-types';
+import type { EngineValidationSettings as ValidationSettings, ValidationIssue } from '@records-fhir/validation-types';
 import { logger } from '../logger.js';
 import type { ExtractedReference } from './reference-extracted-validation.js';
 import {

@@ -1,4 +1,4 @@
-import type { ValidationSettings } from '@records-fhir/validation-types';
+import type { EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 
 export interface NormalizedReferenceValidationArgs {
   fhirVersion: 'R4' | 'R5' | 'R6';

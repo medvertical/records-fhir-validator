@@ -63,9 +63,6 @@ export const EnginePackageDownloadConfigSchema = z.object({
     autoDownload: z.boolean(),
 }).strict();
 
-/** @deprecated Use EnginePackageDownloadConfigSchema (or platform extension in Records). */
-export const PackageDownloadConfigSchema = EnginePackageDownloadConfigSchema;
-
 export const RecursiveReferenceValidationSchema = z.object({
     enabled: z.boolean(),
     maxDepth: z.number(),

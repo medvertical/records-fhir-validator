@@ -133,6 +133,7 @@ export function suppressRedundantBindingWarnings(
   const typeMismatchPaths = new Set<string>();
   const missingRequiredElementPaths = new Set<string>();
   const invalidCodeBindingParentPaths = new Set<string>();
+  const invalidSystemBindingParentPaths = new Set<string>();
   for (const issue of issues) {
     if (issue.code === 'structural-type-mismatch' && issue.path) {
       typeMismatchPaths.add(normalizeChoiceTypePath(issue.path, { stripIndices: false }));
@@ -141,14 +142,17 @@ export function suppressRedundantBindingWarnings(
       missingRequiredElementPaths.add(normalizeChoiceTypePath(issue.path));
     }
     if (issue.code === 'terminology-code-invalid' && issue.path) {
-      const bindingParentPath = parentBindingPathForInvalidCode(issue.path);
-      if (bindingParentPath) invalidCodeBindingParentPaths.add(bindingParentPath);
+      const parent = parentBindingPathForInvalidCode(issue.path);
+      if (parent) {
+        (parent.isSystem ? invalidSystemBindingParentPaths : invalidCodeBindingParentPaths).add(parent.path);
+      }
     }
   }
   if (
     typeMismatchPaths.size === 0 &&
     missingRequiredElementPaths.size === 0 &&
-    invalidCodeBindingParentPaths.size === 0
+    invalidCodeBindingParentPaths.size === 0 &&
+    invalidSystemBindingParentPaths.size === 0
   ) return issues;
 
   return issues.filter(issue => {
@@ -161,11 +165,13 @@ export function suppressRedundantBindingWarnings(
     if (issue.code === 'terminology-system-undetermined' && issue.path) {
       return !typeMismatchPaths.has(normalizeChoiceTypePath(issue.path, { stripIndices: false }));
     }
-    if (!isNonRequiredBindingIssue(issue)) return true;
-    if (!issue.path) return true;
-    // Only the repeat holding the invalid code: its siblings are judged apart.
-    if (invalidCodeBindingParentPaths.has(normalizeChoiceTypePath(issue.path, { stripIndices: false }))) return false;
-    return !typeMismatchPaths.has(normalizeChoiceTypePath(issue.path, { stripIndices: false }));
+    if (!isNonRequiredBindingIssue(issue) || !issue.path) return true;
+    const normalizedPath = normalizeChoiceTypePath(issue.path, { stripIndices: false });
+    if (invalidSystemBindingParentPaths.has(normalizedPath)) return false;
+    // Extensible bindings are SHALL rules evaluated independently of CodeSystem membership;
+    // preferred/example warnings remain suppressed on the repeat holding an invalid code.
+    if (!isExtensibleBindingIssue(issue) && invalidCodeBindingParentPaths.has(normalizedPath)) return false;
+    return !typeMismatchPaths.has(normalizedPath);
   });
 }
 
@@ -175,36 +181,28 @@ function isRequiredElementPresenceIssue(issue: ValidationIssue): boolean {
     issue.code === 'qr-missing-status';
 }
 
-function isNonRequiredBindingIssue(issue: ValidationIssue): boolean {
+function isExtensibleBindingIssue(issue: ValidationIssue): boolean {
   return issue.code === 'terminology-binding-extensible' ||
-    issue.code === 'terminology-binding-extensible-code' ||
+    issue.code === 'terminology-binding-extensible-code';
+}
+
+function isNonRequiredBindingIssue(issue: ValidationIssue): boolean {
+  return isExtensibleBindingIssue(issue) ||
     issue.code === 'terminology-binding-preferred' ||
     issue.code === 'terminology-binding-preferred-code' ||
     issue.code === 'terminology-binding-example' ||
     issue.code === 'terminology-binding-example-code';
 }
 
-function parentBindingPathForInvalidCode(path: string): string | null {
-  const codeableConceptParent = path.replace(/\.coding\[\d+\]\.code$/i, '');
-  if (codeableConceptParent !== path) {
-    return normalizeChoiceTypePath(codeableConceptParent, { stripIndices: false });
-  }
-
-  const codeableConceptParentBySystem = path.replace(/\.coding\[\d+\]\.system$/i, '');
-  if (codeableConceptParentBySystem !== path) {
-    return normalizeChoiceTypePath(codeableConceptParentBySystem, { stripIndices: false });
-  }
-
-  const codingParent = path.replace(/\.code$/i, '');
-  if (codingParent !== path) {
-    return normalizeChoiceTypePath(codingParent, { stripIndices: false });
-  }
-
-  const codingParentBySystem = path.replace(/\.system$/i, '');
-  if (codingParentBySystem !== path) {
-    return normalizeChoiceTypePath(codingParentBySystem, { stripIndices: false });
-  }
-
+function parentBindingPathForInvalidCode(path: string): { path: string; isSystem: boolean } | null {
+  const ccCode = path.replace(/\.coding\[\d+\]\.code$/i, '');
+  if (ccCode !== path) return { path: normalizeChoiceTypePath(ccCode, { stripIndices: false }), isSystem: false };
+  const ccSys = path.replace(/\.coding\[\d+\]\.system$/i, '');
+  if (ccSys !== path) return { path: normalizeChoiceTypePath(ccSys, { stripIndices: false }), isSystem: true };
+  const codingCode = path.replace(/\.code$/i, '');
+  if (codingCode !== path) return { path: normalizeChoiceTypePath(codingCode, { stripIndices: false }), isSystem: false };
+  const codingSys = path.replace(/\.system$/i, '');
+  if (codingSys !== path) return { path: normalizeChoiceTypePath(codingSys, { stripIndices: false }), isSystem: true };
   return null;
 }
 

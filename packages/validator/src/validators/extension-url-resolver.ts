@@ -55,8 +55,10 @@ export class ExtensionUrlResolver {
   private async loadDefinitionUncached(url: string, family: FhirReleaseFamily, source?: ProfileReferenceSource): Promise<StructureDefinition | null> {
     const engineFamily = toEngineFamily(family);
     const definition = await loadExtensionProfile(this.sdLoader, url, source, engineFamily);
-    if (definition || engineFamily === 'R4' || !url.startsWith('http://hl7.org/fhir/StructureDefinition/')) return definition;
-    // Some well-known HL7 extensions ship in R4 core but not later core packages.
+    // R5 ships its own extensions pack (`hl7.fhir.uv.extensions.r5`), so R4-only
+    // retired extensions (e.g. `valueset-system`) must not leak into R5.
+    // Only R6 still lacks a dedicated bundled extensions pack.
+    if (definition || engineFamily !== 'R6' || !url.startsWith('http://hl7.org/fhir/StructureDefinition/')) return definition;
     return loadExtensionProfile(this.sdLoader, url, source, 'R4');
   }
 }

@@ -3,8 +3,6 @@ export type {
   ValidationAspect,
   ValidationSeverity,
   ValidationStrictness,
-  ValidationStatus,
-  ValidationAction,
   StructuralValidationEngine,
   ProfileValidationEngine,
   TerminologyValidationEngine,
@@ -17,13 +15,6 @@ export type {
 } from './enums.js';
 
 export type { ValidationAspectType } from './aspect-enums.js';
-export {
-  FindingSource,
-  type FindingAspectType,
-  type FindingSourceSeverityCounts,
-  type FindingSourceSummary,
-  type FindingSourceType,
-} from './finding-source.js';
 
 export {
   DEFAULT_VALIDATION_STRICTNESS,
@@ -44,6 +35,7 @@ export {
 
 export type {
   ValidationIssue,
+  ValidationIssueLocation,
   ValidationIssueTarget,
   ValidationError,
   ValidationRetryInfo,
@@ -51,23 +43,6 @@ export type {
 } from './messages.js';
 
 export { calculateValidationIssueScore } from './scoring.js';
-export type {
-  ValidationResult,
-  ValidationAspectResult,
-  EnhancedValidationSummary,
-  ValidationProgress,
-  ValidationRunSummary,
-  ValidationMetrics,
-} from './results.js';
-
-export type {
-  ValidationIssueResourceTypeMetricsV1,
-  ValidationIssueSeverityMetricsV1,
-  ValidationIssueSummaryMetrics,
-  ValidationIssueSummaryScopeV1,
-  ValidationIssueSummarySeverity,
-  ValidationIssueSummaryV1,
-} from './issue-summary.js';
 
 export type {
   ProfileSourcesConfig,
@@ -78,12 +53,11 @@ export type {
   CircuitBreakerConfig,
   EngineValidationSettings,
   EngineValidationSettingsUpdate,
-  ValidationSettings,
-  ValidationSettingsUpdate,
   ValidationSettingsValidationResult,
   FHIRResourceTypeConfig,
   AdvancedTerminologyConfig,
   MiiPreset,
+  MiiTerminologyMode,
   MiiValidationSettings,
   ProfileApplicationSource,
   ImposedProfilePolicy,
@@ -99,7 +73,6 @@ export type {
   PublicTerminologyAuthConfig,
   PublicTerminologyServer,
   PublicEngineValidationSettings,
-  PublicValidationSettings,
 } from './settings-public.js';
 
 export { PERFORMANCE_LIMITS } from './settings.js';
@@ -117,42 +90,19 @@ export {
 export {
   DEFAULT_ENGINE_VALIDATION_SETTINGS_R4,
   DEFAULT_ENGINE_VALIDATION_SETTINGS_R5,
-  DEFAULT_VALIDATION_SETTINGS_R4,
-  DEFAULT_VALIDATION_SETTINGS_R5,
   DEFAULT_ADVANCED_TERMINOLOGY,
   VALIDATION_CONFIGS,
   DEFAULT_TERMINOLOGY_SERVERS,
   DEFAULT_CIRCUIT_BREAKER_CONFIG,
   DEFAULT_CACHE_CONFIG,
-  createEhds2026ValidationSettings,
-  createMii2026ValidationSettings,
   FHIR_CORE_PACKAGE_SET,
   FHIR_CORE_PACKAGE_VERSIONS,
   FHIR_CORE_EXTENSION_PACKAGE_SET,
   FHIR_CORE_EXTENSION_PACKAGE_VERSIONS,
   FHIR_CORE_TERMINOLOGY_PACKAGE_SET,
   FHIR_CORE_TERMINOLOGY_PACKAGE_VERSIONS,
-  HL7_EU_EHDS_2026_IG_PACKAGES,
-  HL7_EU_EHDS_2026_PACKAGE_SET,
-  HL7_EU_EHDS_2026_PACKAGE_VERSIONS,
-  HL7_EU_EPS_XTEHR_REFERENCE_PACKAGE,
-  IPS_PACKAGE_VERSION,
-  MII_2026_IG_PACKAGES,
-  MII_2026_PACKAGE_SET,
-  MII_2026_PACKAGE_VERSIONS,
   type FhirPackagePin,
-  type Mii2026ValidationSettingsOverrides,
-  type MiiTerminologyMode
 } from './settings-defaults.js';
-
-export {
-  BUNDLED_PROFILE_PRESETS,
-  getBundledProfilePlan,
-  isBundledProfilePreset,
-  parseBundledProfilePreset,
-  type BundledProfilePlan,
-  type BundledProfilePreset,
-} from './defaults/bundled-profile-plan.js';
 
 export {
   validatePerformanceSettings,
@@ -173,15 +123,9 @@ export {
   normalizeProfileSourcesConfig,
   parseEngineSettings,
   parseEngineSettingsUpdate,
-  parseSettings,
-  parseSettingsUpdate,
   ResourceTypesConfigSchema,
   safeParseEngineSettings,
   safeParseEngineSettingsUpdate,
-  safeParseSettings,
-  safeParseSettingsUpdate,
-  ValidationSettingsSchema,
-  ValidationSettingsUpdateSchema,
 } from './settings-schema.js';
 
 export {
@@ -201,9 +145,6 @@ export {
   getDefaultEngineValidationSettingsForVersion,
   getDefaultEngineValidationSettings,
   createDefaultEngineValidationSettings,
-  getDefaultValidationSettingsForVersion,
-  getDefaultValidationSettings,
-  createDefaultValidationSettings,
   resetToDefaultSettings,
   isDefaultSettings,
   getEnabledAspects,
@@ -211,31 +152,9 @@ export {
   getAspectSeverity,
 } from './settings-utils.js';
 
-export type {
-  MessageSignatureComponents,
-  MessageSignatureResult,
-  RawValidationMessage,
-  NormalizedValidationMessage,
-  ValidationResultPerAspectDTO,
-  AggregatedValidationResult,
-  ValidationMessageGroupDTO,
-  ValidationGroupMemberDTO,
-  ResourceMessagesDTO,
-  ValidationSettingsSnapshot
-} from './dtos.js';
-
-export {
-  computeValidationScore,
-  aggregateAspectScores,
-  normalizeCanonicalPath,
-  normalizeMessageText
-} from './dtos.js';
-
 export {
   buildSecretFreeEngineSettingsCacheProjection,
-  buildSecretFreeValidationSettingsCacheProjection,
   buildNormalizedEngineAspectProjection,
-  buildNormalizedAspectProjection,
   buildNormalizedValidationCopyProjection,
   buildSecretFreeTerminologyAuthProjection,
   buildNormalizedTerminologyServersProjection,
@@ -243,12 +162,15 @@ export {
   buildNormalizedImposedProfilesProjection,
   buildNormalizedRecursiveReferenceProjection,
   buildNormalizedEnginePackageDownloadProjection,
-  buildNormalizedPackageDownloadProjection,
   buildNormalizedAdvisorRuleProjection,
   buildNormalizedResourceTypesProjection,
 } from './settings-cache-projection.js';
 
-export { removeAsciiControlCharacters } from './text-normalization.js';
+export {
+  normalizeCanonicalPath,
+  normalizeMessageText,
+  removeAsciiControlCharacters,
+} from './text-normalization.js';
 
 export { computeValidationIssueId, stableStringify, type ValidationIssueIdentityInput } from './issue-identity.js';
 export { getEffectiveIssueRuleId, getSpecificIssueRuleId, type IssueRuleIdentityInput } from './issue-rule-id.js';

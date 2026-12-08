@@ -11,6 +11,7 @@ import { shouldSkipSnapshotElement } from './structural-element-rules.js';
 import { createValidationErrorIssue } from '../core-validation-issue.js';
 import { createExecutorFailureIssue } from './executor-failure-issue.js';
 import { sensitiveValueMetadata } from '../../utils/sensitive-logging-metadata.js';
+import { getCompiledProfilePlan } from '../compiled-profile-plan.js';
 
 interface RequiredFieldsValidationInput {
   resource: Record<string, unknown>;
@@ -45,13 +46,12 @@ export async function validateRequiredSnapshotFields({
   const issues: ValidationIssue[] = [];
 
   try {
-    if (!Array.isArray(structureDef.snapshot?.element)) return issues;
+    const plan = getCompiledProfilePlan(structureDef);
+    if (!plan.hasSnapshot) return issues;
     const resourceType = getResourceType(resource);
 
-    for (const candidate of structureDef.snapshot.element) {
-      if (!isElementDefinition(candidate)) continue;
+    for (const candidate of plan.requiredElements) {
       if (shouldSkipSnapshotElement(candidate, resourceType)) continue;
-      if (typeof candidate.min !== 'number' || candidate.min <= 0) continue;
       try {
         issues.push(...await validateRequiredElement(
           resource,
@@ -138,13 +138,6 @@ async function validateRequiredElement(
     ));
   }
   return issues;
-}
-
-function isElementDefinition(value: unknown): value is ElementDefinition {
-  return typeof value === 'object'
-    && value !== null
-    && !Array.isArray(value)
-    && typeof (value as Record<string, unknown>).path === 'string';
 }
 
 function getResourceType(resource: unknown): string {

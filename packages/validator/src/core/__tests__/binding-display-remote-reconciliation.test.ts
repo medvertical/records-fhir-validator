@@ -1,9 +1,9 @@
-import axios from 'axios';
+import { getTerminologyHttpTransport, TerminologyHttpError } from '../../validators/terminology-http-transport.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_VALIDATION_SETTINGS_R4 } from '@records-fhir/validation-types';
+import { DEFAULT_ENGINE_VALIDATION_SETTINGS_R4 as DEFAULT_VALIDATION_SETTINGS_R4 } from '@records-fhir/validation-types';
 import { getProfileSource, setProfileSource } from '../../persistence/index.js';
 import { RecordsValidator } from '../validator-engine.js';
 import { ValueSetValidator } from '../../validators/valueset-validator.js';
@@ -33,12 +33,14 @@ for (const api of ['single', 'multi'] as const) {
     it.each(['positive', 'negative', 'outcome422', 'timeout', 'code-negative'])('reconciles only actual display evidence under %s', async mode => {
       const root = await mkdtemp(join(tmpdir(), 'records-remote-binding-display-')); roots.push(root);
       setProfileSource({ findCanonicalResource: async () => null, hasCodeSystem: async () => false });
-      const get = vi.spyOn(axios, 'get').mockImplementation(async (_url, config) => {
+      const get = vi.spyOn(getTerminologyHttpTransport(), 'get').mockImplementation(async (_url, config) => {
         expect(config?.params).toMatchObject({ url: system, code, display: 'Supplied', version: '2.82', displayLanguage: 'en-NZ' });
-        if (mode === 'timeout') throw new axios.AxiosError('Timeout', 'ECONNABORTED');
-        if (mode === 'outcome422') throw new axios.AxiosError('Typed display rejection', 'ERR_BAD_RESPONSE', undefined, undefined,
-          { status: 422, statusText: 'Unprocessable Entity', data: parameters('negative').parameter[1].resource, headers: {}, config: config as never });
-        return { data: parameters(mode) };
+        if (mode === 'timeout') throw new TerminologyHttpError('Timeout', { code: 'ECONNABORTED' });
+        if (mode === 'outcome422') throw new TerminologyHttpError('Typed display rejection', {
+          code: 'ERR_BAD_RESPONSE',
+          response: { status: 422, statusText: 'Unprocessable Entity', data: parameters('negative').parameter[1].resource, headers: {} },
+        });
+        return { status: 200, statusText: 'OK', headers: {}, data: parameters(mode) };
       });
       const defaults = structuredClone(DEFAULT_VALIDATION_SETTINGS_R4);
       for (const aspect of Object.values(defaults.aspects)) aspect.enabled = false;

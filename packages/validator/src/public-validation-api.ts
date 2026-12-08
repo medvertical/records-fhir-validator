@@ -1,6 +1,6 @@
 import type { BatchValidationOptions } from './core/batch-validator.js';
 import type { FhirClientLike } from './core/profile-loader-utils.js';
-import type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
+import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import { computeValidationIssueId } from '@records-fhir/validation-types';
 import { createSafeValidationFailureMessage } from './utils/validation-execution-failure.js';
 import { isCustomRuleReleaseModelCoherent, type CustomRuleSelectedRelease } from './custom-rules/applicability.js';

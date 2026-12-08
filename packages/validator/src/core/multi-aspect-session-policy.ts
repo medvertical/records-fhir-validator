@@ -4,7 +4,7 @@ import {
   isForPublication,
   resolveStrictnessConfig,
 } from '../strictness/index.js';
-import type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
+import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import { normalizeIssuesByAspect } from './multi-aspect-issue-normalization.js';
 import { createMultiAspectRunner } from './multi-aspect-runner.js';
 import type { AspectResult, MultiAspectValidateResult } from './multi-aspect-types.js';

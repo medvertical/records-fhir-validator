@@ -159,12 +159,13 @@ describe('Narrative link and image URLs', () => {
       + '<a href="https://exämple.org/größe">y</a><img src="data:image/png;base64,iVBORw0KGgo=" alt="z"/><a name="n">w</a></div>')).toEqual([]);
   });
 
-  // SANER's CDC measure writes &trade; in its narrative; FHIR parses the div
-  // as XML, which knows only the five predefined entities.
+  // SANER's CDC measure writes &trade; and xml-bad-entities writes &reg; in narrative;
+  // FHIR parses the div as XML, which knows only the five predefined entities.
   it('reports HTML named entities, which XML without the XHTML DTD does not define', () => {
-    const div = '<div xmlns="http://www.w3.org/1999/xhtml"><p>CDC&trade; &amp; partners &#8482; &lt;b&gt;</p></div>';
+    const div = '<div xmlns="http://www.w3.org/1999/xhtml"><p>CDC&trade; &amp; CPT&reg; &#8482; &lt;b&gt;</p></div>';
     expect(validateNarrativeDiv(div, 'Measure.text', 'Measure')).toEqual([
-      expect.objectContaining({ code: 'narrative-invalid-entity', message: "Invalid entity in the XHTML ('&trade;')", path: 'Measure.text.div' }),
+      expect.objectContaining({ code: 'narrative-invalid-entity', severity: 'error', message: "Invalid entity in the XHTML ('&trade;')", path: 'Measure.text.div' }),
+      expect.objectContaining({ code: 'narrative-invalid-entity', severity: 'error', message: "Invalid entity in the XHTML ('&reg;')", path: 'Measure.text.div' }),
     ]);
   });
 });

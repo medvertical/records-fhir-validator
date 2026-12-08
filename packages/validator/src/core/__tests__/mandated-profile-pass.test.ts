@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { mandatedProfileAdditions, mandatedProfileBeside } from '../mandated-profile-pass.js';
+import {
+  isBaseResourceStructureDefinition,
+  mandatedProfileAdditions,
+  mandatedProfileBeside,
+} from '../mandated-profile-pass.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
 
 const systolic = {
@@ -114,5 +118,51 @@ describe('mandatedProfileAdditions', () => {
       'http://hl7.org/fhir/StructureDefinition/bp',
     );
     expect(additions).toHaveLength(1);
+  });
+
+  it('retains mandated terminology binding warnings/errors when primary pass fell back to base SD', () => {
+    const extensibleWarning = {
+      severity: 'warning',
+      code: 'terminology-binding-extensible',
+      path: 'Observation.component[0].code',
+      message: 'Not in Vital Signs value set',
+      aspect: 'terminology',
+    } as ValidationIssue;
+    const unverifiedInfo = {
+      severity: 'information',
+      code: 'terminology-codesystem-unverified',
+      path: 'Observation.code.coding[0].code',
+      message: 'Could not verify locally',
+      aspect: 'terminology',
+    } as ValidationIssue;
+    const preferredInfo = {
+      severity: 'info',
+      code: 'terminology-binding-preferred',
+      path: 'Observation.category[1]',
+      message: 'Not in preferred value set',
+      aspect: 'terminology',
+    } as ValidationIssue;
+
+    expect(mandatedProfileAdditions([], [extensibleWarning, unverifiedInfo, preferredInfo],
+      'http://hl7.org/fhir/StructureDefinition/heartrate', { includeTerminologyBindings: true }))
+      .toEqual([{ ...extensibleWarning, profile: 'http://hl7.org/fhir/StructureDefinition/heartrate' }]);
+
+    expect(mandatedProfileAdditions([], [extensibleWarning],
+      'http://hl7.org/fhir/StructureDefinition/heartrate')).toEqual([]);
+  });
+});
+
+describe('isBaseResourceStructureDefinition', () => {
+  it('matches versioned and unversioned base resource definitions only', () => {
+    expect(isBaseResourceStructureDefinition(
+      { url: 'http://hl7.org/fhir/StructureDefinition/Observation' }, 'Observation',
+    )).toBe(true);
+    expect(isBaseResourceStructureDefinition(
+      { url: 'http://hl7.org/fhir/StructureDefinition/Observation|4.0.1' }, 'Observation',
+    )).toBe(true);
+    expect(isBaseResourceStructureDefinition(
+      { url: 'http://hl7.org/fhir/uv/phd/StructureDefinition/PhdNumericObservation|2.0.0' }, 'Observation',
+    )).toBe(false);
+    expect(isBaseResourceStructureDefinition(undefined, 'Observation')).toBe(false);
   });
 });

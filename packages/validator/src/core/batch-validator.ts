@@ -5,7 +5,12 @@
  * Extracted from validator-engine.ts to comply with global.mdc guidelines.
  */
 
-import type { ProfileApplicationSource, ValidationAspectType, ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
+import type {
+  ProfileApplicationSource,
+  ValidationAspectType,
+  ValidationIssue,
+  EngineValidationSettings as ValidationSettings,
+} from '@records-fhir/validation-types';
 import type { FhirClientLike } from './profile-loader-utils.js';
 import type { StructureDefinitionLoader } from './structure-definition-loader.js';
 import type { ProfileCache } from '../cache/profile-cache.js';

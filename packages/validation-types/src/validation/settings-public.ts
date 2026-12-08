@@ -31,6 +31,3 @@ export type PublicTerminologyServer = Omit<TerminologyServer, 'authConfig'> & {
 export type PublicEngineValidationSettings = Omit<EngineValidationSettings, 'terminologyServers'> & {
   terminologyServers?: PublicTerminologyServer[];
 };
-
-/** @deprecated Use PublicEngineValidationSettings (or Records' platform PublicValidationSettings). */
-export type PublicValidationSettings = PublicEngineValidationSettings;

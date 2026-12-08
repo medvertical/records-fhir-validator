@@ -3,7 +3,7 @@
 import { selectedProfileLookup, selectedProfileIdentity } from './profile-reference-authority.js';
 import { isDeepStrictEqual } from 'node:util';
 import type { StructureDefinition } from './structure-definition-types.js';
-import type { ProfileSourcesConfig, ValidationSettings } from '@records-fhir/validation-types';
+import type { ProfileSourcesConfig, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import type { ProfileSourceContext } from '../persistence/index.js';
 import { captureValidationDependency } from '../validation-dependency-snapshot.js';
 import { loadIGPackageIntoAvailableProfiles } from './sd-loader-ig-package.js';

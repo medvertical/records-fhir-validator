@@ -1,4 +1,4 @@
-import type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
+import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import type { ProfileCache } from '../cache/profile-cache.js';
 import type { BestPracticeValidator } from '../validators/best-practice-validator.js';
 import type { StructureDefinitionLoader } from './structure-definition-loader.js';

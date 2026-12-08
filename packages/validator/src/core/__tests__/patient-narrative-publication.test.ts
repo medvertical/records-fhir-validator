@@ -1,5 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_VALIDATION_SETTINGS_R4, type ValidationIssue, type ValidationSettings } from '@records-fhir/validation-types';
+import {
+  DEFAULT_ENGINE_VALIDATION_SETTINGS_R4 as DEFAULT_VALIDATION_SETTINGS_R4,
+  type ValidationIssue,
+  type EngineValidationSettings as ValidationSettings,
+} from '@records-fhir/validation-types';
 import { ProfileExecutor } from '../executors/profile-executor.js';
 import { RecordsValidator } from '../validator-engine.js';
 import { createIsolatedConstraintStore, expectIsolatedConstraintProfilesLoaded, narrativePublicationDefinitions, removeIsolatedConstraintStore } from './portable-core-constraint-profiles.js';

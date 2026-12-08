@@ -1,7 +1,10 @@
 import { createValidationIssue } from '../issues/index.js';
 import { normalizeResourceType } from '../issues/resource-type-normalizer.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
-import { isWhitespaceOnlyString } from './string-character-rules.js';
+import {
+  createStringMaxLengthIssue,
+  isWhitespaceOnlyString,
+} from './string-character-rules.js';
 import { createMarkdownEmbeddedHtmlIssue } from './markdown-embedded-html-rules.js';
 
 const INVALID_FORMAT_VALUE_PREVIEW_LIMIT = 120;
@@ -74,9 +77,11 @@ export function validatePrimitiveStringFormat(
           'code',
         );
     case 'string':
-      return createStringWhitespacePaddingIssue(value, path, profileUrl);
+      return createStringMaxLengthIssue(value, path, profileUrl)
+        ?? createStringWhitespacePaddingIssue(value, path, profileUrl);
     case 'markdown':
-      return createMarkdownEmbeddedHtmlIssue(value, path, profileUrl);
+      return createStringMaxLengthIssue(value, path, profileUrl)
+        ?? createMarkdownEmbeddedHtmlIssue(value, path, profileUrl);
     default:
       return null;
   }

@@ -19,6 +19,57 @@ export function numberSource(owner: object, key: string, current: number): strin
   return source && Object.is(source.numeric, current) ? source.lexical : undefined;
 }
 
+/**
+ * Resolve the recorded raw numeric lexeme at a FHIRPath like
+ * `Observation.component[5].valueQuantity.value` starting from `root`.
+ * Falls back cleanly to `undefined` if the path or lexeme is absent.
+ */
+export function resolveNumberSourceAtPath(
+  root: unknown,
+  fhirPath: string,
+  current: number,
+): string | undefined {
+  if (!root || typeof root !== 'object' || !fhirPath) return undefined;
+  const rawSegments = fhirPath.trim().split('.').filter(Boolean);
+  if (rawSegments.length === 0) return undefined;
+
+  // Strip leading resourceType segment when it matches root.resourceType
+  const rootType = Reflect.get(root, 'resourceType');
+  const startIdx = typeof rootType === 'string' && rawSegments[0] === rootType ? 1 : 0;
+
+  // Also support calling with a sub-object (e.g. an Extension) where only the
+  // trailing key exists directly on `root`.
+  const tryWalk = (segments: string[]): string | undefined => {
+    const keys: string[] = [];
+    for (const part of segments) {
+      const clean = part.replace(/:[^[\].]+/g, '');
+      const bracketMatch = /^([^[]+)((?:\[\d+\])+)$/.exec(clean);
+      if (bracketMatch) {
+        if (bracketMatch[1]) keys.push(bracketMatch[1]);
+        const indices = bracketMatch[2].match(/\d+/g);
+        if (indices) keys.push(...indices);
+      } else {
+        keys.push(clean);
+      }
+    }
+    if (keys.length === 0) return undefined;
+    let node: unknown = root;
+    for (let i = 0; i < keys.length - 1; i++) {
+      if (!node || typeof node !== 'object') return undefined;
+      node = Reflect.get(node, keys[i]);
+    }
+    if (!node || typeof node !== 'object') return undefined;
+    return numberSource(node, keys[keys.length - 1], current);
+  };
+
+  const direct = tryWalk(rawSegments.slice(startIdx));
+  if (direct !== undefined) return direct;
+  if (rawSegments.length > 1) {
+    return tryWalk([rawSegments[rawSegments.length - 1]]);
+  }
+  return undefined;
+}
+
 export type SerializedNumberSource = readonly [path: readonly string[], lexical: string];
 
 /** Extract lexical number sources into a structured-clone-safe list for worker/IPC transport. */

@@ -228,12 +228,13 @@ function createOpenBundleReferenceIssues(
     if (!context.resolved.hasTypeIdMatch) {
         return [];
     }
-    if (context.sourceFullUrl === undefined || context.sourceFullUrl.startsWith('urn:')) {
+    if (context.sourceFullUrl === undefined) {
         return [];
     }
 
     const issuePath = getReferenceIssuePath(context);
     const matches = findEntryIndexesByLogicalRef(context.entries, context.unversioned);
+    const nonRestfulSource = isRelativeReference(context.ref) && !deriveBundleBaseUrl(context.sourceFullUrl);
 
     return matches.map((matchedEntryIndex) => {
         const entry = context.entries[matchedEntryIndex];
@@ -242,10 +243,13 @@ function createOpenBundleReferenceIssues(
             code: 'bundle-cross-entry-fullurl-mismatch',
             path: issuePath,
             resourceType: 'Bundle',
-            customMessage:
-                `Entry ${matchedEntryIndex + 1} matches the reference ${context.ref} by type and id, ` +
-                `but the Bundle resolution rules can't resolve the reference ` +
-                `(target fullUrl: ${matchedFullUrl || '(no fullUrl)'})`,
+            customMessage: nonRestfulSource
+                ? `Entry ${matchedEntryIndex + 1} matches the reference ${context.ref} by type and id, ` +
+                  `but the Bundle resolution rules can't resolve the reference, because the fullUrl ` +
+                  `of the entry that contains it ('${context.sourceFullUrl}') is not a RESTful URL`
+                : `Entry ${matchedEntryIndex + 1} matches the reference ${context.ref} by type and id, ` +
+                  `but the Bundle resolution rules can't resolve the reference ` +
+                  `(target fullUrl: ${matchedFullUrl || '(no fullUrl)'})`,
             severityOverride: 'warning',
         });
     });

@@ -3,7 +3,7 @@ import type { PackageDownloader } from '../package/package-downloader.js';
 import type { PackageRegistryClient } from '../package/package-registry-client.js';
 import { logger } from '../logger.js';
 import { getProfileSourceRevision, type ProfileSourceContext } from '../persistence/index.js';
-import type { ValidationSettings } from '@records-fhir/validation-types';
+import type { EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import { sensitiveValueMetadata } from '../utils/sensitive-logging-metadata.js';
 import { AutoDownloadState } from './sd-loader-auto-download.js';
 import {

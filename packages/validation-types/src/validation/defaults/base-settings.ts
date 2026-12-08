@@ -10,17 +10,17 @@ import {
   DEFAULT_ADVANCED_TERMINOLOGY,
 } from './terminology-defaults.js';
 
-// Common validation configurations for quick setup
+// Common engine validation configurations for quick setup
 export const VALIDATION_CONFIGS = {
   STRICT: {
     aspects: {
-      structural: { enabled: true, severity: 'error' as const, engine: 'schema' },
-      profile: { enabled: true, severity: 'error' as const, engine: 'hapi' },
-      terminology: { enabled: true, severity: 'error' as const, engine: 'server' },
-      reference: { enabled: true, severity: 'error' as const, engine: 'internal' },
+      structural: { enabled: true, severity: 'error' as const, engine: 'records' },
+      profile: { enabled: true, severity: 'error' as const, engine: 'records' },
+      terminology: { enabled: true, severity: 'error' as const, engine: 'records' },
+      reference: { enabled: true, severity: 'error' as const, engine: 'records' },
       invariant: { enabled: true, severity: 'error' as const, engine: 'fhirpath' },
       custom_rule: { enabled: true, severity: 'error' as const, engine: 'custom' },
-      metadata: { enabled: true, severity: 'error' as const, engine: 'schema' },
+      metadata: { enabled: true, severity: 'error' as const, engine: 'records' },
     },
     performance: {
       maxConcurrent: 3,
@@ -30,13 +30,13 @@ export const VALIDATION_CONFIGS = {
 
   BALANCED: {
     aspects: {
-      structural: { enabled: true, severity: 'error' as const, engine: 'schema' },
-      profile: { enabled: true, severity: 'warning' as const, engine: 'hapi' },
-      terminology: { enabled: true, severity: 'warning' as const, engine: 'server' },
-      reference: { enabled: true, severity: 'error' as const, engine: 'internal' },
+      structural: { enabled: true, severity: 'error' as const, engine: 'records' },
+      profile: { enabled: true, severity: 'warning' as const, engine: 'records' },
+      terminology: { enabled: true, severity: 'warning' as const, engine: 'records' },
+      reference: { enabled: true, severity: 'error' as const, engine: 'records' },
       invariant: { enabled: true, severity: 'warning' as const, engine: 'fhirpath' },
       custom_rule: { enabled: true, severity: 'warning' as const, engine: 'custom' },
-      metadata: { enabled: true, severity: 'error' as const, engine: 'schema' },
+      metadata: { enabled: true, severity: 'error' as const, engine: 'records' },
     },
     performance: {
       maxConcurrent: 4,
@@ -46,13 +46,13 @@ export const VALIDATION_CONFIGS = {
 
   FAST: {
     aspects: {
-      structural: { enabled: true, severity: 'error' as const, engine: 'schema' },
-      profile: { enabled: false, severity: 'warning' as const, engine: 'hapi' },
-      terminology: { enabled: false, severity: 'warning' as const, engine: 'server' },
-      reference: { enabled: true, severity: 'error' as const, engine: 'internal' },
+      structural: { enabled: true, severity: 'error' as const, engine: 'records' },
+      profile: { enabled: false, severity: 'warning' as const, engine: 'records' },
+      terminology: { enabled: false, severity: 'warning' as const, engine: 'records' },
+      reference: { enabled: true, severity: 'error' as const, engine: 'records' },
       invariant: { enabled: false, severity: 'warning' as const, engine: 'fhirpath' },
       custom_rule: { enabled: true, severity: 'warning' as const, engine: 'custom' },
-      metadata: { enabled: false, severity: 'info' as const, engine: 'schema' },
+      metadata: { enabled: false, severity: 'info' as const, engine: 'records' },
     },
     performance: {
       maxConcurrent: 10,
@@ -264,8 +264,3 @@ export const DEFAULT_ENGINE_VALIDATION_SETTINGS_R5: EngineValidationSettings = {
   cacheConfig: DEFAULT_CACHE_CONFIG,
   validationStrictness: 'standard',
 };
-
-/** @deprecated Use DEFAULT_ENGINE_VALIDATION_SETTINGS_R4. */
-export const DEFAULT_VALIDATION_SETTINGS_R4 = DEFAULT_ENGINE_VALIDATION_SETTINGS_R4;
-/** @deprecated Use DEFAULT_ENGINE_VALIDATION_SETTINGS_R5. */
-export const DEFAULT_VALIDATION_SETTINGS_R5 = DEFAULT_ENGINE_VALIDATION_SETTINGS_R5;

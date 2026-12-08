@@ -38,6 +38,8 @@ import { findInlinedResourceConstraints } from '../../validators/inlined-resourc
 import type { StructureDefinitionLoader } from '../structure-definition-loader.js';
 import type { ProfileDatePolicyValidator } from '../../validators/profile-date-policy.js';
 import { observeLiveConformanceInput } from '../profile-conformance-reuse.js';
+import type { SupportingResourceRegistry } from '../supporting-resource-registry.js';
+import { validateImplementationGuideDependsOn } from '../implementation-guide-conformance.js';
 
 // ============================================================================
 // Types
@@ -79,6 +81,7 @@ export class ProfileExecutor {
     private readonly datePolicy?: ProfileDatePolicyValidator,
     private readonly profileLoader?: Pick<StructureDefinitionLoader, 'loadReferencedProfile'>,
     private readonly supplements: readonly ProfileSupplement[] = [],
+    private readonly supportingResources?: SupportingResourceRegistry,
   ) {
     this.extensionValidator = extensionValidator;
     this.profileSlicingValidation = new ProfileSlicingValidation(slicingValidator);
@@ -119,6 +122,9 @@ export class ProfileExecutor {
       const { resource, profileUrl, fhirVersion, strictMode, getValueAtPath, referenceResolver, enclosingBundle } = context;
       if (this.datePolicy || this.supplements.length) observeLiveConformanceInput();
       issues.push(...this.datePolicy?.validate(resource, profileUrl, fhirVersion, enclosingBundle) ?? []);
+      if (context.resourceType === 'ImplementationGuide') {
+        issues.push(...validateImplementationGuideDependsOn(resource, this.supportingResources, profileUrl));
+      }
       const structureDef = profileForConcreteResource(context.structureDef, context.resourceType, fhirVersion);
       const effectiveContext = structureDef === context.structureDef ? context : { ...context, structureDef };
       const editionIssue = profileVersionAliasIssue(structureDef, profileUrl, fhirVersion, context.resourceType);

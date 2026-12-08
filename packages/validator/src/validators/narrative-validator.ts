@@ -73,7 +73,7 @@ export class NarrativeValidator {
                         code: 'narrative-missing-lang',
                         path: resourceType,
                         resourceType,
-                        customMessage: `Resource has a language, but the XHTML does not have an lang or an xml:lang tag (needs both - see https://www.w3.org/TR/i18n-html-tech-lang/#langvalues)`,
+                        customMessage: `Resource has a language, but the XHTML does not have a lang or an xml:lang tag (needs both - see https://www.w3.org/TR/i18n-html-tech-lang/#langvalues)`,
                         severityOverride: 'warning',
                     }));
                 } else {

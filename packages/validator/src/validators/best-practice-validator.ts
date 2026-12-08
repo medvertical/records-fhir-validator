@@ -2,7 +2,7 @@
  * Informational best-practice recommendations that mirror HAPI/Java advice.
  */
 
-import type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
+import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/index.js';
 import { applyBestPracticeSeverity } from '../strictness/best-practice-severity.js';
 

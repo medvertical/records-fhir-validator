@@ -1,7 +1,6 @@
-import type { AxiosInstance } from 'axios';
 import type { ReferenceCircuitBreaker } from './reference-circuit-breaker.js';
 import type { ReferenceCheckCache } from './reference-check-cache.js';
-import type { ResolvedBatchCheckConfig } from './reference-http-client.js';
+import type { ReferenceHttpClient, ResolvedBatchCheckConfig } from './reference-http-client.js';
 import type { ParsedReferenceCheck, ReferenceExistenceCheck } from './reference-batch-types.js';
 import { asSummaryUrl, buildReferenceProbeUrl, extractUrlHost } from './reference-probe-url.js';
 import { classifyReferenceRequestFailure } from './reference-request-failure.js';
@@ -10,7 +9,7 @@ interface ReferenceProbeOptions extends ParsedReferenceCheck {
   cache: ReferenceCheckCache;
   circuitBreaker: ReferenceCircuitBreaker;
   config: ResolvedBatchCheckConfig;
-  httpClient: AxiosInstance;
+  httpClient: ReferenceHttpClient;
 }
 
 export async function executeReferenceProbe({

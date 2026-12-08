@@ -1,6 +1,6 @@
 import { rm } from 'node:fs/promises';
 import { describe, expect, it, vi } from 'vitest';
-import { DEFAULT_VALIDATION_SETTINGS_R4 } from '@records-fhir/validation-types';
+import { DEFAULT_ENGINE_VALIDATION_SETTINGS_R4 as DEFAULT_VALIDATION_SETTINGS_R4 } from '@records-fhir/validation-types';
 import { setProfileSource } from '../../persistence/profile-source.js';
 import { RecordsValidator } from '../validator-engine.js';
 import type { StructureDefinition, ElementDefinition } from '../structure-definition-types.js';

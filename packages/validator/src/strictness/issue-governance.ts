@@ -1,6 +1,6 @@
 import type {
   ValidationIssue,
-  ValidationSettings,
+  EngineValidationSettings as ValidationSettings,
   ValidationSeverity,
 } from '@records-fhir/validation-types';
 import { applyAdvisorRules, type AdvisorRule } from '../advisor/index.js';

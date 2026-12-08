@@ -5,6 +5,7 @@ import { profileCanonicalMetadata } from '../utils/sensitive-logging-metadata.js
 import { transformedPreparedProfileDefinition } from './prepared-profile-definitions.js';
 
 const VITAL_SIGNS_PROFILE = 'http://hl7.org/fhir/StructureDefinition/vitalsigns';
+const R4_VITAL_SIGNS_UNITS_VALUESET = 'http://hl7.org/fhir/ValueSet/ucum-vitals-common|4.0.1';
 
 /**
  * The reference validator's correction of vs-1 (StructureDefinitionHacker),
@@ -27,8 +28,8 @@ export function sanitizeProfile(sd: StructureDefinition): StructureDefinition {
   if (elements !== sd.snapshot.element) sd = { ...sd, snapshot: { ...sd.snapshot, element: elements } };
 
   const vitalSigns = isVitalSignsProfileFamily(sd);
-  const snapshot = patchConstraints(elements, vitalSigns);
-  const differential = patchConstraints(sd.differential?.element ?? [], vitalSigns);
+  const snapshot = patchVitalSignsAndConstraints(elements, vitalSigns);
+  const differential = patchVitalSignsAndConstraints(sd.differential?.element ?? [], vitalSigns);
   const patched = snapshot.patched || differential.patched;
   if (snapshot.elements !== elements) sd = { ...sd, snapshot: { ...sd.snapshot, element: snapshot.elements } };
   if (sd.differential?.element && differential.elements !== sd.differential.element)
@@ -53,24 +54,51 @@ function patchedExpression(constraint: Constraint, vitalSigns: boolean): string 
     ? VITAL_SIGNS_VS_1 : undefined;
 }
 
-function patchConstraints(elements: ElementDefinition[], vitalSigns: boolean) {
+/**
+ * R4.0.1 vital-signs profiles published `Observation.component.value[x]` with
+ * a `required` binding to `ucum-vitals-common|4.0.1` even though the choice
+ * type allows CodeableConcept and non-listed UCUM units (corrected in R5 by
+ * slicing `valueQuantity`). The HL7 reference validator treats this R4.0.1
+ * binding as `extensible` (warning) rather than `required` (error).
+ */
+function shouldRelaxR4VitalSignsUnitsBinding(element: ElementDefinition, vitalSigns: boolean): boolean {
+  return vitalSigns
+    && element.path === 'Observation.component.value[x]'
+    && element.binding?.strength === 'required'
+    && element.binding.valueSet === R4_VITAL_SIGNS_UNITS_VALUESET;
+}
+
+function patchVitalSignsAndConstraints(elements: ElementDefinition[], vitalSigns: boolean) {
   let result = elements;
   let patched = false;
   for (const [index, element] of elements.entries()) {
-    if (!element.constraint) continue;
-    let constraints = element.constraint;
-    for (const [position, constraint] of element.constraint.entries()) {
-      const expression = patchedExpression(constraint, vitalSigns);
-      if (expression === undefined) continue;
-      patched = true;
-      if (Object.isFrozen(constraint)) {
-        if (constraints === element.constraint) constraints = [...constraints];
-        constraints[position] = { ...constraint, expression };
-      } else constraint.expression = expression;
+    let updatedElement = element;
+    if (element.constraint) {
+      let constraints = element.constraint;
+      for (const [position, constraint] of element.constraint.entries()) {
+        const expression = patchedExpression(constraint, vitalSigns);
+        if (expression === undefined) continue;
+        patched = true;
+        if (Object.isFrozen(constraint)) {
+          if (constraints === element.constraint) constraints = [...constraints];
+          constraints[position] = { ...constraint, expression };
+        } else constraint.expression = expression;
+      }
+      if (constraints !== element.constraint) {
+        updatedElement = { ...updatedElement, constraint: constraints };
+      }
     }
-    if (constraints !== element.constraint) {
+    if (shouldRelaxR4VitalSignsUnitsBinding(element, vitalSigns) && element.binding) {
+      patched = true;
+      if (Object.isFrozen(element.binding) || Object.isFrozen(updatedElement)) {
+        updatedElement = { ...updatedElement, binding: { ...element.binding, strength: 'extensible' } };
+      } else {
+        element.binding.strength = 'extensible';
+      }
+    }
+    if (updatedElement !== element) {
       if (result === elements) result = [...elements];
-      result[index] = { ...element, constraint: constraints };
+      result[index] = updatedElement;
     }
   }
   return { elements: result, patched };

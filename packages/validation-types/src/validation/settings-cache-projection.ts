@@ -40,9 +40,6 @@ export function buildSecretFreeEngineSettingsCacheProjection(settings: EngineVal
   };
 }
 
-/** @deprecated Use buildSecretFreeEngineSettingsCacheProjection (or platform projection in Records). */
-export const buildSecretFreeValidationSettingsCacheProjection = buildSecretFreeEngineSettingsCacheProjection;
-
 export function buildNormalizedEngineAspectProjection(settings: EngineValidationSettings) {
   return {
     structural: normalizeAspect(settings.aspects?.structural, true, 'error'),
@@ -54,9 +51,6 @@ export function buildNormalizedEngineAspectProjection(settings: EngineValidation
     metadata: normalizeAspect(settings.aspects?.metadata, true, 'info'),
   };
 }
-
-/** @deprecated Use buildNormalizedEngineAspectProjection. */
-export const buildNormalizedAspectProjection = buildNormalizedEngineAspectProjection;
 
 export function normalizeAspect(
   aspect: { enabled?: boolean; severity?: string; engine?: string } | undefined,
@@ -184,9 +178,6 @@ export function buildNormalizedEnginePackageDownloadProjection(
     autoDownload: config.autoDownload,
   };
 }
-
-/** @deprecated Use buildNormalizedEnginePackageDownloadProjection. */
-export const buildNormalizedPackageDownloadProjection = buildNormalizedEnginePackageDownloadProjection;
 
 export function buildNormalizedAdvisorRuleProjection(
   settings: Pick<EngineValidationSettings, 'advisorRules'>,

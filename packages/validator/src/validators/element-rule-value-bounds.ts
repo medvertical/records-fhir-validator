@@ -1,5 +1,7 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/index.js';
+import { numberSource } from '../input/number-source.js';
+import { observeLiveConformanceInput } from '../core/profile-conformance-reuse.js';
 
 export function validateElementValueBounds(
   value: unknown,
@@ -8,39 +10,27 @@ export function validateElementValueBounds(
   profileUrl?: string
 ): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
-  const minValueKeys = Object.keys(elementAny).filter((key) => key.startsWith('minValue'));
-  for (const minValueKey of minValueKeys) {
-    const minimum = elementAny[minValueKey];
-    const comparison = compareOrderedValues(value, minimum, minValueKey, 'min');
-    if (comparison !== undefined && comparison < 0) {
-      issues.push(createValidationIssue({
-        code: isRelativeDurationConstraint(value, minimum, minValueKey) ?
-          'profile-min-value-duration-violation' :
-          'profile-min-value-violation',
-        path,
-        resourceType: 'Unknown',
-        profile: profileUrl,
-        customMessage: `Value ${formatValue(value)} is less than minimum ${formatValue(minimum)}`,
-        severityOverride: 'error',
-      }));
-    }
-  }
+  const specs = [
+    ['min', 'minValue', 'profile-min-value-duration-violation', 'profile-min-value-violation', 'less than minimum'],
+    ['max', 'maxValue', 'profile-max-value-duration-violation', 'profile-max-value-violation', 'greater than maximum'],
+  ] as const;
 
-  const maxValueKeys = Object.keys(elementAny).filter((key) => key.startsWith('maxValue'));
-  for (const maxValueKey of maxValueKeys) {
-    const maximum = elementAny[maxValueKey];
-    const comparison = compareOrderedValues(value, maximum, maxValueKey, 'max');
-    if (comparison !== undefined && comparison > 0) {
-      issues.push(createValidationIssue({
-        code: isRelativeDurationConstraint(value, maximum, maxValueKey) ?
-          'profile-max-value-duration-violation' :
-          'profile-max-value-violation',
-        path,
-        resourceType: 'Unknown',
-        profile: profileUrl,
-        customMessage: `Value ${formatValue(value)} is greater than maximum ${formatValue(maximum)}`,
-        severityOverride: 'error',
-      }));
+  const keys = Object.keys(elementAny);
+  for (const [direction, prefix, durationCode, valueCode, relation] of specs) {
+    for (const key of keys) {
+      if (!key.startsWith(prefix)) continue;
+      const bound = elementAny[key];
+      const comparison = compareOrderedValues(value, bound, key, direction);
+      if (comparison !== undefined && (direction === 'min' ? comparison < 0 : comparison > 0)) {
+        issues.push(createValidationIssue({
+          code: isRelativeDurationConstraint(value, bound, key) ? durationCode : valueCode,
+          path,
+          resourceType: 'Unknown',
+          profile: profileUrl,
+          customMessage: `Value ${formatValue(value)} is ${relation} ${formatValue(bound)}`,
+          severityOverride: 'error',
+        }));
+      }
     }
   }
 
@@ -85,6 +75,18 @@ function compareOrderedValues(
       return undefined;
     }
 
+    // Use exact lexical decimal comparison when both quantities share the same
+    // unit (no UCUM rescaling needed) and at least one carries a raw lexeme.
+    if (actualQuantityComparable === boundQuantityComparable
+      && typeof actual.value === 'number' && typeof bound.value === 'number') {
+      const actualLex = numberSource(actual, 'value', actual.value);
+      const boundLex = numberSource(bound, 'value', bound.value);
+      if (actualLex !== undefined || boundLex !== undefined) {
+        const exact = compareExactDecimalLexemes(actualLex ?? String(actual.value), boundLex ?? String(bound.value));
+        if (exact !== undefined) return exact;
+      }
+    }
+
     if (actualQuantityComparable < boundQuantityComparable) return -1;
     if (actualQuantityComparable > boundQuantityComparable) return 1;
     return 0;
@@ -97,9 +99,50 @@ function compareOrderedValues(
     return undefined;
   }
 
+  if (actualComparable === boundComparable && typeof actual === 'string' && typeof bound === 'string') {
+    const exact = compareExactDecimalLexemes(actual, bound);
+    if (exact !== undefined) return exact;
+  }
+
   if (actualComparable < boundComparable) return -1;
   if (actualComparable > boundComparable) return 1;
   return 0;
+}
+
+/**
+ * Exact arbitrary-precision comparison of two FHIR decimal lexemes
+ * (including scientific notation like `1.000000000000000001e+18`).
+ * Returns `-1`, `0`, `1`, or `undefined` if either input is not a valid decimal.
+ */
+export function compareExactDecimalLexemes(left: string, right: string): -1 | 0 | 1 | undefined {
+  const parsedLeft = parseDecimalToScaledBigInt(left);
+  const parsedRight = parseDecimalToScaledBigInt(right);
+  if (!parsedLeft || !parsedRight) return undefined;
+
+  const minExp = Math.min(parsedLeft.exp, parsedRight.exp);
+  const leftShift = parsedLeft.exp - minExp;
+  const rightShift = parsedRight.exp - minExp;
+  // Guard against adversarial huge exponents (e.g. 1e+99999999)
+  if (leftShift > 10_000 || rightShift > 10_000) return undefined;
+
+  const scaledLeft = parsedLeft.coeff * (10n ** BigInt(leftShift));
+  const scaledRight = parsedRight.coeff * (10n ** BigInt(rightShift));
+  if (scaledLeft < scaledRight) return -1;
+  if (scaledLeft > scaledRight) return 1;
+  return 0;
+}
+
+function parseDecimalToScaledBigInt(raw: string): { coeff: bigint; exp: number } | undefined {
+  const trimmed = raw.trim();
+  const match = /^([+-])?(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(trimmed);
+  if (!match) return undefined;
+  const [, sign, intPart, fracPart = '', expPart = '0'] = match;
+  const exp = Number.parseInt(expPart, 10);
+  if (!Number.isSafeInteger(exp)) return undefined;
+  const digits = `${intPart}${fracPart}`.replace(/^0+/, '') || '0';
+  if (digits === '0') return { coeff: 0n, exp: 0 };
+  const coeff = BigInt(sign === '-' ? `-${digits}` : digits);
+  return { coeff, exp: exp - fracPart.length };
 }
 
 function isRelativeDurationConstraint(
@@ -139,39 +182,25 @@ function addDurationToDate(
   const amount = duration.value * sign;
 
   switch (code) {
-    case 'a':
-    case 'year':
-    case 'years':
+    case 'a': case 'year': case 'years':
       result.setFullYear(result.getFullYear() + amount);
       return result;
-    case 'mo':
-    case 'month':
-    case 'months':
+    case 'mo': case 'month': case 'months':
       result.setMonth(result.getMonth() + amount);
       return result;
-    case 'wk':
-    case 'week':
-    case 'weeks':
+    case 'wk': case 'week': case 'weeks':
       result.setDate(result.getDate() + amount * 7);
       return result;
-    case 'd':
-    case 'day':
-    case 'days':
+    case 'd': case 'day': case 'days':
       result.setDate(result.getDate() + amount);
       return result;
-    case 'h':
-    case 'hour':
-    case 'hours':
+    case 'h': case 'hour': case 'hours':
       result.setHours(result.getHours() + amount);
       return result;
-    case 'min':
-    case 'minute':
-    case 'minutes':
+    case 'min': case 'minute': case 'minutes':
       result.setMinutes(result.getMinutes() + amount);
       return result;
-    case 's':
-    case 'second':
-    case 'seconds':
+    case 's': case 'second': case 'seconds':
       result.setSeconds(result.getSeconds() + amount);
       return result;
     default:
@@ -296,4 +325,3 @@ function formatValue(value: unknown): string {
     return String(value);
   }
 }
-import { observeLiveConformanceInput } from '../core/profile-conformance-reuse.js';

@@ -35,6 +35,11 @@ export async function validateDeepLocalCodings(
 ): Promise<ValidationIssue[]> {
   const issues: ValidationIssue[] = [];
   const seen = new Set(existingIssues.map((issue) => `${issue.code}|${issue.path}`));
+  const canonicalMismatchPaths = new Set(
+    existingIssues
+      .filter((issue) => issue.code === 'terminology-code-system-canonical-mismatch' && typeof issue.path === 'string')
+      .map((issue) => issue.path),
+  );
   const root = resourceTypeOf(resource);
   const visited = new WeakSet<object>();
 
@@ -62,6 +67,7 @@ export async function validateDeepLocalCodings(
       ? await metaCodingSystemIssues(value, path, fhirVersion, valuesetValidator.getDefinitionLookup?.())
       : isDeepCodingPath(path) ? [relativeCodingSystemIssue(value, path)].filter(issue => issue !== null) : [];
     for (const issue of systemIssues) {
+      if (issue.code === 'terminology-codesystem-undefined' && canonicalMismatchPaths.has(issue.path)) continue;
       const key = `${issue.code}|${issue.path}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -75,6 +81,7 @@ export async function validateDeepLocalCodings(
         localIssues = localIssues.filter((issue) => issue.code !== 'terminology-codesystem-unresolvable');
       }
       for (const issue of localIssues) {
+        if (issue.code === 'terminology-codesystem-undefined' && canonicalMismatchPaths.has(issue.path)) continue;
         const key = `${issue.code}|${issue.path}`;
         if (seen.has(key)) continue;
         seen.add(key);

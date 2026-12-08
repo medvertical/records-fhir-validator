@@ -1,10 +1,10 @@
 import { BoundedLruCache } from '../../cache/bounded-lru-cache.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
-import { validateCapabilityStatementSearchParams } from '../../validators/capability-statement-rules.js';
-import { validateSearchParameter } from '../../validators/search-parameter-validator.js';
 import { validateAdditionalResourceDefinition } from './additional-resource-definition-rule.js';
-import { validateCanonicalTargetProfiles } from '../../validators/sd-meta-rules.js';
-import { validateSdContentReferenceProfiles } from '../../validators/content-reference-profile-validator.js';
+import {
+  validateSpecializedConformanceResources,
+  validateStructureDefinitionMetaRules,
+} from './structural-conformance-resource-rules.js';
 import type { LaunchContextMap } from '../../validators/questionnaire-sdc-expressions.js';
 import { mergeChoiceTypeIssues, validateChoiceTypeProperties } from '../../validators/choice-type-property-validator.js';
 import type { TerminologyResolutionConfig } from '../../validators/valueset-validator.js';
@@ -158,9 +158,11 @@ export class StructuralValidationPipeline {
       ));
     }
 
-    resultIssues.push(...await this.validateCompliesWith(resource, fhirVersion || 'R4'));
-    resultIssues.push(...await validateCapabilityStatementSearchParams(resource, fhirVersion || 'R4'));
-    resultIssues.push(...await validateSearchParameter(resource, fhirVersion || 'R4', this.sdLoader));
+    const ver = fhirVersion || 'R4';
+    resultIssues.push(
+      ...await this.validateCompliesWith(resource, ver),
+      ...await validateSpecializedConformanceResources(resource, ver, this.sdLoader),
+    );
     return resultIssues;
   }
 
@@ -203,18 +205,14 @@ export class StructuralValidationPipeline {
     );
   }
 
-  async validateCompliesWith(
-    resource: unknown,
-    fhirVersion: 'R4' | 'R5' | 'R6' = 'R4',
-  ): Promise<ValidationIssue[]> {
+  async validateCompliesWith(resource: unknown, fhirVersion: 'R4' | 'R5' | 'R6' = 'R4'): Promise<ValidationIssue[]> {
     if (!isObjectRecord(resource) || resource.resourceType !== 'StructureDefinition') return [];
     const sd = resource as unknown as StructureDefinition;
-    const [compliesWith, canonicalTargets, crpIssues] = await Promise.all([
+    const [compliesWith, metaRuleIssues] = await Promise.all([
       this.validators.compliesWith.validate(resource, fhirVersion),
-      validateCanonicalTargetProfiles(sd, fhirVersion, this.sdLoader),
-      validateSdContentReferenceProfiles(sd, fhirVersion, this.sdLoader),
+      validateStructureDefinitionMetaRules(sd, fhirVersion, this.sdLoader),
     ]);
-    return [...compliesWith, ...canonicalTargets, ...crpIssues];
+    return [...compliesWith, ...metaRuleIssues];
   }
 
   private normalizeValidationInput(

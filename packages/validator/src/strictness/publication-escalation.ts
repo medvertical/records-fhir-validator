@@ -39,10 +39,19 @@ function isBestPracticeIssue(issue: ValidationIssue): boolean {
     || (Array.isArray(issue.tags) && issue.tags.includes('best-practice'));
 }
 
+function isPublicationAdvisory(issue: ValidationIssue): boolean {
+  const details = issue.details && typeof issue.details === 'object' && !Array.isArray(issue.details)
+    ? issue.details as Record<string, unknown>
+    : undefined;
+  return details?.publicationAdvisory === true;
+}
+
 function escalatedSeverity(issue: ValidationIssue): ValidationSeverity | undefined {
   switch (issue.severity) {
     case 'warning':
-      return 'error';
+      // Publication-specific SHOULD advisories (e.g. ShareableMeasure) are already
+      // emitted specifically for `forPublication` mode at warning severity.
+      return isPublicationAdvisory(issue) ? undefined : 'error';
     case 'info':
     case 'information':
       return isBestPracticeIssue(issue) ? 'warning' : undefined;

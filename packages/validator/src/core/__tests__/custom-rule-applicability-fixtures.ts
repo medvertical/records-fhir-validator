@@ -1,7 +1,7 @@
 import { vi } from 'vitest';
 import { CustomRuleExecutor } from '../executors/custom-rule-executor.js';
 import type { StructureDefinition } from '../structure-definition-types.js';
-import type { ValidationSettings } from '@records-fhir/validation-types';
+import type { EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 
 export const base = 'http://hl7.org/fhir/StructureDefinition/';
 export const custom = 'https://profiles.example.test/Patient';

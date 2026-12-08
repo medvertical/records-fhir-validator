@@ -1,11 +1,18 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { withoutSupersededSliceMinimums } from './bundle-document-context.js';
 import { BatchValidationAbortedError } from './batch-validator.js';
-import { imposedProfilesBeside, mandatedProfileAdditions, mandatedProfileBeside } from './mandated-profile-pass.js';
+import {
+  imposedProfilesBeside,
+  isBaseResourceStructureDefinition,
+  mandatedProfileAdditions,
+  mandatedProfileBeside,
+} from './mandated-profile-pass.js';
 import type { AspectResult, ValidateOneFn } from './multi-aspect-types.js';
 import type { StructureDefinition } from './structure-definition-types.js';
 import { applyProfilePinToCanonical } from '../package/canonical-pin-context.js';
 import { resolveValueSetPackageDirectories } from '../validators/valueset-package-resource-access.js';
+import { getImplementationGuideGlobalProfiles } from './implementation-guide-conformance.js';
+import type { SupportingResourceRegistry } from './supporting-resource-registry.js';
 
 /**
  * The multi-aspect side of the mandated-profile pass; see
@@ -23,17 +30,24 @@ export async function appendMandatedProfileValidationResults(
   shouldStop: (() => boolean) | undefined,
   containingResource?: Record<string, unknown>,
   appliedStructureDef?: Pick<StructureDefinition, 'url' | 'version' | 'extension'>,
+  supportingResources?: SupportingResourceRegistry,
 ): Promise<void> {
   // An imposed canonical resolves as the imposing IG was published against
   // it: CH Lab Report imposes EU Laboratory's result profile in 0.1.1, whose
   // component value slicing is open, not in the newest installed release.
   const imposed = await Promise.all(imposedProfilesBeside(appliedStructureDef, appliedProfileUrl).map(url =>
     applyProfilePinToCanonical(resolveValueSetPackageDirectories(), appliedStructureDef ?? {}, url, fhirVersion)));
-  const besideProfiles = new Set([mandatedProfileBeside(resource, appliedProfileUrl), ...imposed]
+  const appliedBase = (appliedProfileUrl ?? '').split('|')[0];
+  const igGlobals = typeof resource.resourceType === 'string'
+    ? getImplementationGuideGlobalProfiles(resource.resourceType, supportingResources)
+      .filter(url => url.split('|')[0] !== appliedBase)
+    : [];
+  const besideProfiles = new Set([mandatedProfileBeside(resource, appliedProfileUrl), ...imposed, ...igGlobals]
     .filter((url): url is string => Boolean(url)));
+  const includeTerminologyBindings = isBaseResourceStructureDefinition(appliedStructureDef, resource.resourceType);
   for (const profileUrl of besideProfiles) {
     await appendBesideProfileResults(profileUrl, resource, fhirVersion, recursionDepth, validateOne,
-      collectedAspects, enclosingBundle, shouldStop, containingResource);
+      collectedAspects, enclosingBundle, shouldStop, containingResource, includeTerminologyBindings);
   }
 }
 
@@ -47,6 +61,7 @@ async function appendBesideProfileResults(
   enclosingBundle: Record<string, unknown> | undefined,
   shouldStop: (() => boolean) | undefined,
   containingResource?: Record<string, unknown>,
+  includeTerminologyBindings = false,
 ): Promise<void> {
   if (shouldStop?.()) throw new BatchValidationAbortedError();
   const mandated = await validateOne(
@@ -63,9 +78,10 @@ async function appendBesideProfileResults(
 
   const alreadyReported = collectedAspects.flatMap(aspect => aspect.issues);
   const alreadyRecorded = collectedAspects.flatMap(aspect => aspect.evidenceIssues ?? aspect.issues);
+  const additionOptions = includeTerminologyBindings ? { includeTerminologyBindings: true } : undefined;
   for (const aspect of mandated.aspects) {
-    const additions = mandatedProfileAdditions(alreadyReported, withoutSupersededSliceMinimums(aspect.issues, alreadyReported), mandatedProfileUrl);
-    const evidence = mandatedProfileAdditions(alreadyRecorded, withoutSupersededSliceMinimums(aspect.evidenceIssues ?? aspect.issues, alreadyRecorded), mandatedProfileUrl);
+    const additions = mandatedProfileAdditions(alreadyReported, withoutSupersededSliceMinimums(aspect.issues, alreadyReported), mandatedProfileUrl, additionOptions);
+    const evidence = mandatedProfileAdditions(alreadyRecorded, withoutSupersededSliceMinimums(aspect.evidenceIssues ?? aspect.issues, alreadyRecorded), mandatedProfileUrl, additionOptions);
     if (additions.length === 0 && evidence.length === 0) continue;
     alreadyReported.push(...additions);
     alreadyRecorded.push(...evidence);

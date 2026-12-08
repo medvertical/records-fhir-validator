@@ -1,4 +1,5 @@
 import type { ElementDefinition, StructureDefinition } from '../structure-definition-types.js';
+import { getCompiledProfilePlan } from '../compiled-profile-plan.js';
 import { extractFixedValue, extractPatternValue, matchesPattern, valuesMatch } from '../../validators/slice-utils.js';
 
 function elementRuleMatchesValue(elementDef: ElementDefinition, value: unknown): boolean {
@@ -19,14 +20,21 @@ export function shouldSkipRulesForSiblingSliceTarget(
   if (!elementDef.id?.includes(':')) return false;
   if (elementRuleMatchesValue(elementDef, value)) return false;
 
-  const siblingRuleElements = structureDef.snapshot?.element.filter(candidate =>
-    candidate !== elementDef &&
-    candidate.path === elementDef.path &&
-    candidate.id?.includes(':') &&
-    (extractFixedValue(candidate) !== undefined || extractPatternValue(candidate) !== undefined),
-  ) ?? [];
+  const plan = getCompiledProfilePlan(structureDef);
+  const pathElements = plan.hasSnapshot ? plan.elementsListByPath.get(elementDef.path) : undefined;
+  if (!pathElements) return false;
 
-  return siblingRuleElements.some(candidate => elementRuleMatchesValue(candidate, value));
+  for (const candidate of pathElements) {
+    if (
+      candidate !== elementDef &&
+      candidate.id?.includes(':') &&
+      (extractFixedValue(candidate) !== undefined || extractPatternValue(candidate) !== undefined) &&
+      elementRuleMatchesValue(candidate, value)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function hasElementDefinitionRules(elementDef: ElementDefinition): boolean {

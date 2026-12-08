@@ -4,6 +4,12 @@ import { logger } from '../logger.js';
 import { buildQuestionnaireAnswerMap } from './questionnaire-enable-when.js';
 import { validateEnableWhenTargets } from './questionnaire-enable-when-targets.js';
 import { validateQuestionnaireItems } from './questionnaire-item-validator.js';
+import { validateQuestionnaireDerivation } from './questionnaire-derivation-validator.js';
+import type { QuestionnaireLookup } from './questionnaire-derivation-context.js';
+import {
+    validateQuestionnaireItemCodingsAndControls,
+    validateQuestionnaireResponseCodingSystems,
+} from './questionnaire-coding-hygiene.js';
 import { validateAuthoredWithinEffectivePeriod } from './questionnaire-response-period.js';
 import { validateResponseItemPlacement } from './questionnaire-response-placement.js';
 import { validateQuestionnaireSdcConstraints } from './questionnaire-sdc-validator.js';
@@ -31,6 +37,7 @@ export interface QuestionnaireValidationOptions {
     warnOnUnresolvedQuestionnaireReference?: boolean;
     launchContext?: LaunchContextMap;
     fhirVersion?: 'R4' | 'R5' | 'R6';
+    resolveQuestionnaire?: QuestionnaireLookup;
 }
 
 export class QuestionnaireValidator {
@@ -48,7 +55,9 @@ export class QuestionnaireValidator {
 
         const rt = resourceRecord.resourceType;
         if (rt === 'Questionnaire') {
-            issues.push(...this.validateQuestionnaire(resourceRecord, 'Questionnaire', fhirVersion));
+            issues.push(...this.validateQuestionnaire(
+                resourceRecord, 'Questionnaire', fhirVersion, options.resolveQuestionnaire,
+            ));
         } else if (rt === 'QuestionnaireResponse') {
             let q = isQuestionnaire(contextQuestionnaire) ? contextQuestionnaire : undefined;
             if (!q && typeof resourceRecord.questionnaire === 'string' && resourceRecord.questionnaire.startsWith('#')) {
@@ -67,7 +76,9 @@ export class QuestionnaireValidator {
                 const c = resourceRecord.contained[i];
                 const cPath = `${rt}.contained[${i}]`;
                 if (isQuestionnaire(c)) {
-                    issues.push(...this.validateQuestionnaire(c, cPath, fhirVersion));
+                    issues.push(...this.validateQuestionnaire(
+                        c, cPath, fhirVersion, options.resolveQuestionnaire,
+                    ));
                 }
             }
         }
@@ -79,6 +90,7 @@ export class QuestionnaireValidator {
         questionnaire: unknown,
         basePath: string = 'Questionnaire',
         fhirVersion: 'R4' | 'R5' | 'R6' = 'R4',
+        resolveQuestionnaire?: QuestionnaireLookup,
     ): ValidationIssue[] {
         const issues: ValidationIssue[] = [];
 
@@ -124,7 +136,18 @@ export class QuestionnaireValidator {
                 fhirVersion,
             ));
             issues.push(...validateEnableWhenTargets(questionnaireRecord.item, `${basePath}.item`));
+            issues.push(...validateQuestionnaireItemCodingsAndControls(
+                questionnaireRecord.item,
+                `${basePath}.item`,
+                this.cache,
+            ));
         }
+
+        issues.push(...validateQuestionnaireDerivation(
+            questionnaireRecord,
+            basePath,
+            resolveQuestionnaire,
+        ));
 
         return issues;
     }
@@ -192,6 +215,10 @@ export class QuestionnaireValidator {
                     responseRecord.item,
                     'QuestionnaireResponse.item',
                 ));
+                issues.push(...validateQuestionnaireResponseCodingSystems(
+                    responseRecord.item,
+                    'QuestionnaireResponse.item',
+                ));
             }
             return issues;
         }
@@ -215,6 +242,10 @@ export class QuestionnaireValidator {
                 questionMap,
                 'QuestionnaireResponse.item',
                 this.cache,
+            ));
+            issues.push(...validateQuestionnaireResponseCodingSystems(
+                responseItems,
+                'QuestionnaireResponse.item',
             ));
         }
 

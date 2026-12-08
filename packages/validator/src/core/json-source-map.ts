@@ -68,6 +68,11 @@ export class JsonSourceMap {
     get size(): number {
         return this.ranges.size;
     }
+
+    /** Iterate over all mapped slash-separated paths and their source ranges. */
+    entries(): IterableIterator<[string, SourceRange]> {
+        return this.ranges.entries();
+    }
 }
 
 /**

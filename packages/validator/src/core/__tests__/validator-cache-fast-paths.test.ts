@@ -2,7 +2,10 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_VALIDATION_SETTINGS_R4, createDefaultValidationSettings } from '@records-fhir/validation-types';
+import {
+  DEFAULT_ENGINE_VALIDATION_SETTINGS_R4 as DEFAULT_VALIDATION_SETTINGS_R4,
+  createDefaultEngineValidationSettings as createDefaultValidationSettings,
+} from '@records-fhir/validation-types';
 import { logger } from '../../logger.js';
 import { setProfileSource, type ProfileSource } from '../../persistence/index.js';
 import { recordProfilePackageProvenance } from '../../package/canonical-pin-provenance.js';

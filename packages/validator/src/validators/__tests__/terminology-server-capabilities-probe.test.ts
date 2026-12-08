@@ -3,6 +3,9 @@ import { setTerminologyHttpTransport } from '../terminology-http-transport.js';
 import {
   clearTerminologyServerCapabilitiesCache,
   getCachedTerminologyServerCapabilities,
+  isTerminologyServerBatchSupported,
+  isTerminologyServerBatchUnsupported,
+  markTerminologyServerBatchUnsupported,
   probeAndApplyServerCapabilities,
   probeTerminologyServerCapabilities,
 } from '../terminology-server-capabilities-probe.js';
@@ -91,7 +94,7 @@ describe('terminology-server-capabilities-probe', () => {
     expect(probed.snomedEditions).toEqual([]);
   });
 
-  it('skips probing when descriptor already declares fhirVersions and snomedEditions', async () => {
+  it('skips probing when descriptor already declares fhirVersions, snomedEditions, and supportsBatch', async () => {
     let getCalls = 0;
     setTerminologyHttpTransport({
       async get() {
@@ -107,10 +110,42 @@ describe('terminology-server-capabilities-probe', () => {
       enabled: true,
       fhirVersions: ['R4'],
       snomedEditions: ['900000000000207008'],
+      capabilities: { supportsBatch: false },
     });
     expect(getCalls).toBe(0);
     expect(enriched.fhirVersions).toEqual(['R4']);
     expect(enriched.snomedEditions).toEqual(['900000000000207008']);
+    expect(enriched.capabilities?.supportsBatch).toBe(false);
+  });
+
+  it('probes and copies supportsBatch when fhirVersions and snomedEditions are set but supportsBatch is omitted', async () => {
+    setTerminologyHttpTransport({
+      async get(url) {
+        if (url.endsWith('/metadata')) {
+          return {
+            status: 200,
+            data: {
+              resourceType: 'CapabilityStatement',
+              fhirVersion: '4.0.1',
+              rest: [{ mode: 'server', interaction: [{ code: 'batch' }] }],
+            },
+          } as any;
+        }
+        throw new Error('404 Not Found');
+      },
+      post: () => { throw new Error('Unexpected POST'); },
+    });
+
+    const enriched = await probeAndApplyServerCapabilities({
+      id: 'preconfigured',
+      url: 'https://preconfigured.example.org/fhir',
+      enabled: true,
+      fhirVersions: ['R4'],
+      snomedEditions: ['900000000000207008'],
+    });
+    expect(enriched.fhirVersions).toEqual(['R4']);
+    expect(enriched.snomedEditions).toEqual(['900000000000207008']);
+    expect(enriched.capabilities?.supportsBatch).toBe(true);
   });
 
   it('wires probed SNOMED editions and notableSystems into runtime server routing', async () => {
@@ -168,5 +203,47 @@ describe('terminology-server-capabilities-probe', () => {
       'R4',
     );
     expect(loincOverride).toEqual({ url: serverUrl, auth: undefined });
+  });
+
+  it('detects CapabilityStatement rest[mode=server].interaction[code=batch] and honors negative caching', async () => {
+    setTerminologyHttpTransport({
+      async get(url) {
+        if (url === 'https://batch.example/fhir/metadata') {
+          return {
+            status: 200,
+            data: {
+              resourceType: 'CapabilityStatement',
+              fhirVersion: '4.0.1',
+              rest: [{ mode: 'server', interaction: [{ code: 'batch' }] }],
+            },
+          } as any;
+        }
+        if (url === 'https://client-only.example/fhir/metadata') {
+          return {
+            status: 200,
+            data: {
+              resourceType: 'CapabilityStatement',
+              fhirVersion: '4.0.1',
+              rest: [{ mode: 'client', interaction: [{ code: 'batch' }] }],
+            },
+          } as any;
+        }
+        throw new Error('404 Not Found');
+      },
+      post: () => { throw new Error('Unexpected POST'); },
+    });
+
+    const batchCaps = await probeTerminologyServerCapabilities({ serverUrl: 'https://batch.example/fhir' });
+    expect(batchCaps.supportsBatch).toBe(true);
+    expect(isTerminologyServerBatchSupported('https://batch.example/fhir')).toBe(true);
+
+    const clientCaps = await probeTerminologyServerCapabilities({ serverUrl: 'https://client-only.example/fhir' });
+    expect(clientCaps.supportsBatch).toBe(false);
+    expect(isTerminologyServerBatchSupported('https://client-only.example/fhir')).toBe(false);
+
+    markTerminologyServerBatchUnsupported('https://batch.example/fhir');
+    expect(isTerminologyServerBatchUnsupported('https://batch.example/fhir')).toBe(true);
+    expect(isTerminologyServerBatchSupported('https://batch.example/fhir')).toBe(false);
+    expect(getCachedTerminologyServerCapabilities('https://batch.example/fhir')?.supportsBatch).toBe(false);
   });
 });

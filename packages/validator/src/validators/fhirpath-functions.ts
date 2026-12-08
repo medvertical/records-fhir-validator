@@ -7,6 +7,7 @@ import type { ProfileConformanceLookup } from './sd-fhirpath-profile-conformance
 import { conformsTo } from './fhirpath-conforms-to.js';
 import { resolveWithHost } from './fhirpath-custom-resolve-function.js';
 import type { ReferenceResolver } from './slice-types.js';
+import type { StructureDefinition } from '../core/structure-definition-types.js';
 
 export { extensionFunction } from './fhirpath-custom-functions.js';
 
@@ -24,6 +25,8 @@ export interface FHIRPathContext {
     /** Conformance the validator established before evaluation, for conformsTo */
     profileConformance?: ProfileConformanceLookup;
     referenceResolver?: ReferenceResolver | null;
+    /** Active StructureDefinition when evaluating profile constraints (used by `slice()`). */
+    structureDef?: StructureDefinition;
 }
 
 export type FHIRPathBundleInput =
@@ -169,6 +172,7 @@ export function createFHIRPathContext(
     cache: ValueSetCache = new ValueSetCache(),
     profileConformance?: ProfileConformanceLookup,
     referenceResolver?: ReferenceResolver | null,
+    structureDef?: StructureDefinition,
 ): FHIRPathContext {
     const resourceMap = new Map<string, unknown>();
 
@@ -218,6 +222,7 @@ export function createFHIRPathContext(
         valueSetCache: cache,
         ...(profileConformance ? { profileConformance } : {}),
         ...(referenceResolver ? { referenceResolver } : {}),
+        ...(structureDef ? { structureDef } : {}),
     };
 }
 

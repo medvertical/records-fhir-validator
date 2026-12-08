@@ -1,35 +1,31 @@
 /**
  * Type Integrity Tests
- * 
- * Ensures that validation types can be properly serialized/deserialized
- * (DTO round-trip) and maintain type safety across boundaries.
- * 
- * Task 6.9: Type integrity (DTO serialization), no circular deps in CI
+ *
+ * Ensures that pure engine validation types serialize cleanly and maintain
+ * strict runtime validation across boundaries.
  */
 
 import { describe, it, expect } from 'vitest';
 import type {
   ValidationIssue,
-  ValidationResult,
-  ValidationSettings,
+  EngineValidationSettings,
+  EngineValidationSettingsUpdate,
   ValidationAspectConfig,
   ValidationAspect,
   ValidationSeverity,
-  ValidationProgress,
-  ValidationSettingsUpdate
-} from '../index';
+} from '../index.js';
 import {
-  createDefaultValidationSettings,
+  createDefaultEngineValidationSettings,
   normalizeValidationAspect,
   normalizeValidationSettings,
-} from '../index';
+} from '../index.js';
 import {
   normalizeProfileSourcesConfig,
-  safeParseSettings,
-  safeParseSettingsUpdate,
-} from '../settings-schema';
+  safeParseEngineSettings,
+  safeParseEngineSettingsUpdate,
+} from '../settings-schema.js';
 
-describe('Type Integrity - DTO Serialization', () => {
+describe('Type Integrity - Engine Serialization', () => {
   describe('ValidationIssue', () => {
     it('should serialize and deserialize ValidationIssue correctly', () => {
       const issue: ValidationIssue = {
@@ -39,14 +35,12 @@ describe('Type Integrity - DTO Serialization', () => {
         code: 'required-field-missing',
         message: 'Required field is missing',
         path: 'Patient.name',
-        timestamp: new Date('2024-01-01T00:00:00Z')
+        timestamp: new Date('2024-01-01T00:00:00Z'),
       };
 
-      // Serialize to JSON
       const json = JSON.stringify(issue);
       expect(json).toBeTruthy();
 
-      // Deserialize from JSON
       const deserialized = JSON.parse(json) as ValidationIssue;
       expect(deserialized.id).toBe('issue-001');
       expect(deserialized.aspect).toBe('structural');
@@ -54,7 +48,7 @@ describe('Type Integrity - DTO Serialization', () => {
       expect(deserialized.code).toBe('required-field-missing');
       expect(deserialized.message).toBe('Required field is missing');
       expect(deserialized.path).toBe('Patient.name');
-      expect(new Date(deserialized.timestamp).toISOString()).toBe('2024-01-01T00:00:00.000Z');
+      expect(new Date(deserialized.timestamp!).toISOString()).toBe('2024-01-01T00:00:00.000Z');
     });
 
     it('should handle optional fields in ValidationIssue', () => {
@@ -62,87 +56,19 @@ describe('Type Integrity - DTO Serialization', () => {
         aspect: 'profile',
         severity: 'warning',
         message: 'Profile validation warning',
-        path: ''
+        path: '',
       };
 
-      const json = JSON.stringify(minimalIssue);
-      const deserialized = JSON.parse(json) as ValidationIssue;
+      const deserialized = JSON.parse(JSON.stringify(minimalIssue)) as ValidationIssue;
       expect(deserialized.aspect).toBe('profile');
       expect(deserialized.severity).toBe('warning');
       expect(deserialized.message).toBe('Profile validation warning');
     });
   });
 
-  describe('ValidationResult', () => {
-    it('should serialize and deserialize ValidationResult correctly', () => {
-      const result: ValidationResult = {
-        resourceId: 'patient-001',
-        resourceType: 'Patient',
-        isValid: false,
-        issues: [
-          {
-            aspect: 'structural',
-            severity: 'error',
-            message: 'Missing required field',
-            path: 'Patient.name'
-          }
-        ],
-        aspects: [
-          {
-            aspect: 'structural',
-            isValid: false,
-            issues: [
-              {
-                aspect: 'structural',
-                severity: 'error',
-                message: 'Missing required field',
-                path: 'Patient.name'
-              }
-            ],
-            validationTime: 150,
-            status: 'completed'
-          }
-        ],
-        validatedAt: new Date('2024-01-01T00:00:00Z'),
-        validationTime: 150,
-        fhirVersion: 'R4'
-      };
-
-      const json = JSON.stringify(result);
-      const deserialized = JSON.parse(json) as ValidationResult;
-
-      expect(deserialized.resourceId).toBe('patient-001');
-      expect(deserialized.resourceType).toBe('Patient');
-      expect(deserialized.isValid).toBe(false);
-      expect(deserialized.issues).toHaveLength(1);
-      expect(deserialized.aspects).toHaveLength(1);
-      expect(deserialized.validationTime).toBe(150);
-      expect(deserialized.fhirVersion).toBe('R4');
-    });
-
-    it('should handle empty ValidationResult', () => {
-      const emptyResult: ValidationResult = {
-        resourceId: 'test-001',
-        resourceType: 'Patient',
-        isValid: true,
-        issues: [],
-        aspects: [],
-        validatedAt: new Date(),
-        validationTime: 0
-      };
-
-      const json = JSON.stringify(emptyResult);
-      const deserialized = JSON.parse(json) as ValidationResult;
-
-      expect(deserialized.isValid).toBe(true);
-      expect(deserialized.issues).toHaveLength(0);
-      expect(deserialized.aspects).toHaveLength(0);
-    });
-  });
-
-  describe('ValidationSettings', () => {
-    it('should serialize and deserialize ValidationSettings correctly', () => {
-      const settings: ValidationSettings = {
+  describe('EngineValidationSettings', () => {
+    it('should serialize and deserialize EngineValidationSettings correctly', () => {
+      const settings: EngineValidationSettings = {
         aspects: {
           structural: { enabled: true, severity: 'error' },
           profile: { enabled: true, severity: 'warning' },
@@ -152,20 +78,11 @@ describe('Type Integrity - DTO Serialization', () => {
           custom_rule: { enabled: true, severity: 'error' },
           metadata: { enabled: true, severity: 'error' },
         },
-        performance: {
-          maxConcurrent: 10,
-          batchSize: 50
-        },
-        resourceTypes: {
-          enabled: false,
-          includedTypes: [],
-          excludedTypes: []
-        }
+        performance: { maxConcurrent: 10, batchSize: 50 },
+        resourceTypes: { enabled: false, includedTypes: [], excludedTypes: [] },
       };
 
-      const json = JSON.stringify(settings);
-      const deserialized = JSON.parse(json) as ValidationSettings;
-
+      const deserialized = JSON.parse(JSON.stringify(settings)) as EngineValidationSettings;
       expect(deserialized.aspects.structural.enabled).toBe(true);
       expect(deserialized.aspects.structural.severity).toBe('error');
       expect(deserialized.performance.maxConcurrent).toBe(10);
@@ -173,8 +90,8 @@ describe('Type Integrity - DTO Serialization', () => {
       expect(deserialized.resourceTypes.enabled).toBe(false);
     });
 
-    it('should handle ValidationSettings with resource type filtering', () => {
-      const settings: ValidationSettings = {
+    it('should handle EngineValidationSettings with resource type filtering', () => {
+      const settings: EngineValidationSettings = {
         aspects: {
           structural: { enabled: true, severity: 'inherit' },
           profile: { enabled: true, severity: 'inherit' },
@@ -184,20 +101,15 @@ describe('Type Integrity - DTO Serialization', () => {
           custom_rule: { enabled: true, severity: 'inherit' },
           metadata: { enabled: true, severity: 'inherit' },
         },
-        performance: {
-          maxConcurrent: 5,
-          batchSize: 25
-        },
+        performance: { maxConcurrent: 5, batchSize: 25 },
         resourceTypes: {
           enabled: true,
           includedTypes: ['Patient', 'Observation', 'Condition'],
-          excludedTypes: ['Binary']
-        }
+          excludedTypes: ['Binary'],
+        },
       };
 
-      const json = JSON.stringify(settings);
-      const deserialized = JSON.parse(json) as ValidationSettings;
-
+      const deserialized = JSON.parse(JSON.stringify(settings)) as EngineValidationSettings;
       expect(deserialized.resourceTypes.enabled).toBe(true);
       expect(deserialized.resourceTypes.includedTypes).toEqual(['Patient', 'Observation', 'Condition']);
       expect(deserialized.resourceTypes.excludedTypes).toEqual(['Binary']);
@@ -207,20 +119,17 @@ describe('Type Integrity - DTO Serialization', () => {
       const sources = normalizeProfileSourcesConfig({
         simplifier: false,
         packageRegistry: true,
-        fhirServer: true
+        fhirServer: true,
       });
 
-      expect(sources).toEqual({
-        simplifier: false,
-        packageRegistry: true
-      });
+      expect(sources).toEqual({ simplifier: false, packageRegistry: true });
       expect(sources).not.toHaveProperty('fhirServer');
     });
   });
 
-  describe('ValidationSettingsUpdate', () => {
+  describe('EngineValidationSettingsUpdate', () => {
     it('migrates the legacy nested FHIR version to the canonical top-level field', () => {
-      const result = safeParseSettingsUpdate({
+      const result = safeParseEngineSettingsUpdate({
         resourceTypes: { fhirVersion: 'R5' },
       });
 
@@ -243,28 +152,20 @@ describe('Type Integrity - DTO Serialization', () => {
       });
     });
 
-    it('should serialize and deserialize ValidationSettingsUpdate correctly', () => {
-      const update: ValidationSettingsUpdate = {
-        aspects: {
-          structural: { enabled: false }
-        },
-        performance: {
-          maxConcurrent: 20
-        }
+    it('should serialize and deserialize EngineValidationSettingsUpdate correctly', () => {
+      const update: EngineValidationSettingsUpdate = {
+        aspects: { structural: { enabled: false } },
+        performance: { maxConcurrent: 20 },
       };
 
-      const json = JSON.stringify(update);
-      const deserialized = JSON.parse(json) as ValidationSettingsUpdate;
-
+      const deserialized = JSON.parse(JSON.stringify(update)) as EngineValidationSettingsUpdate;
       expect(deserialized.aspects?.structural?.enabled).toBe(false);
       expect(deserialized.performance?.maxConcurrent).toBe(20);
     });
 
     it('leaves unknown aspect aliases untouched instead of accepting legacy customRule updates', () => {
       const legacyUpdate = {
-        aspects: {
-          customRule: { enabled: false, severity: 'warning' }
-        }
+        aspects: { customRule: { enabled: false, severity: 'warning' } },
       };
 
       const normalized = normalizeValidationSettings(legacyUpdate) as { aspects: Record<string, unknown> };
@@ -273,17 +174,14 @@ describe('Type Integrity - DTO Serialization', () => {
     });
 
     it('rejects legacy customRule settings update payloads in the Zod parser', () => {
-      const result = safeParseSettingsUpdate({
-        aspects: {
-          customRule: { enabled: false }
-        }
+      const result = safeParseEngineSettingsUpdate({
+        aspects: { customRule: { enabled: false } },
       });
-
       expect(result.success).toBe(false);
     });
 
     it('accepts imposed profile policy settings updates', () => {
-      const result = safeParseSettingsUpdate({
+      const result = safeParseEngineSettingsUpdate({
         imposedProfiles: {
           enabled: true,
           policies: [{
@@ -295,12 +193,11 @@ describe('Type Integrity - DTO Serialization', () => {
           }],
         },
       });
-
       expect(result.success).toBe(true);
     });
 
     it('accepts every supported settings field from the canonical schema', () => {
-      const result = safeParseSettingsUpdate({
+      const result = safeParseEngineSettingsUpdate({
         resourceTypes: { fhirVersion: 'R5' },
         excludedPaths: ['Patient.identifier[*].use'],
         forPublication: true,
@@ -313,23 +210,20 @@ describe('Type Integrity - DTO Serialization', () => {
           },
         }],
       });
-
       expect(result.success).toBe(true);
     });
 
     it('rejects unknown top-level update fields instead of silently dropping them', () => {
-      const result = safeParseSettingsUpdate({ unexpectedSetting: true });
-
+      const result = safeParseEngineSettingsUpdate({ unexpectedSetting: true });
       expect(result.success).toBe(false);
     });
 
     it('enforces cross-field settings rules in the canonical schema', () => {
-      const settings = createDefaultValidationSettings('R4');
+      const settings = createDefaultEngineValidationSettings('R4');
       settings.resourceTypes.includedTypes = ['Patient'];
       settings.resourceTypes.excludedTypes = ['Patient'];
 
-      const result = safeParseSettings(settings);
-
+      const result = safeParseEngineSettings(settings);
       expect(result.success).toBe(false);
       if (!result.success) {
         expect(result.error.issues.some(issue => issue.message.includes('both included and excluded'))).toBe(true);
@@ -343,185 +237,25 @@ describe('Type Integrity - DTO Serialization', () => {
     });
   });
 
-  describe('ValidationProgress', () => {
-    it('should serialize and deserialize ValidationProgress correctly', () => {
-      const progress: ValidationProgress = {
-        jobId: 'job-001',
-        status: 'running',
-        totalResources: 100,
-        processedResources: 50,
-        validResources: 45,
-        invalidResources: 5,
-        startTime: new Date('2024-01-01T00:00:00Z'),
-        lastUpdateTime: new Date('2024-01-01T00:05:00Z'),
-        estimatedTimeRemaining: 300000
-      };
-
-      const json = JSON.stringify(progress);
-      const deserialized = JSON.parse(json) as ValidationProgress;
-
-      expect(deserialized.jobId).toBe('job-001');
-      expect(deserialized.status).toBe('running');
-      expect(deserialized.totalResources).toBe(100);
-      expect(deserialized.processedResources).toBe(50);
-      expect(deserialized.validResources).toBe(45);
-      expect(deserialized.invalidResources).toBe(5);
-      expect(deserialized.estimatedTimeRemaining).toBe(300000);
-    });
-  });
-
   describe('Type Safety - Enum Values', () => {
     it('should enforce ValidationAspect enum values', () => {
       const validAspects: ValidationAspect[] = [
-        'structural',
-        'profile',
-        'terminology',
-        'reference',
-        'invariant',
-        'custom_rule',
-        'metadata',
-        'anomaly'
+        'structural', 'profile', 'terminology', 'reference',
+        'invariant', 'custom_rule', 'metadata', 'anomaly',
       ];
 
       validAspects.forEach(aspect => {
-        const issue: ValidationIssue = {
-          aspect,
-          severity: 'error',
-          message: 'Test',
-          path: ''
-        };
+        const issue: ValidationIssue = { aspect, severity: 'error', message: 'Test', path: '' };
         expect(issue.aspect).toBe(aspect);
       });
     });
 
     it('should enforce ValidationSeverity enum values', () => {
-      const validSeverities: ValidationSeverity[] = [
-        'inherit',
-        'error',
-        'warning',
-        'info'
-      ];
-
+      const validSeverities: ValidationSeverity[] = ['inherit', 'error', 'warning', 'info'];
       validSeverities.forEach(severity => {
-        const config: ValidationAspectConfig = {
-          enabled: true,
-          severity
-        };
+        const config: ValidationAspectConfig = { enabled: true, severity };
         expect(config.severity).toBe(severity);
       });
-    });
-  });
-
-  describe('Cross-Boundary Type Safety', () => {
-    it('should maintain type safety when passing ValidationResult through API boundary', () => {
-      // Simulate API response
-      const apiResponse = {
-        resourceId: 'test-001',
-        resourceType: 'Patient',
-        isValid: true,
-        issues: [],
-        aspects: [],
-        validatedAt: new Date().toISOString(),
-        validationTime: 100,
-        fhirVersion: 'R4'
-      };
-
-      // Type assertion (simulating API deserialization)
-      const result = apiResponse as ValidationResult;
-      expect(result.resourceId).toBe('test-001');
-      expect(result.resourceType).toBe('Patient');
-      expect(result.isValid).toBe(true);
-    });
-
-    it('should maintain type safety when passing ValidationSettings through API boundary', () => {
-      const apiResponse = {
-        aspects: {
-          structural: { enabled: true, severity: 'error' },
-          profile: { enabled: true, severity: 'warning' },
-          terminology: { enabled: true, severity: 'warning' },
-          reference: { enabled: true, severity: 'error' },
-          invariant: { enabled: true, severity: 'error' },
-          custom_rule: { enabled: true, severity: 'error' },
-          metadata: { enabled: true, severity: 'error' },
-        },
-        performance: {
-          maxConcurrent: 10,
-          batchSize: 50
-        },
-        resourceTypes: {
-          enabled: false,
-          includedTypes: [],
-          excludedTypes: []
-        }
-      };
-
-      const settings = apiResponse as ValidationSettings;
-      expect(settings.aspects.structural.enabled).toBe(true);
-      expect(settings.performance.maxConcurrent).toBe(10);
-    });
-  });
-
-  describe('Nested Object Serialization', () => {
-    it('should handle deeply nested ValidationResult structures', () => {
-      const complexResult: ValidationResult = {
-        resourceId: 'complex-001',
-        resourceType: 'Bundle',
-        isValid: false,
-        issues: [
-          {
-            aspect: 'structural',
-            severity: 'error',
-            message: 'Error 1',
-            path: 'Bundle.entry[0]'
-          },
-          {
-            aspect: 'profile',
-            severity: 'warning',
-            message: 'Warning 1',
-            path: 'Bundle.entry[1]'
-          }
-        ],
-        aspects: [
-          {
-            aspect: 'structural',
-            isValid: false,
-            issues: [
-              {
-                aspect: 'structural',
-                severity: 'error',
-                message: 'Error 1',
-                path: 'Bundle.entry[0]'
-              }
-            ],
-            validationTime: 200,
-            status: 'completed'
-          },
-          {
-            aspect: 'profile',
-            isValid: false,
-            issues: [
-              {
-                aspect: 'profile',
-                severity: 'warning',
-                message: 'Warning 1',
-                path: 'Bundle.entry[1]'
-              }
-            ],
-            validationTime: 150,
-            status: 'completed'
-          }
-        ],
-        validatedAt: new Date(),
-        validationTime: 350
-      };
-
-      const json = JSON.stringify(complexResult);
-      const deserialized = JSON.parse(json) as ValidationResult;
-
-      expect(deserialized.issues).toHaveLength(2);
-      expect(deserialized.aspects).toHaveLength(2);
-      expect(deserialized.aspects[0].issues).toHaveLength(1);
-      expect(deserialized.aspects[1].issues).toHaveLength(1);
     });
   });
 });

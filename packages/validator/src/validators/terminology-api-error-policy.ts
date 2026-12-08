@@ -1,4 +1,4 @@
-import { isAxiosError } from 'axios';
+import { getTerminologyHttpErrorResponse } from './terminology-http-transport.js';
 import { getActiveTerminologyBrokerSlot } from './terminology-request-broker.js';
 
 export const DEFAULT_MAX_RATE_LIMIT_RETRIES = 3;
@@ -11,13 +11,13 @@ const RATE_LIMIT_BACKOFF_SCHEDULE_MS = [
 ] as const;
 
 export function isTransientTerminologyFailure(error: unknown): boolean {
-  const axiosResponse = isAxiosError(error) ? error.response : undefined;
-  if (!axiosResponse) return true;
-  return axiosResponse.status >= 500;
+  const httpResponse = getTerminologyHttpErrorResponse(error);
+  if (!httpResponse) return true;
+  return httpResponse.status >= 500;
 }
 
 export function isRateLimitedTerminologyError(error: unknown): boolean {
-  return isAxiosError(error) && error.response?.status === 429;
+  return getTerminologyHttpErrorResponse(error)?.status === 429;
 }
 
 function readRetryAfterHeader(headers: unknown): unknown {
@@ -67,7 +67,7 @@ export function computeRateLimitBackoffMs(
 ): number {
   const maxDelayMs = options?.maxDelayMs ?? MAX_RATE_LIMIT_RETRY_DELAY_MS;
   const nowMs = (options?.now ?? Date.now)();
-  const headers = isAxiosError(error) ? error.response?.headers : undefined;
+  const headers = getTerminologyHttpErrorResponse(error)?.headers;
   const fromHeader = parseRetryAfterMs(readRetryAfterHeader(headers), nowMs, maxDelayMs);
   if (fromHeader !== undefined) return fromHeader;
 

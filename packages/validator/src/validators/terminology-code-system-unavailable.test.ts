@@ -1,21 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TerminologyApiClient } from './terminology-api-client';
+import { setTerminologyHttpTransport, type TerminologyHttpTransport } from './terminology-http-transport';
 import { ValueSetValidator } from './valueset-validator';
 import { isVerifiedCodeSystemResult } from './code-system-validation-evidence';
 import { buildCodeSystemResultIssues } from '../core/executors/terminology-code-system-result-issues';
 
-const { get } = vi.hoisted(() => ({ get: vi.fn() }));
-vi.mock('axios', async importOriginal => {
-  const actual = await importOriginal<typeof import('axios')>();
-  return { ...actual, default: { ...actual.default, get } };
-});
+const get = vi.fn();
 
 const system = 'http://snomed.info/sct';
 const version = 'http://snomed.info/sct/900000000000207008/version/20260701';
 
 describe('unavailable CodeSystem validation', () => {
-  beforeEach(() => { get.mockReset(); });
-  afterEach(() => { vi.restoreAllMocks(); });
+  beforeEach(() => {
+    get.mockReset();
+    setTerminologyHttpTransport({ get, post: vi.fn() } as unknown as TerminologyHttpTransport);
+  });
+  afterEach(() => {
+    setTerminologyHttpTransport(undefined);
+    vi.restoreAllMocks();
+  });
 
   it('reports a missing server without making a request', async () => {
     const client = new TerminologyApiClient({ strategy: 'server-first' });

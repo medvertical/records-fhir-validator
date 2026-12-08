@@ -1,9 +1,9 @@
-import axios from 'axios';
+import { getTerminologyHttpTransport } from '../../validators/terminology-http-transport.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_VALIDATION_SETTINGS_R4 } from '@records-fhir/validation-types';
+import { DEFAULT_ENGINE_VALIDATION_SETTINGS_R4 as DEFAULT_VALIDATION_SETTINGS_R4 } from '@records-fhir/validation-types';
 import { getProfileSource, setProfileSource } from '../../persistence/index.js';
 import { RecordsValidator } from '../validator-engine.js';
 import { ValueSetValidator } from '../../validators/valueset-validator.js';
@@ -50,7 +50,7 @@ for (const api of ['single', 'multi'] as const) {
     it.each(['root', 'contained', 'parameter', 'bundle'])('preserves child contexts through %s cold/warm', async location => {
       const root = await mkdtemp(join(tmpdir(), 'records-local-language-public-')); roots.push(root);
       setProfileSource({ findCanonicalResource: async () => null, hasCodeSystem: async () => false });
-      const get = vi.spyOn(axios, 'get').mockImplementation(async () => { throw new Error('Unexpected remote call'); });
+      const get = vi.spyOn(getTerminologyHttpTransport(), 'get').mockImplementation(async () => { throw new Error('Unexpected remote call'); });
       const validator = new RecordsValidator({ packageCachePath: join(root, 'cache'), bundledProfilesPath: null,
         terminologyPackageDirectories: [], autoDownload: false, prewarmProfileSource: false, enableCaching: false, timeout: 30_000 });
       await validator.waitForInitialization();

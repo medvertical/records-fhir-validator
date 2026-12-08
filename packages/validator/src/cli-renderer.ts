@@ -1,4 +1,5 @@
 import type { CliOptions, CliSummary, CliValidationIssue, FileResult } from './cli-types.js';
+import { renderOperationOutcomeOutput, renderSarifOutput } from './cli-sarif-renderer.js';
 
 export function severityOf(issue: CliValidationIssue): string {
   return typeof issue.severity === 'string' ? issue.severity : 'information';
@@ -19,6 +20,12 @@ export function renderCliOutput(
   results: FileResult[],
   options: Pick<CliOptions, 'format' | 'summaryOnly'>,
 ): string {
+  if (options.format === 'sarif') {
+    return renderSarifOutput(results);
+  }
+  if (options.format === 'operation-outcome') {
+    return renderOperationOutcomeOutput(results);
+  }
   if (options.format === 'json') {
     return JSON.stringify({
       summary,
@@ -34,8 +41,11 @@ export function renderCliOutput(
         continue;
       }
       for (const issue of result.issues) {
+        const fileWithLoc = issue.sourceLocation
+          ? `${result.file}:${issue.sourceLocation.line}:${issue.sourceLocation.column}`
+          : result.file;
         lines.push(
-          `${severityOf(issue).toUpperCase()} ${result.file} ${issuePath(issue)} ${issue.code || 'issue'}: ${issueMessage(issue)}`,
+          `${severityOf(issue).toUpperCase()} ${fileWithLoc} ${issuePath(issue)} ${issue.code || 'issue'}: ${issueMessage(issue)}`,
         );
       }
     }

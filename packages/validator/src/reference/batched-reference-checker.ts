@@ -1,9 +1,9 @@
-import type { AxiosInstance } from 'axios';
 import { ReferenceCircuitBreaker } from './reference-circuit-breaker.js';
 import {
   createReferenceHttpClient,
   resolveBatchCheckConfig,
   type BatchCheckConfig,
+  type ReferenceHttpClient,
   type ResolvedBatchCheckConfig,
 } from './reference-http-client.js';
 import { ReferenceCheckCache } from './reference-check-cache.js';
@@ -26,7 +26,7 @@ export type { BatchCheckResult, ReferenceExistenceCheck } from './reference-batc
 
 export class BatchedReferenceChecker {
   private cache = new ReferenceCheckCache();
-  private httpClient: AxiosInstance;
+  private httpClient: ReferenceHttpClient;
   private config: ResolvedBatchCheckConfig;
   private pendingChecks: Map<string, Promise<ReferenceExistenceCheck>> = new Map();
 

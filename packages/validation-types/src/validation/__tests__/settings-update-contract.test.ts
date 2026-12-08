@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ValidationSettingsUpdateSchema } from '../settings-schema.js';
+import { EngineValidationSettingsUpdateSchema } from '../settings-schema.js';
 
 describe('settings update wire compatibility', () => {
   it.each([
@@ -16,7 +16,7 @@ describe('settings update wire compatibility', () => {
     { advancedTerminology: { crossMappingValidation: { checkPairs: [{ sourceSystem: 'urn:test' }] } } },
     { terminologyFallback: { local: 'cache' }, offlineConfig: { profileCachePath: 'profiles' } },
   ])('preserves a sparse update without inserting absent settings: %j', update => {
-    expect(ValidationSettingsUpdateSchema.parse(update)).toEqual(update);
+    expect(EngineValidationSettingsUpdateSchema.parse(update)).toEqual(update);
   });
 
   it.each([
@@ -35,6 +35,6 @@ describe('settings update wire compatibility', () => {
     { packageDownload: { workspaceTemplates: [{ id: 'template' }] } },
     { packageDownload: { serverBindings: [{ packageId: 'hl7.fhir.uv.ips' }] } },
   ])('retains strict keys, limits and atomic replacement objects: %j', update => {
-    expect(ValidationSettingsUpdateSchema.safeParse(update).success).toBe(false);
+    expect(EngineValidationSettingsUpdateSchema.safeParse(update).success).toBe(false);
   });
 });

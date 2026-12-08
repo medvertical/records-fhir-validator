@@ -34,7 +34,8 @@ import {
   validateDateYearPlausibility,
   validatePrimitiveStringFormat,
 } from './primitive-string-format-validator.js';
-import { validateDecimalRange } from './decimal-range-validator.js';
+import { validateDecimalIssues } from './decimal-range-validator.js';
+import { resolveNumberSourceAtPath } from '../input/number-source.js';
 import { validateIntegerRange } from './integer-range-validator.js';
 
 type FhirVersion = 'R4' | 'R5' | 'R6';
@@ -53,6 +54,7 @@ export class TypeValidator {
     path: string,
     profileUrl?: string,
     fhirVersion?: FhirVersion,
+    sourceRoot?: unknown,
   ): Promise<ValidationIssue[]> {
     const issues: ValidationIssue[] = [];
 
@@ -64,14 +66,14 @@ export class TypeValidator {
     // Handle array values
     if (Array.isArray(value)) {
       for (let i = 0; i < value.length; i++) {
-        const itemIssues = await this.validateSingle(value[i], types, `${path}[${i}]`, profileUrl, fhirVersion);
+        const itemIssues = await this.validateSingle(value[i], types, `${path}[${i}]`, profileUrl, fhirVersion, sourceRoot);
         issues.push(...itemIssues);
       }
       return issues;
     }
 
     // Validate single value
-    return this.validateSingle(value, types, path, profileUrl, fhirVersion);
+    return this.validateSingle(value, types, path, profileUrl, fhirVersion, sourceRoot);
   }
 
   /**
@@ -83,6 +85,7 @@ export class TypeValidator {
     path: string,
     profileUrl?: string,
     fhirVersion?: FhirVersion,
+    sourceRoot?: unknown,
   ): Promise<ValidationIssue[]> {
     const issues: ValidationIssue[] = [];
     const effectiveTypes = narrowTypesForConcreteChoicePath(types, path);
@@ -132,10 +135,10 @@ export class TypeValidator {
         }
 
         if (typeof value === 'number' && effectiveType === 'decimal') {
-          const rangeIssue = validateDecimalRange(value, path, profileUrl);
-          if (rangeIssue) {
-            issues.push(rangeIssue);
-          }
+          const rawLexeme = sourceRoot !== undefined
+            ? resolveNumberSourceAtPath(sourceRoot, path, value)
+            : undefined;
+          issues.push(...validateDecimalIssues(value, path, profileUrl, rawLexeme, fhirVersion));
         }
 
         const integerRangeIssue = validateIntegerRange(value, effectiveType, path, profileUrl);

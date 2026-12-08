@@ -34,13 +34,14 @@ export function matchElementToSlice(
     ?? assessReferenceTypeElementMatch(element, slices, slicingDef, resolver);
   if (proof?.state === 'ambiguous') return proof.certainAncestorSlices[0] ?? null;
   if (proof) return proof.slice;
-  return slices.find(slice => elementMatchesSlice(
+  const matching = slices.filter(slice => elementMatchesSlice(
     element,
     slice,
     slicingDef.discriminator ?? [],
     slices,
     resolver,
-  )) ?? null;
+  ));
+  return matching.length === 0 ? null : leafSlices(matching)[0] ?? matching[0];
 }
 
 /** Binding selection requires every competing slice to have a conclusive membership result. */

@@ -20,6 +20,8 @@ export const RESOURCE_PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = 
   ['structuremap-input-no-type', 'not-supported'],
   ['structuremap-source-context-unknown', 'unknown'],
   ['sd-target-profile-unresolved', 'exception'],
+  ['sd-slicing-redefined', 'business-rule'],
+  ['sd-slicing-discriminator-invalid-path', 'invalid'],
   ['searchparam-expression-invalid', 'invalid'],
   ['searchparam-expression-unknown-extension', 'business-rule'],
   ['tx-codesystem-classified-with-version-needed', 'business-rule'],

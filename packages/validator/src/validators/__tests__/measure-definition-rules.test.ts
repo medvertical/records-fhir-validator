@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { validateMeasureDefinition } from '../measure-definition-rules';
+import { applyPublicationEscalation } from '../../strictness/publication-escalation';
+import { validateMeasureDefinition, validateMeasureReportDefinition } from '../measure-definition-rules';
 
 const findings = (measure: Record<string, unknown>) => validateMeasureDefinition(measure)
   .map(issue => [issue.severity, issue.code, issue.path]);
@@ -118,5 +119,104 @@ describe('Measure definition rules', () => {
     expect(findings(measure(''))).toEqual([
       ['error', 'measure-criteria-cql-library-missing', 'Measure.group[0].stratifier[0].criteria'],
     ]);
+  });
+
+  it('keeps ShareableMeasure publication advisories at warning severity under publication escalation', () => {
+    const raw = validateMeasureDefinition(
+      { resourceType: 'Measure', status: 'draft', group: [{ population: [{ criteria: { language: 'text/cql', expression: 'IP' } }] }] },
+      { forPublication: true, lookupSupporting: () => null },
+    );
+    const escalated = applyPublicationEscalation(raw, true);
+    const errors = escalated.filter(i => i.severity === 'error');
+    const warnings = escalated.filter(i => i.severity === 'warning');
+    expect(errors.map(i => i.code)).toEqual(['measure-criteria-cql-library-missing']);
+    expect(warnings.map(i => i.code)).toEqual([
+      'measure-shareable-missing-version',
+      'measure-shareable-missing-name',
+      'measure-shareable-missing-title',
+      'measure-shareable-missing-experimental',
+      'measure-shareable-missing-description',
+      'measure-shareable-missing-publisher',
+    ]);
+  });
+});
+
+describe('MeasureReport definition rules', () => {
+  const cohortMeasure = {
+    resourceType: 'Measure',
+    url: 'http://example.org/Measure/cohort',
+    scoring: { coding: [{ code: 'cohort' }] },
+    group: [
+      {
+        linkId: 'group-1',
+        code: { coding: [{ code: 'G1' }] },
+      },
+    ],
+  };
+  const lookup = (type: string, url: string) =>
+    type === 'Measure' && url === cohortMeasure.url ? cohortMeasure : null;
+
+  it('requires measureScore on cohort MeasureReport groups (except data-collection)', () => {
+    const missing = validateMeasureReportDefinition({
+      resourceType: 'MeasureReport',
+      type: 'summary',
+      measure: cohortMeasure.url,
+      group: [{ code: { coding: [{ code: 'G1' }] } }],
+    }, lookup);
+    expect(missing).toContainEqual(expect.objectContaining({
+      severity: 'error',
+      code: 'measure-report-cohort-missing-score',
+      path: 'MeasureReport.group[0]',
+    }));
+
+    const presentR4 = validateMeasureReportDefinition({
+      resourceType: 'MeasureReport',
+      type: 'summary',
+      measure: cohortMeasure.url,
+      group: [{ measureScore: { value: 7 } }],
+    }, lookup);
+    expect(presentR4).toEqual([]);
+
+    const presentR5 = validateMeasureReportDefinition({
+      resourceType: 'MeasureReport',
+      type: 'summary',
+      measure: cohortMeasure.url,
+      group: [{ linkId: 'group-1', code: { coding: [{ code: 'G1' }] }, measureScoreQuantity: { value: 7 } }],
+    }, lookup);
+    expect(presentR5).toEqual([]);
+
+    const dataCollection = validateMeasureReportDefinition({
+      resourceType: 'MeasureReport',
+      type: 'data-collection',
+      measure: cohortMeasure.url,
+      group: [{}],
+    }, lookup);
+    expect(dataCollection).toEqual([]);
+  });
+
+  it('flags unknown R5 group linkId and mismatched linkId/code pairs', () => {
+    const unknownLinkId = validateMeasureReportDefinition({
+      resourceType: 'MeasureReport',
+      type: 'summary',
+      measure: cohortMeasure.url,
+      group: [{ linkId: 'does-not-exist', measureScoreQuantity: { value: 1 } }],
+    }, lookup);
+    expect(unknownLinkId).toContainEqual(expect.objectContaining({
+      severity: 'error',
+      code: 'business-rule-measure-report-linkid-unknown',
+      path: 'MeasureReport.group[0]',
+    }));
+
+    const mismatchedCode = validateMeasureReportDefinition({
+      resourceType: 'MeasureReport',
+      type: 'summary',
+      measure: cohortMeasure.url,
+      group: [{ linkId: 'group-1', code: { coding: [{ code: 'WRONG' }] }, measureScoreQuantity: { value: 1 } }],
+    }, lookup);
+    expect(mismatchedCode).toContainEqual(expect.objectContaining({
+      severity: 'error',
+      code: 'business-rule-measure-report-linkid-code-mismatch',
+      path: 'MeasureReport.group[0]',
+    }));
   });
 });

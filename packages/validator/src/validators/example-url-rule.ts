@@ -128,6 +128,7 @@ export function validateSpecificationPageUrl(
   if (typeof value !== 'string' || !SPEC_PAGE_TYPES.has(type) || !isSpecificationPageUrl(value)) return null;
   if (isDefiningUrlPath(path) || /\.system$/.test(path)) return null;
   if (/(?:^|\.)(?:extension|modifierExtension)(?:\[\d+\])?\.(?:url|value[A-Z]\w*)$/.test(path)) return null;
+  if (/(?:^|\.)policy(?:\[\d+\])?\.uri$/.test(path)) return null;
   return createValidationIssue({
     code: 'structural-url-unresolved',
     path,

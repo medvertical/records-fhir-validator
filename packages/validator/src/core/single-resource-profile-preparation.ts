@@ -2,7 +2,7 @@ import type { ProfileCache } from '../cache/profile-cache.js';
 import { logger } from '../logger.js';
 import { applyResourcePinToCanonical } from '../package/canonical-pin-context.js';
 import type { ProfileSourceContext } from '../persistence/index.js';
-import type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
+import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import { profileCanonicalMetadata } from '../utils/sensitive-logging-metadata.js';
 import { matchCodeInferredProfile, type CodeInferredProfileMatch } from './code-inferred-profiles.js';
 import { resolveContextQuestionnaire } from './context-questionnaire-resolution.js';

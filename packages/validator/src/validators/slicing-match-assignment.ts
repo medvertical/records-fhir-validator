@@ -101,8 +101,9 @@ export function assignElementsToSlices(
       continue;
     }
 
-    // A proved reslice occurrence also belongs to its proved ancestor slices.
-    for (const member of proof?.state === 'matched' ? proof.matchedSlices : [matchedSlice]) {
+    // A reslice occurrence also belongs to its ancestor slices.
+    const members = proof?.state === 'matched' ? proof.matchedSlices : matchedSliceWithAncestors(matchedSlice, slices);
+    for (const member of members) {
       appendKnownMembership(sliceMatches, cardinalityMatches, { element, index }, member, slices, slicing, referenceResolver);
     }
   }
@@ -145,6 +146,13 @@ function appendKnownMembership(
   if (elementCountsForSliceCardinality(
     occurrence.element, slice, slicing.discriminator ?? [], slices, resolver, slicing.rules,
   )) appendMatch(cardinalityMatches, slice.sliceName, occurrence);
+}
+
+function matchedSliceWithAncestors(matchedSlice: SliceDefinition, slices: SliceDefinition[]): SliceDefinition[] {
+  if (!matchedSlice.sliceName.includes('/')) return [matchedSlice];
+  const ancestors = slices.filter(candidate =>
+    candidate !== matchedSlice && matchedSlice.sliceName.startsWith(`${candidate.sliceName}/`));
+  return [...ancestors, matchedSlice];
 }
 
 function appendMatch(

@@ -1,7 +1,7 @@
 import type { ProfileCache } from '../cache/profile-cache.js';
 import { logger } from '../logger.js';
 import { getProfileSource, type ProfileSourceContext } from '../persistence/index.js';
-import type { ValidationSettings } from '@records-fhir/validation-types';
+import type { EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import { profileCanonicalMetadata } from '../utils/sensitive-logging-metadata.js';
 import { validationFailureMetadata } from '../utils/validation-execution-failure.js';
 import { profileMatchesCanonical, sameProfileDefinition } from './sd-loader-profile-identity.js';

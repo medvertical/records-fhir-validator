@@ -2,7 +2,7 @@ import { beforeAll, beforeEach, afterEach, afterAll, describe, expect, it, vi } 
 import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import axios from 'axios';
+import { getTerminologyHttpTransport } from '../../../validators/terminology-http-transport.js';
 import { TerminologyExecutor } from '../terminology-executor.js';
 import { ValueSetValidator } from '../../../validators/valueset-validator.js';
 import { ValueSetCache } from '../../../validators/valueset-cache.js';
@@ -37,7 +37,7 @@ const minimalSD:StructureDefinition={resourceType:'StructureDefinition',id:'Obse
 const resource=(codings=[coding()]):FhirResourceRecord=>({resourceType:'Observation',code:{coding:codings}});
 let getter:ReturnType<typeof vi.spyOn>;
 beforeAll(async()=>{own=await fs.mkdtemp(path.join(tmpdir(),'records-local-authority-'));await fs.mkdir(own+'/test-catalog',{recursive:true});process.env.FHIR_PACKAGE_CACHE_PATH=own+'/test-catalog';process.env.RECORDS_BUNDLED_PROFILES_PATH=own+'/test-catalog';});
-beforeEach(()=>{vi.spyOn(ValueSetPackageResourceAccess.prototype,'getPackageDirectories').mockReturnValue([own+'/test-catalog']);getter=vi.spyOn(axios,'get');getter.mockImplementation(()=>{throw Error('Undeclared request');});});
+beforeEach(()=>{vi.spyOn(ValueSetPackageResourceAccess.prototype,'getPackageDirectories').mockReturnValue([own+'/test-catalog']);getter=vi.spyOn(getTerminologyHttpTransport(), 'get');getter.mockImplementation(()=>{throw Error('Undeclared request');});});
 afterEach(()=>{vi.restoreAllMocks();});
 afterAll(async()=>{
   try { await fs.rm(own,{recursive:true,force:true}); } finally {

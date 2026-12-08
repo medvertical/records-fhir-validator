@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { clearPreparedPackageDefinitions, currentPreparedPackageBasis, preparedPackageCatalog,
-  onPreparedPackageBasisClosed, PreparedProfileBasisChangedError, withPackageCatalogPreparation } from '../package-catalog-preparation.js';
+import { clearPreparedPackageDefinitions, currentPreparedPackageBasis, notifyPreparedPackageInstalled,
+  onPreparedPackageBasisClosed, preparedPackageCatalog, PreparedProfileBasisChangedError,
+  withPackageCatalogPreparation, withoutPackageCatalogPreparation } from '../package-catalog-preparation.js';
+import { withOptionalPackageCatalogPreparation } from '../validator-batch-validation.js';
 
 describe('verified local definition basis', () => {
   it('reads usable metadata once and checks it again before returning', async () => {
@@ -86,5 +88,65 @@ describe('verified local definition basis', () => {
       expect(toJsonSpy).toHaveBeenCalledTimes(1);
     });
     expect(toJsonSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('distinguishes intentional package installation from external basis changes and bypasses stale entries inside withoutPackageCatalogPreparation', async () => {
+    let entries = [] as string[];
+    const readDir = vi.fn(async () => [...entries]);
+
+    await expect(withPackageCatalogPreparation(async () => {
+      expect(await preparedPackageCatalog('directory:/cache', readDir)).toEqual([]);
+      entries = ['hl7.fhir.uv.phd#2.0.0'];
+      notifyPreparedPackageInstalled();
+      // Fresh read inside withoutPackageCatalogPreparation sees the newly installed package.
+      expect(await withoutPackageCatalogPreparation(() => preparedPackageCatalog('directory:/cache', readDir)))
+        .toEqual(['hl7.fhir.uv.phd#2.0.0']);
+    })).rejects.toMatchObject({ name: 'PreparedProfileBasisChangedError', reason: 'package-installed' });
+
+    const externalRead = vi.fn().mockResolvedValueOnce('before').mockResolvedValue('after');
+    await expect(withPackageCatalogPreparation(() => preparedPackageCatalog('definition', externalRead)))
+      .rejects.toMatchObject({ name: 'PreparedProfileBasisChangedError', reason: 'source-changed' });
+  });
+
+  it('retries withOptionalPackageCatalogPreparation on package-installed but never on external source-changed', async () => {
+    const resource = {
+      resourceType: 'Observation',
+      meta: { profile: ['http://hl7.org/fhir/uv/phd/StructureDefinition/PhdNumericObservation|2.0.0'] },
+    };
+    let installed = false;
+    let attempts = 0;
+    const readDir = vi.fn(async () => (installed ? ['hl7.fhir.uv.phd#2.0.0'] : []));
+
+    const result = await withOptionalPackageCatalogPreparation([resource], {}, async () => {
+      attempts += 1;
+      const dirs = await preparedPackageCatalog('directory:/cache', readDir);
+      if (dirs.length === 0) {
+        installed = true;
+        notifyPreparedPackageInstalled();
+        return 'stale-result';
+      }
+      return `verified:${dirs[0]}`;
+    });
+
+    expect(result).toBe('verified:hl7.fhir.uv.phd#2.0.0');
+    expect(attempts).toBe(2);
+    // Attempt 1 read once (0 dirs), skipped verify on package-installed; Attempt 2 read + verified (2 reads) = 3 total.
+    expect(readDir).toHaveBeenCalledTimes(3);
+
+    // External basis changes must still reject without silent retry.
+    const externalRead = vi.fn().mockResolvedValueOnce('v1').mockResolvedValue('v2');
+    await expect(withOptionalPackageCatalogPreparation([resource], {}, async () => {
+      await preparedPackageCatalog('external-profile', externalRead);
+      return 'should-not-escape';
+    })).rejects.toMatchObject({ name: 'PreparedProfileBasisChangedError', reason: 'source-changed' });
+
+    // Repeated package-installed notifications are bounded and reject instead of looping forever.
+    let loopAttempts = 0;
+    await expect(withOptionalPackageCatalogPreparation([resource], {}, async () => {
+      loopAttempts += 1;
+      notifyPreparedPackageInstalled();
+      return 'never-stable';
+    })).rejects.toMatchObject({ name: 'PreparedProfileBasisChangedError', reason: 'package-installed' });
+    expect(loopAttempts).toBe(5);
   });
 });

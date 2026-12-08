@@ -1,5 +1,4 @@
-import { isAxiosError } from 'axios';
-import { getTerminologyHttpTransport } from './terminology-http-transport.js';
+import { getTerminologyHttpErrorResponse, getTerminologyHttpTransport } from './terminology-http-transport.js';
 
 import { logger } from '../logger.js';
 import type { CircuitBreaker } from '../terminology/index.js';
@@ -28,7 +27,14 @@ import type { TerminologyRequestBroker } from './terminology-request-broker.js';
 import type { RemoteValueSetValidationResult } from './terminology-api-types.js';
 import { operationOutcomeHasRejection } from './terminology-api-outcome.js';
 import type { FhirVersion } from './valueset-expansion-cache-key.js';
-import { probeTerminologyServerCapabilities } from './terminology-server-capabilities-probe.js';
+import {
+  maybeAutoProbeTerminologyServerCapabilities,
+  probeTerminologyServerCapabilities,
+} from './terminology-server-capabilities-probe.js';
+import {
+  buildValidateCodeParametersResource,
+  shouldCoalesceValidateCodeRequest,
+} from './terminology-batch-coalescer.js';
 
 interface ValueSetValidateCodeRequest {
   bindingStrength?: 'required' | 'extensible' | 'preferred' | 'example';
@@ -37,6 +43,7 @@ interface ValueSetValidateCodeRequest {
   code: string;
   codeSystemVersion?: string;
   config: TerminologyResolutionConfig;
+  enableBatch?: boolean;
   fhirVersion?: FhirVersion;
   override?: TerminologyServerOverride;
   operationCache: TerminologyOperationCache;
@@ -113,22 +120,10 @@ function isSemanticOutcomeStatus(status: number | undefined): boolean {
 }
 
 const R5_ONLY_METADATA_FIELDS = [
-  'versionAlgorithmString',
-  '_versionAlgorithmString',
-  'versionAlgorithmCoding',
-  'copyrightLabel',
-  '_copyrightLabel',
-  'approvalDate',
-  '_approvalDate',
-  'lastReviewDate',
-  '_lastReviewDate',
-  'effectivePeriod',
-  'topic',
-  'author',
-  'editor',
-  'reviewer',
-  'endorser',
-  'relatedArtifact',
+  'versionAlgorithmString', '_versionAlgorithmString', 'versionAlgorithmCoding',
+  'copyrightLabel', '_copyrightLabel', 'approvalDate', '_approvalDate',
+  'lastReviewDate', '_lastReviewDate', 'effectivePeriod', 'topic',
+  'author', 'editor', 'reviewer', 'endorser', 'relatedArtifact',
 ] as const;
 
 const R5_ONLY_FILTER_OPS = new Set(['child-of', 'descendent-leaf']);
@@ -218,58 +213,73 @@ async function resolveEffectiveInlineValueSet(
   return { incompatibleResult };
 }
 
+async function dispatchValidateCodeHttp(
+  request: ValueSetValidateCodeRequest,
+  effectiveValueSet: ValueSet | undefined,
+  broker: TerminologyRequestBroker,
+  maxConcurrency: number,
+) {
+  const { code, codeSystemVersion, config, override, requestConfigBuilder, serverScope, serverUrl, system, valueSetUrl } = request;
+  const [canonical, valueSetVersion] = valueSetUrl.split('|');
+  const [canonicalSystem, pipedSystemVersion] = system ? system.split('|') : [undefined, undefined];
+  const effectiveSystemVersion = codeSystemVersion ?? (pipedSystemVersion || undefined);
+  const params: Record<string, string> = { url: canonical, code, _format: 'json' };
+  if (valueSetVersion) params.valueSetVersion = valueSetVersion;
+  // A binding on a string or code element carries no system. The server
+  // infers it from the value set; without the flag it rejects the request
+  // as incomplete instead of answering.
+  if (canonicalSystem) params.system = canonicalSystem;
+  else params.inferSystem = 'true';
+  if (effectiveSystemVersion) params.systemVersion = effectiveSystemVersion;
+  const requestAuth = resolveRequestAuthForOverride(override, config.serverUrl);
+  const capabilityAuth = requestAuth ?? config.auth;
+  const timeoutMs = getRemoteTerminologyTimeoutMs(config, DEFAULT_REMOTE_TERMINOLOGY_TIMEOUT_MS);
+  const inlineParameters = effectiveValueSet ? buildInlineValueSetParameters(effectiveValueSet) : undefined;
+  const executeSingle = () => broker.run(
+    serverScope, 'valueset-validate-code', maxConcurrency,
+    () => executeWithRateLimitRetry(async () => {
+      if (inlineParameters) {
+        const requestConfig = await requestConfigBuilder.build(requestAuth, timeoutMs);
+        return getTerminologyHttpTransport().post(
+          `${serverUrl}/ValueSet/$validate-code`,
+          buildValidateCodeParametersResource({ code, canonicalSystem, effectiveSystemVersion, inlineParameters }),
+          { ...requestConfig, headers: { ...requestConfig.headers, 'Content-Type': 'application/fhir+json' } },
+        );
+      }
+      return getTerminologyHttpTransport().get(`${serverUrl}/ValueSet/$validate-code`, {
+        ...(await requestConfigBuilder.build(requestAuth, timeoutMs, params)),
+      });
+    }),
+  );
+  if (!shouldCoalesceValidateCodeRequest(serverUrl, capabilityAuth, config, request.enableBatch)) {
+    maybeAutoProbeTerminologyServerCapabilities({
+      serverUrl, auth: capabilityAuth, config, explicitBatchOption: request.enableBatch, requestConfigBuilder, timeoutMs,
+    });
+    return executeSingle();
+  }
+  return broker.getBatchCoalescer().enqueue({
+    serverUrl, serverScope, auth: capabilityAuth,
+    requestConfig: await requestConfigBuilder.build(requestAuth, timeoutMs),
+    parametersResource: buildValidateCodeParametersResource({
+      code, canonicalValueSetUrl: canonical, valueSetVersion, canonicalSystem, effectiveSystemVersion, inlineParameters,
+    }),
+    runBatchRequest: task => broker.run(
+      serverScope, 'valueset-validate-code', maxConcurrency, () => executeWithRateLimitRetry(task),
+    ),
+    executeSingle,
+  });
+}
+
 export async function executeValueSetValidateCodeRequest(
   request: ValueSetValidateCodeRequest,
   broker: TerminologyRequestBroker,
   maxConcurrency: number,
 ): Promise<RemoteValueSetValidationResult> {
-  const {
-    bindingStrength, cacheKey, circuitBreaker, code, codeSystemVersion, config,
-    override, operationCache, requestConfigBuilder, serverScope, serverUrl, system, valueSetUrl,
-  } = request;
+  const { bindingStrength, cacheKey, circuitBreaker, codeSystemVersion, config, operationCache, serverUrl, system, valueSetUrl } = request;
   const resolvedInline = await resolveEffectiveInlineValueSet(request);
   if (resolvedInline.incompatibleResult) return resolvedInline.incompatibleResult;
-  const effectiveValueSet = resolvedInline.valueSet;
   try {
-    const [canonical, valueSetVersion] = valueSetUrl.split('|');
-    const [canonicalSystem, pipedSystemVersion] = system ? system.split('|') : [undefined, undefined];
-    const effectiveSystemVersion = codeSystemVersion ?? (pipedSystemVersion || undefined);
-    const params: Record<string, string> = { url: canonical, code, _format: 'json' };
-    if (valueSetVersion) params.valueSetVersion = valueSetVersion;
-    // A binding on a string or code element carries no system. The server
-    // infers it from the value set; without the flag it rejects the request
-    // as incomplete instead of answering.
-    if (canonicalSystem) params.system = canonicalSystem;
-    else params.inferSystem = 'true';
-    if (effectiveSystemVersion) params.systemVersion = effectiveSystemVersion;
-    const { response, startedAt } = await broker.run(
-      serverScope,
-      'valueset-validate-code',
-      maxConcurrency,
-      () => executeWithRateLimitRetry(async () => {
-        if (effectiveValueSet) {
-          const requestConfig = await requestConfigBuilder.build(
-            resolveRequestAuthForOverride(override, config.serverUrl),
-            getRemoteTerminologyTimeoutMs(config, DEFAULT_REMOTE_TERMINOLOGY_TIMEOUT_MS),
-          );
-          return getTerminologyHttpTransport().post(`${serverUrl}/ValueSet/$validate-code`, {
-            resourceType: 'Parameters', parameter: [
-              { name: 'code', valueCode: code },
-              ...(canonicalSystem ? [{ name: 'system', valueUri: canonicalSystem }] : [{ name: 'inferSystem', valueBoolean: true }]),
-              ...(effectiveSystemVersion ? [{ name: 'systemVersion', valueString: effectiveSystemVersion }] : []),
-              ...buildInlineValueSetParameters(effectiveValueSet),
-            ],
-          }, { ...requestConfig, headers: { ...requestConfig.headers, 'Content-Type': 'application/fhir+json' } });
-        }
-        return getTerminologyHttpTransport().get(`${serverUrl}/ValueSet/$validate-code`, {
-          ...(await requestConfigBuilder.build(
-            resolveRequestAuthForOverride(override, config.serverUrl),
-            getRemoteTerminologyTimeoutMs(config, DEFAULT_REMOTE_TERMINOLOGY_TIMEOUT_MS),
-            params,
-          )),
-        });
-      }),
-    );
+    const { response, startedAt } = await dispatchValidateCodeHttp(request, resolvedInline.valueSet, broker, maxConcurrency);
 
     const outcome = valueSetValidationOutcome(response.data);
     const responseEvidence = outcome !== 'unverified'
@@ -300,15 +310,15 @@ export async function executeValueSetValidateCodeRequest(
     if (result.reason !== 'server-failure') operationCache.storeValidateCode(cacheKey, result);
     return result;
   } catch (error: unknown) {
-    const axiosResponse = isAxiosError(error) ? error.response : undefined;
+    const httpResponse = getTerminologyHttpErrorResponse(error);
     logger.debug('[TerminologyApiClient] Server $validate-code failed', {
       ...validationFailureMetadata(error),
-      ...(typeof axiosResponse?.status === 'number' ? { status: axiosResponse.status } : {}),
-      hasResponseData: axiosResponse?.data !== undefined,
+      ...(typeof httpResponse?.status === 'number' ? { status: httpResponse.status } : {}),
+      hasResponseData: httpResponse?.data !== undefined,
     });
-    if (axiosResponse && isSemanticOutcomeStatus(axiosResponse.status)) {
-      const cannotResolve = operationOutcomeCannotResolveBinding(axiosResponse.data);
-      if (!cannotResolve && !operationOutcomeHasRejection(axiosResponse.data, ['code-invalid', 'invalid-code', 'not-in-vs'])) {
+    if (httpResponse && isSemanticOutcomeStatus(httpResponse.status)) {
+      const cannotResolve = operationOutcomeCannotResolveBinding(httpResponse.data);
+      if (!cannotResolve && !operationOutcomeHasRejection(httpResponse.data, ['code-invalid', 'invalid-code', 'not-in-vs'])) {
         circuitBreaker.recordFailure();
         return { accepted: false, outcome: 'unverified', reason: 'server-failure', serverUrl };
       }

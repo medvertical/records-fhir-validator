@@ -1,7 +1,7 @@
 import { RecordsValidator } from './core/validator-engine.js';
 import type { FhirClientLike } from './core/profile-loader-utils.js';
 import { fingerprintPinnedCanonicals } from './core/sd-loader-pinned-canonical.js';
-import type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
+import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import { resolveFhirReleaseContext, validateAllResources, type PublicFhirVersion } from './public-validation-api.js';
 import { logger } from './logger.js';
 import { ValidatorRuntimeRegistry } from './validator-runtime-registry.js';

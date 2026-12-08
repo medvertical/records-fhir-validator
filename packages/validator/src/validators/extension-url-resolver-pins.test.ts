@@ -62,4 +62,19 @@ describe('ExtensionUrlResolver dependency pins', () => {
     await expect(resolver.resolveKnown(EXTENSION, 'R4', OLD_PROFILE)).resolves.toBe('resolvable');
     expect(loadProfile.mock.calls.map(([url]) => url)).toEqual([`${EXTENSION}|1.0.0`, EXTENSION]);
   });
+
+  it('does not fall back to R4 core for retired HL7 extensions in R5, but still falls back for R6', async () => {
+    const retiredUrl = 'http://hl7.org/fhir/StructureDefinition/valueset-system';
+    const loadProfile = vi.fn(async (url: string, version?: string) =>
+      url === retiredUrl && version === 'R4' ? definition('4.0.1', 'ValueSet.compose.include.system') : null);
+    const resolver = new ExtensionUrlResolver({ loadProfile } as unknown as StructureDefinitionLoader);
+
+    await expect(resolver.resolveKnown(retiredUrl, 'R5')).resolves.toBe('unresolvable');
+    expect(loadProfile).toHaveBeenCalledTimes(1);
+    expect(loadProfile).toHaveBeenCalledWith(retiredUrl, 'R5');
+
+    await expect(resolver.resolveKnown(retiredUrl, 'R6')).resolves.toBe('resolvable');
+    expect(loadProfile).toHaveBeenCalledWith(retiredUrl, 'R6');
+    expect(loadProfile).toHaveBeenCalledWith(retiredUrl, 'R4');
+  });
 });

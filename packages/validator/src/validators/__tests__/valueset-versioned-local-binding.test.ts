@@ -96,8 +96,20 @@ describe('exact local CodeSystem versions in ValueSet bindings', () => {
     const whole = harness([{ system }]);
     whole.loader.loadCodeSystem.mockResolvedValue(null);
     await expect(whole.resolve()).resolves.toBe('unverified');
+    await expect(whole.resolve(`${url}|2.0.0`, 'missing')).resolves.toBe('unverified');
     const filtered = harness([{ system, concept: [{ code: '1' }] }, { system, filter: [{ property: 'concept', op: 'is-a', value: '2' }] }]);
     filtered.loader.loadCodeSystem.mockResolvedValue(null);
     await expect(filtered.resolve(url, '3')).resolves.toBe('unverified');
+    await expect(filtered.resolve(`${url}|2.0.0`, '3')).resolves.toBe('unverified');
+  });
+  it('rejects a code absent from a version-pinned enumerated ValueSet even without the exact CodeSystem release', async () => {
+    const enumerated = harness([{ system, concept: [{ code: 'LA15920-4' }] }]);
+    enumerated.loader.loadCodeSystem.mockResolvedValue(null);
+    await expect(enumerated.resolve(`${url}|2.0.0`, '__not_in_valueset__')).resolves.toBe('invalid');
+    // Listed codes and case variants stay unverified without the exact CodeSystem release.
+    await expect(enumerated.resolve(`${url}|2.0.0`, 'LA15920-4')).resolves.toBe('unverified');
+    await expect(enumerated.resolve(`${url}|2.0.0`, 'la15920-4')).resolves.toBe('unverified');
+    // Unversioned ValueSet lookup still stays unverified for unlisted codes.
+    await expect(enumerated.resolve(url, '__not_in_valueset__')).resolves.toBe('unverified');
   });
 });

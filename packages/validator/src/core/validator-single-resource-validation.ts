@@ -139,8 +139,8 @@ export function createSingleResourceRecursiveValidation(
       validate: (embedded, profile, nextDepth, skipEmbeddedValidation = false) =>
         validateEmbedded(embedded, profile, nextDepth, target, skipEmbeddedValidation),
     }),
-    validateParametersResourcesIfNeeded: target => context.skipEmbeddedValidation ? Promise.resolve([]) : validateParametersResourceTree(target, {
-      recursionDepth: context.recursionDepth, maxDepth: context.maxDepth,
+    validateParametersResourcesIfNeeded: (target, structureDef) => context.skipEmbeddedValidation ? Promise.resolve([]) : validateParametersResourceTree(target, {
+      recursionDepth: context.recursionDepth, maxDepth: context.maxDepth, structureDef,
       validate: (embedded, profile, nextDepth, skipEmbeddedValidation = false) =>
         validateEmbedded(embedded, profile, nextDepth, embedded, skipEmbeddedValidation),
     }),

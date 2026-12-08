@@ -41,8 +41,16 @@ export function validateMeasureDefinition(
   options?: MeasureValidationOptions,
 ): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
-  const report = (code: string, path: string, message: string, severity: ValidationSeverity = 'warning') => {
-    issues.push(createValidationIssue({ code, path, resourceType: 'Measure', customMessage: message, severityOverride: severity }));
+  const report = (
+    code: string,
+    path: string,
+    message: string,
+    severity: ValidationSeverity = 'warning',
+    details?: Record<string, unknown>,
+  ) => {
+    issues.push(createValidationIssue({
+      code, path, resourceType: 'Measure', customMessage: message, severityOverride: severity, details,
+    }));
   };
 
   const groups = records(measure.group);
@@ -115,8 +123,47 @@ export function validateMeasureReportDefinition(
 
   for (let gi = 0; gi < reportGroups.length; gi++) {
     const rGroup = reportGroups[gi];
-    const mGroup = measureGroups[gi];
+    const rLinkId = typeof rGroup.linkId === 'string' && rGroup.linkId.length > 0 ? rGroup.linkId : undefined;
+    const mGroup = rLinkId
+      ? (measureGroups.find(mg => mg.linkId === rLinkId) ?? measureGroups[gi])
+      : measureGroups[gi];
+
+    if (rLinkId) {
+      const linkedGroup = measureGroups.find(mg => mg.linkId === rLinkId);
+      if (!linkedGroup) {
+        issues.push(createValidationIssue({
+          code: 'business-rule-measure-report-linkid-unknown',
+          path: `MeasureReport.group[${gi}]`,
+          resourceType: 'MeasureReport',
+          customMessage: `The linkId '${rLinkId}' does not match any group in the referenced Measure`,
+          severityOverride: 'error',
+        }));
+      } else if (rGroup.code !== undefined && linkedGroup.code !== undefined) {
+        const rCode = codeFromConcept(rGroup.code);
+        const mCode = codeFromConcept(linkedGroup.code);
+        if (rCode && mCode && rCode !== mCode) {
+          issues.push(createValidationIssue({
+            code: 'business-rule-measure-report-linkid-code-mismatch',
+            path: `MeasureReport.group[${gi}]`,
+            resourceType: 'MeasureReport',
+            customMessage: `The linkId provided (${rLinkId}) does not match the code specified in the measure report (${rCode})`,
+            severityOverride: 'error',
+          }));
+        }
+      }
+    }
+
     const scoring = (mGroup ? extractScoringCode(mGroup) : undefined) ?? topScoring;
+    if (scoring === 'cohort' && reportResource.type !== 'data-collection' && !hasMeasureScore(rGroup)) {
+      issues.push(createValidationIssue({
+        code: 'measure-report-cohort-missing-score',
+        path: `MeasureReport.group[${gi}]`,
+        resourceType: 'MeasureReport',
+        customMessage: 'A measureScore is required when the Measure.scoring=cohort',
+        severityOverride: 'error',
+      }));
+    }
+
     if (scoring !== 'ratio') continue;
 
     const score = isRecord(rGroup.measureScore) ? rGroup.measureScore : undefined;
@@ -134,6 +181,20 @@ export function validateMeasureReportDefinition(
     }
   }
   return issues;
+}
+
+const MEASURE_SCORE_KEYS = [
+  'measureScore',
+  'measureScoreQuantity',
+  'measureScoreDateTime',
+  'measureScoreCodeableConcept',
+  'measureScorePeriod',
+  'measureScoreRange',
+  'measureScoreDuration',
+] as const;
+
+function hasMeasureScore(group: FhirRecord): boolean {
+  return MEASURE_SCORE_KEYS.some(key => group[key] !== undefined && group[key] !== null);
 }
 
 function checkCqlCriteria(
@@ -161,7 +222,13 @@ function checkCqlCriteria(
 
 function validateShareableMeasure(
   measure: FhirRecord,
-  report: (code: string, path: string, message: string, severity?: ValidationSeverity) => void,
+  report: (
+    code: string,
+    path: string,
+    message: string,
+    severity?: ValidationSeverity,
+    details?: Record<string, unknown>,
+  ) => void,
 ): void {
   for (const { field, word } of SHAREABLE_MEASURE_FIELDS) {
     const val = measure[field];
@@ -172,6 +239,7 @@ function validateShareableMeasure(
         'Measure',
         `Published measures SHOULD conform to the ShareableMeasure profile, which says that the element Measure.${field} ${word}`,
         'warning',
+        { publicationAdvisory: true },
       );
     }
   }

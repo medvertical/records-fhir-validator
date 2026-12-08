@@ -1,4 +1,4 @@
-import { normalizeCanonicalPath } from './dtos.js';
+import { normalizeCanonicalPath } from './text-normalization.js';
 
 /**
  * Portable validation issue identity helpers.

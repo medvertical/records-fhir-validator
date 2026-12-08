@@ -51,6 +51,13 @@ function resolveSegmentForPath(
   segment: string,
   hasRemainingPath: boolean,
 ): unknown {
+  const ofType = segment.match(/^ofType\((?:FHIR\.)?([A-Za-z][A-Za-z0-9]*)\)$/);
+  if (ofType) {
+    if (!isObjectRecord(container) || typeof container.resourceType !== 'string') return undefined;
+    return ofType[1] === 'Resource' || ofType[1] === 'DomainResource' || container.resourceType === ofType[1]
+      ? container
+      : undefined;
+  }
   if (
     hasRemainingPath &&
     isObjectRecord(container) &&

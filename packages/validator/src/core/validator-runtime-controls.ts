@@ -1,6 +1,9 @@
-import { prewarmQuestionnaireAnswerValueSets } from '../questionnaire-valueset-prewarm.js';
+import {
+  clearUnresolvedQuestionnaireValueSets,
+  prewarmQuestionnaireAnswerValueSets,
+} from '../questionnaire-valueset-prewarm.js';
 import type { FhirResourceRecord } from '../reference/bundle-reference-types.js';
-import type { ValidationSettings } from '@records-fhir/validation-types';
+import type { EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import {
   AnomalyDetector,
   type AnomalyDetectorConfig,
@@ -77,6 +80,10 @@ export class ValidatorRuntimeControls {
       valueSetUrl => fhirVersion
         ? this.components.valuesetValidator.prewarmValueSet(valueSetUrl, fhirVersion)
         : this.components.valuesetValidator.prewarmValueSet(valueSetUrl),
+      typeof this.components.valuesetValidator.getDefinitionLookup === 'function'
+        ? this.components.valuesetValidator.getDefinitionLookup().cache
+        : undefined,
+      fhirVersion,
     );
   }
 
@@ -97,6 +104,9 @@ export class ValidatorRuntimeControls {
   clearTerminologyCache(): void {
     this.components.slicingValidator.clearPreparationCaches();
     this.components.terminologyAdministration.clearCache();
+    if (typeof this.components.valuesetValidator.getDefinitionLookup === 'function') {
+      clearUnresolvedQuestionnaireValueSets(this.components.valuesetValidator.getDefinitionLookup().cache);
+    }
   }
 
   registerTerminologyResource(resource: unknown, fhirVersion: FhirVersion): boolean {

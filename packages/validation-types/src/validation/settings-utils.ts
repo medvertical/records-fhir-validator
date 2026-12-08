@@ -26,18 +26,8 @@ export {
   DEFAULT_CACHE_CONFIG,
   DEFAULT_ENGINE_VALIDATION_SETTINGS_R4,
   DEFAULT_ENGINE_VALIDATION_SETTINGS_R5,
-  DEFAULT_VALIDATION_SETTINGS_R4,
-  DEFAULT_VALIDATION_SETTINGS_R5,
   DEFAULT_ADVANCED_TERMINOLOGY,
-  createEhds2026ValidationSettings,
-  createMii2026ValidationSettings,
-  HL7_EU_EHDS_2026_PACKAGE_SET,
-  HL7_EU_EHDS_2026_PACKAGE_VERSIONS,
-  MII_2026_PACKAGE_SET,
-  MII_2026_PACKAGE_VERSIONS,
   type FhirPackagePin,
-  type Mii2026ValidationSettingsOverrides,
-  type MiiTerminologyMode
 } from './settings-defaults.js';
 
 import {
@@ -104,13 +94,6 @@ export function createDefaultEngineValidationSettings(version: FHIRVersion): Eng
   const defaults = getDefaultEngineValidationSettingsForVersion(version);
   return structuredClone(defaults);
 }
-
-/** @deprecated Use getDefaultEngineValidationSettingsForVersion. */
-export const getDefaultValidationSettingsForVersion = getDefaultEngineValidationSettingsForVersion;
-/** @deprecated Use getDefaultEngineValidationSettings. */
-export const getDefaultValidationSettings = getDefaultEngineValidationSettings;
-/** @deprecated Use createDefaultEngineValidationSettings. */
-export const createDefaultValidationSettings = createDefaultEngineValidationSettings;
 
 export function resetToDefaultSettings(version: FHIRVersion): EngineValidationSettings {
   return createDefaultEngineValidationSettings(version);

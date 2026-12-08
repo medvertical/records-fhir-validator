@@ -22,7 +22,7 @@ describe('FHIRPath subsumes cache integration', () => {
 
   beforeEach(() => {
     vi.resetModules();
-    vi.doUnmock('axios');
+    vi.doUnmock('../terminology-http-transport');
   });
 
   it('returns undetermined when no $subsumes result has been warmed', () => {
@@ -42,13 +42,10 @@ describe('FHIRPath subsumes cache integration', () => {
       },
     });
 
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: { ...actual.default, get },
-        isAxiosError: actual.isAxiosError,
-      };
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(), get  };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     const { TerminologyApiClient } =
@@ -80,13 +77,10 @@ describe('FHIRPath subsumes cache integration', () => {
       },
     });
 
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: { ...actual.default, get },
-        isAxiosError: actual.isAxiosError,
-      };
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(), get  };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     const { TerminologyApiClient } =

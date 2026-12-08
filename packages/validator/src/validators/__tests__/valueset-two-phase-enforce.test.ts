@@ -262,4 +262,89 @@ describe('Two-Phase Terminology enforce mode casePolicy=unknown and server-first
       mismatches: 0,
     });
   });
+
+  it('graduates complete local closed ValueSets to fast-path by default while honoring off/shadow/enforce and preserving display/version/inactive checks', async () => {
+    const loader = createPackageLoader(makeValueSet(), makeCodeSystem(true));
+    const defaultShadow = new TwoPhaseShadowEvaluator(loader as never, undefined);
+    const expandedSpy = vi.fn(async () => new Set([`${SYSTEM}|alpha`]));
+
+    await expect(resolveValueSetCodeBinding({
+      getExpandedValueSet: expandedSpy,
+      hasTerminologyServer: () => false,
+      packageLoader: loader as never,
+      resolutionConfig: { strategy: 'local-only' },
+      resolveServerForSystem: () => undefined,
+      terminologyDiagnostics: createEmptyTerminologyDiagnostics(),
+      twoPhaseShadow: defaultShadow,
+      validateViaServer: async () => 'unverified' as const,
+    }, 'alpha', SYSTEM, VS_URL, 'required', 'R4')).resolves.toBe('valid');
+    expect(expandedSpy).not.toHaveBeenCalled();
+    expect(defaultShadow.getStats()).toMatchObject({ lookups: 1, hits: 1, enforced: 1, mismatches: 0 });
+
+    // Explicit off and shadow overrides remain intact
+    const offShadow = new TwoPhaseShadowEvaluator(loader as never, { enabled: false, mode: 'shadow' });
+    expect(await offShadow.lookup('alpha', SYSTEM, VS_URL, 'R4')).toBeUndefined();
+    const shadowOnly = new TwoPhaseShadowEvaluator(loader as never, { enabled: true, mode: 'shadow' });
+    const shadowLookup = await shadowOnly.lookup('alpha', SYSTEM, VS_URL, 'R4');
+    expect(shadowLookup).toMatchObject({ status: 'hit', coverage: 'complete' });
+    expect(shadowOnly.getEnforcedResult(shadowLookup)).toBeUndefined();
+
+    // 0 parity drift on display, version, and inactive checks in ValueSetValidator.validateBinding
+    const csWithDisplay: CodeSystem = {
+      resourceType: 'CodeSystem', url: SYSTEM, version: '1.0.0', status: 'active',
+      caseSensitive: true, content: 'complete',
+      concept: [
+        { code: 'alpha', display: 'Alpha Label' },
+        { code: 'retired-code', display: 'Retired', property: [{ code: 'inactive', valueBoolean: true }] },
+      ],
+    };
+    const vsActive: ValueSet = {
+      resourceType: 'ValueSet', url: VS_URL, version: '1.0.0', status: 'active',
+      compose: { include: [{ system: SYSTEM, concept: [{ code: 'alpha' }] }] },
+    };
+    const vsVersioned: ValueSet = {
+      resourceType: 'ValueSet', url: `${VS_URL}-versioned`, version: '1.0.0', status: 'active',
+      compose: { include: [{ system: SYSTEM, version: '1.0.0', concept: [{ code: 'alpha' }] }] },
+    };
+    const vsNoInactive: ValueSet = {
+      resourceType: 'ValueSet', url: `${VS_URL}-no-inactive`, version: '1.0.0', status: 'active',
+      compose: { inactive: false, include: [{ system: SYSTEM }] },
+    };
+
+    const runParityCheck = async (twoPhaseExpansion?: { enabled: boolean; mode: 'shadow' | 'enforce' }) => {
+      const validator = new ValueSetValidator(new ValueSetCache(), undefined, []);
+      validator.setResolutionConfig({ strategy: 'local-only', ...(twoPhaseExpansion ? { twoPhaseExpansion } : {}) });
+      validator.registerExternalTerminologyResource(csWithDisplay, 'R4');
+      validator.registerExternalTerminologyResource(vsActive, 'R4');
+      validator.registerExternalTerminologyResource(vsVersioned, 'R4');
+      validator.registerExternalTerminologyResource(vsNoInactive, 'R4');
+      const displayIssues = await validator.validateBinding(
+        { system: SYSTEM, code: 'alpha', display: 'Wrong Display' },
+        { strength: 'required', valueSet: VS_URL },
+        'Observation.code', { fhirVersion: 'R4' },
+      );
+      const versionIssues = await validator.validateBinding(
+        { system: SYSTEM, version: '9.9.9', code: 'alpha' },
+        { strength: 'required', valueSet: `${VS_URL}-versioned` },
+        'Observation.code', { fhirVersion: 'R4' },
+      );
+      const inactiveIssues = await validator.validateBinding(
+        { system: SYSTEM, code: 'retired-code' },
+        { strength: 'required', valueSet: `${VS_URL}-no-inactive` },
+        'Observation.status', { fhirVersion: 'R4' },
+      );
+      return {
+        displayCodes: displayIssues.map(i => i.code).sort(),
+        versionCodes: versionIssues.map(i => i.code).sort(),
+        inactiveCodes: inactiveIssues.map(i => i.code).sort(),
+      };
+    };
+
+    const withDefault = await runParityCheck(undefined);
+    const withOff = await runParityCheck({ enabled: false, mode: 'shadow' });
+    expect(withDefault).toEqual(withOff);
+    expect(withDefault.displayCodes).toEqual(expect.arrayContaining(['terminology-display-mismatch']));
+    expect(withDefault.versionCodes).toEqual(expect.arrayContaining(['terminology-code-system-version-mismatch']));
+    expect(withDefault.inactiveCodes).toEqual(expect.arrayContaining(['terminology-code-inactive']));
+  });
 });

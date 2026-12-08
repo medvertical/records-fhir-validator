@@ -2,7 +2,7 @@ import {
   getProfileSource,
   type ProfileSourceContext,
 } from '../persistence/index.js';
-import type { ValidationSettings } from '@records-fhir/validation-types';
+import type { EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import { profileMatchesCanonical } from './sd-loader-profile-identity.js';
 import type { StructureDefinition } from './structure-definition-types.js';
 

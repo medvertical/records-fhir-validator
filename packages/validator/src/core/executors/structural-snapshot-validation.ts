@@ -34,6 +34,7 @@ import {
 import { validatePrimitiveValuePresence } from './primitive-value-presence-rules.js';
 import { validateInstanceContentReferenceProfiles } from '../../validators/content-reference-profile-validator.js';
 import type { StructureDefinitionLoader } from '../structure-definition-loader.js';
+import { getCompiledProfilePlan } from '../compiled-profile-plan.js';
 
 type FhirVersion = 'R4' | 'R5' | 'R6';
 type ValidationTarget = ReturnType<typeof getValidationTargets>[number];
@@ -85,20 +86,23 @@ export async function validateStructuralSnapshot(params: StructuralSnapshotParam
   const issues: ValidationIssue[] = [];
   const loadDefinition = deps.loadStructureDefinition;
   const present = instanceElementPaths(resource);
+  const plan = getCompiledProfilePlan(structureDef);
   const loadContentReference = deps.loadReferencedProfile
     ? (url: string) => deps.loadReferencedProfile!(url, structureDef, fhirVersion)
     : loadDefinition ? (url: string) => loadDefinition(url, fhirVersion) : undefined;
-  const snapshotElements = expandContentReferenceElements(
-    structureDef.snapshot?.element ?? [], deps.contentReferenceElementsCache, present,
-    loadContentReference ? await loadContentReferenceSources(structureDef, loadContentReference) : undefined,
-  );
+  const snapshotElements = !plan.hasSnapshot ? [] : plan.hasContentReferences
+    ? expandContentReferenceElements(
+      structureDef.snapshot!.element, deps.contentReferenceElementsCache, present,
+      loadContentReference ? await loadContentReferenceSources(structureDef, loadContentReference) : undefined,
+    ) : plan.unslicedElements;
   const resourceType = typeof resource.resourceType === 'string' ? resource.resourceType : 'Unknown';
   const usePresenceIndex = getValueAtPath === standardGetValueAtPath;
 
   for (const elementDef of snapshotElements) {
-    if (elementDef.path === resourceType) continue;
-    if (shouldSkipSnapshotElement(elementDef, resourceType)) continue;
-    if (usePresenceIndex && shouldSkipAbsentPlainElement(elementDef, resourceType, present)) continue;
+    if (elementDef.path === resourceType || shouldSkipSnapshotElement(elementDef, resourceType)) continue;
+    const meta = plan.structuralMetaByElement.get(elementDef);
+    if (usePresenceIndex && (meta || plan.hasContentReferences)
+      && shouldSkipAbsentPlainElement(elementDef, resourceType, present, meta)) continue;
 
     issues.push(...await validateSnapshotElement({ ...params, elementDef }));
   }
@@ -291,7 +295,7 @@ async function validateExistingValue(params: {
   const { value, resource, elementDef, path, effectiveProfileUrl, structureDef, fhirVersion, deps, skipSiblingSliceRules } = params;
   const profileUrl = effectiveProfileUrl || '';
   const issues = validatePrimitiveValuePresence(value, elementDef, path, profileUrl);
-  issues.push(...await deps.typeValidator.validate(value, elementDef.type || [], path, profileUrl, fhirVersion));
+  issues.push(...await deps.typeValidator.validate(value, elementDef.type || [], path, profileUrl, fhirVersion, resource));
 
   if (!skipSiblingSliceRules) {
     issues.push(...deps.elementRulesValidator.validate(value, elementDef, path, profileUrl));

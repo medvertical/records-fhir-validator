@@ -8,6 +8,37 @@ The companion `@records-fhir/validation-types` and
 `@records-fhir/bundled-profiles` packages share this changelog when they
 ship together; package-only changes are noted under each release.
 
+## [0.14.0] — 2026-12-07
+
+Ships with `@records-fhir/validation-types` 0.4.0 (WP-REC-75 pre-`1.0` public API & embedder SPI sharpening, native `fetch` transports, SARIF/source-location DX, performance & terminology batching, and 41+ HL7 R4/R5 conformance fixes).
+
+### Added
+
+- Introduce `@records-fhir/validator/internal/platform` (`@internal`, no semver stability guarantee) to isolate monorepo/platform host utilities (`StructureDefinitionLoader`, `CustomRuleExecutor`, `PackageDownloader`, package archive safety guards, issue code catalogs, validation-pack compilation helpers, custom-rule applicability, and FHIRPath operator rewrites) from the public embedder SPI.
+- Add end-to-end `sourceLocation` tracking across JSON, XML, and NDJSON inputs, plus SARIF 2.1.0 (`--format=sarif`) and FHIR `OperationOutcome` (`--format=operation-outcome`) CLI renderers and `--lockfile`, `--advisor`, `--pack`, and `--stdin` CLI flags.
+- Add Remote-TX FHIR `batch` Bundle micro-batching (`terminology-batch-coalescer.ts`) that coalesces concurrent uncached `$validate-code` requests when `/metadata` capability probing reports batch support, with lazy auto-probe, per-entry response isolation, sticky negative caching, and transparent single-call fallback on batch failure.
+- Add `CompiledProfilePlan` (`compiled-profile-plan.ts`) WeakMap-cached single-pass $O(1)$ element, child, `choice[x]`, slice, slicing-root, and constrained-path indexing over StructureDefinition snapshots.
+- Add `AsyncLocalStorage`-backed instance-scoped dependency injection (`profileSource`, `customRulesSource`, `logger`, `terminologyHttpTransport`, `terminologyBrokerObserver`) on `RecordsValidatorConfig` with backwards-compatible module-global fallbacks.
+
+### Changed
+
+- **Native `fetch` HTTP transports:** Migrate validator terminology and package HTTP transports to Node native `fetch`, removing the `axios` runtime dependency.
+- **Graduate `TwoPhaseTerminology` for closed local ValueSets:** Verified with 0 mismatches across 1,418 fixtures; strictly `coverage='complete'` closed local ValueSets now use fast-path lookup by default while preserving partial/unknown refusal and display, version, and inactive checks.
+- **Narrow public embedder SPI on `@records-fhir/validator/host`:** Reduced `/host` strictly to public embedding hooks (`TerminologyProvider`, `TerminologyApiHost`, `TerminologyHttpTransport`, `ProfileSource`, `CustomRulesSource`, `EngineLogger`, markdown policy, dependency snapshots, package provenance, and lexical number-source helpers).
+- Mark the 6 legacy root `.` validator class exports `@deprecated` ahead of `1.0.0`, and explicitly mark `@records-fhir/validator/fhir-schema` as `@experimental`.
+- Refresh `packages/validator/README.md` install, CLI, and GitHub Action snippets to `0.14.0` / `0.4.0` and document the tiered API and OSS autofix boundary.
+
+### Fixed
+
+- **41+ HL7 R4/R5 conformance fixes** clearing all remaining local engine gaps in R4 and reaching 100% of non-TX R5 conformance cases, including Bundle reference policy and conditional-reference search parameters, StructureDefinition slicing redefinition and differential ordering, recursive `contentReferenceProfile` value/length constraints, R5 Questionnaire `derivedFrom` (`compliesWith`/`extends`) and QuestionnaireResponse checks, `ImplementationGuide.global` mandated profiles and `Parameters.parameter[:slice].resource` target profiles, FHIRPath `slice(structure, name)` with `%profile`, `SearchParameter.derivedFrom` expression/type/base checks, 1 MB UTF-8 string/markdown caps without leaking clinical values, `ShareableMeasure` advisory warnings, and R5 extension pack version selection.
+- Compare `resourceVersion` and prefer `content='complete'` when selecting unversioned CodeSystems across multi-year package catalogs (e.g. BfArM ATC, ICD-10-GM, OPS, Alpha-ID editions).
+- Preserve `severity='information'` on live terminology server invalid-display findings instead of promoting them to `error`, and deduplicate `terminology-codesystem-undefined` when `terminology-code-system-canonical-mismatch` already fires on the same path.
+
+### Removed
+
+- **Breaking:** Remove deprecated `ValidationSettings` type alias from `@records-fhir/validator` root; use `EngineValidationSettings`.
+- **Breaking:** Remove internal subpath exports `./validators/fhirpath-sandbox` (use `checkFhirpathSandbox` from `@records-fhir/validator` root), `./validators/fhirpath-as-operator-rewrite`, and `./custom-rules/applicability` (moved to `@records-fhir/validator/internal/platform`).
+
 ## [0.13.0] — 2026-12-03
 
 Ships with `@records-fhir/validation-types` 0.3.0 (contains pre-`1.0` breaking API/export cleanup per SemVer `0.x` minor-bump policy alongside post-`0.12.1` validation fixes).

@@ -1,5 +1,5 @@
 import type { RecordsValidator } from './core/validator-engine.js';
-import type { ValidationSettings } from '@records-fhir/validation-types';
+import type { EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import {
   resolveFhirReleaseContext,
   type FhirReleaseContext,

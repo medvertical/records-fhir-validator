@@ -1105,30 +1105,21 @@ describe('ProfileExecutor', () => {
       );
     });
 
-    it('should not duplicate slice minimum when a required top-level element is absent', async () => {
-      mockContext.resource = {
-        resourceType: 'Encounter',
-        id: 'test-encounter',
-      };
+    it('still invokes slicing validation when a required top-level sliced element is absent so required slices are checked', async () => {
+      mockContext.resource = { resourceType: 'Encounter', id: 'test-encounter' };
       mockContext.resourceType = 'Encounter';
       mockContext.structureDef.type = 'Encounter';
-      mockStructureDef.snapshot!.element = [
-        {
-          path: 'Encounter.type',
-          min: 1,
-          slicing: {
-            discriminator: [{ type: 'value', path: 'coding.code' }],
-            rules: 'open'
-          }
-        } as ElementDefinition
-      ];
-
+      mockStructureDef.snapshot!.element = [{
+        path: 'Encounter.type',
+        min: 1,
+        slicing: { discriminator: [{ type: 'value', path: 'coding.code' }], rules: 'open' },
+      } as ElementDefinition];
       const validateSlicingSpy = vi.fn().mockResolvedValue([]);
       mockSlicingValidator.validateSlicing = validateSlicingSpy;
-
       await executor.validate(mockContext);
-
-      expect(validateSlicingSpy).not.toHaveBeenCalled();
+      expect(validateSlicingSpy).toHaveBeenCalledWith(
+        [], 'Encounter.type', expect.anything(), undefined, undefined, 'R4', expect.anything(),
+      );
     });
 
     it('should handle missing snapshot elements', async () => {

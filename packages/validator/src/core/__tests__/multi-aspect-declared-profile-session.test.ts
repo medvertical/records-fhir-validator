@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createDefaultValidationSettings } from '@records-fhir/validation-types';
+import { createDefaultEngineValidationSettings as createDefaultValidationSettings } from '@records-fhir/validation-types';
 import { validateRecordsAspects, type RecordsBatchValidationContext } from '../validator-batch-validation.js';
 
 const loadProfile = vi.hoisted(() => vi.fn(async (_loader, _generator, profileUrl: string, resourceType: string) => ({

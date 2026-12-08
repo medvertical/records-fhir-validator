@@ -2,6 +2,15 @@ import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/index.js';
 import type { ElementDefinition, StructureDefinition } from '../core/structure-definition-types.js';
 import type { StructureDefinitionLoader } from '../core/structure-definition-loader.js';
+import { matchesPattern, valueMatchesFixedConstraint } from './slice-utils.js';
+import {
+  describePatternMismatch,
+  extractFixedConstraint,
+  extractMaxValue,
+  extractMinValue,
+  extractPatternValue,
+  formatProfileIssueValue,
+} from './deep-profile-constraint-utils.js';
 
 export const CONTENT_REFERENCE_PROFILE_EXT_URL =
   'http://hl7.org/fhir/StructureDefinition/contentReferenceProfile';
@@ -150,6 +159,73 @@ export async function loadSdSafe(
 export function getElementArray(section: unknown): ElementDefinition[] {
   if (!isRecord(section) || !Array.isArray(section.element)) return [];
   return section.element.filter(isRecord) as ElementDefinition[];
+}
+
+export function validateCrpChildValueConstraints(
+  value: unknown,
+  path: string,
+  childDef: ElementDefinition,
+  resourceType: string,
+  profileLabel: string,
+  issues: ValidationIssue[],
+): void {
+  const fixed = extractFixedConstraint(childDef);
+  if (fixed && fixed.value !== undefined && !valueMatchesFixedConstraint(value, fixed.value, fixed.key)) {
+    const elemId = childDef.id ?? childDef.path;
+    issues.push(createValidationIssue({
+      code: 'profile-fixed-value-mismatch',
+      path,
+      resourceType,
+      customMessage: `Value is '${formatProfileIssueValue(value)}' but is fixed to '${formatProfileIssueValue(fixed.value)}' in the profile ${profileLabel}#${elemId}`,
+      severityOverride: 'error',
+    }));
+  }
+
+  const pattern = extractPatternValue(childDef);
+  if (pattern !== undefined && !matchesPattern(value, pattern)) {
+    const mismatch = describePatternMismatch(path, value, pattern);
+    issues.push(createValidationIssue({
+      code: 'profile-pattern-mismatch',
+      path,
+      resourceType,
+      customMessage: mismatch.message,
+      severityOverride: 'error',
+      details: mismatch.details,
+    }));
+  }
+
+  if (childDef.maxLength !== undefined && typeof value === 'string' && value.length > childDef.maxLength) {
+    issues.push(createValidationIssue({
+      code: 'profile-max-length-exceeded',
+      path,
+      resourceType,
+      customMessage: `String length ${value.length} exceeds maximum ${childDef.maxLength}`,
+      severityOverride: 'error',
+    }));
+  }
+
+  if (typeof value === 'number') {
+    const minValue = extractMinValue(childDef);
+    if (minValue !== undefined && value < minValue) {
+      issues.push(createValidationIssue({
+        code: 'profile-value-below-min',
+        path,
+        resourceType,
+        customMessage: `Value ${value} is less than minimum allowed ${minValue}`,
+        severityOverride: 'error',
+      }));
+    }
+    const maxValue = extractMaxValue(childDef);
+    if (maxValue !== undefined && value > maxValue) {
+      issues.push(createValidationIssue({
+        code: 'profile-value-above-max',
+        path,
+        resourceType,
+        customMessage: `Value ${value} exceeds maximum allowed ${maxValue}`,
+        severityOverride: 'error',
+      }));
+    }
+  }
 }
 
 export function isRecord(value: unknown): value is JsonRecord {

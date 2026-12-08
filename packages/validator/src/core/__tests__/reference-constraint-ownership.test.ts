@@ -1,5 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDefaultValidationSettings, type ValidationIssue } from '@records-fhir/validation-types';
+import {
+  createDefaultEngineValidationSettings as createDefaultValidationSettings,
+  type ValidationIssue,
+} from '@records-fhir/validation-types';
 import type { RecordsValidator } from '../validator-engine.js';
 import { createIsolatedCoreValidationFixture, expectOwnCoreProfilesResolved } from './isolated-core-validation-fixture.js';
 

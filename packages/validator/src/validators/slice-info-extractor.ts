@@ -8,8 +8,8 @@
  */
 
 import type { StructureDefinition, ElementDefinition, SlicingDefinition } from '../core/structure-definition-types.js';
+import { getCompiledProfilePlan, type CompiledProfilePlan } from '../core/compiled-profile-plan.js';
 import type { SliceDefinition } from './slice-types.js';
-import { createSliceElementIndex, getSliceElementPlan } from './slice-element-index.js';
 import { extractFixedFromElement, extractPatternFromElement, getValueAtPath } from './slice-utils.js';
 import { hasUnslicedDescendantConstraint } from './slice-discriminator-constraints.js';
 import { normalizeChildConstraintPath } from './slice-discriminator-path.js';
@@ -25,7 +25,6 @@ import {
   collectChildBindingDiscriminatorPaths,
   getElementTypes,
   getNonEmptyString,
-  getProfileElements,
   getSlicingDefinition,
   inferInheritedSlicing,
   isSliceInScope,
@@ -33,6 +32,7 @@ import {
 } from './slice-info-input.js';
 import {
   applyRootSliceConstraints,
+  inheritParentSliceMetadata,
   mergeAncestorTypeProfileSliceMetadata,
   mergeChildTypeProfileConstraints,
   mergeTypeProfilePatterns,
@@ -53,51 +53,50 @@ export async function extractSlicingInfo(
   slicingElementId?: string,
   resolveOwnedCodeDefinition?: ResolvedCodeDefinitionResolver,
 ): Promise<{ slicing: SlicingDefinition; slices: SliceDefinition[]; selectedSlicingElementId?: string } | null> {
-  const plan = getSliceElementPlan(profileSD);
-  const elements = plan?.elements ?? getProfileElements(profileSD);
-  const pathElements = plan?.atPath(elementPath) ?? elements.filter(element => element.path === elementPath);
+  const compiledPlan = getCompiledProfilePlan(profileSD, { verifyMutable: true });
+  const pathElements = compiledPlan.elementsListByPath.get(elementPath) ?? [];
   const baseElement = slicingElementId
-    ? pathElements.find(
-      element => element.id === slicingElementId && getSlicingDefinition(element),
-    )
-    : pathElements.find(
-      element => getSlicingDefinition(element),
-    );
-  const candidateSliceElements = pathElements.filter(element =>
-    typeof element.sliceName === 'string' && element.sliceName.length > 0
-      && isSliceInScope(element, slicingElementId),
-  );
+    ? (() => {
+      const byId = compiledPlan.elementsById.get(slicingElementId);
+      if (byId && byId.path === elementPath && getSlicingDefinition(byId)) return byId;
+      return pathElements.find(element => element.id === slicingElementId && getSlicingDefinition(element));
+    })()
+    : compiledPlan.slicingRoots.get(elementPath);
+  const slicesAtPath = compiledPlan.slicesByPath.get(elementPath) ?? [];
+  const candidateSliceElements = slicingElementId
+    ? slicesAtPath.filter(element => isSliceInScope(element, slicingElementId))
+    : slicesAtPath;
   if ((!baseElement || !baseElement.slicing) && candidateSliceElements.length === 0) return null;
 
-  const slicingDef = getSlicingDefinition(baseElement) ?? inferInheritedSlicing(candidateSliceElements);
+  const slicingDef = getSlicingDefinition(baseElement) ?? inferInheritedSlicing(candidateSliceElements as ElementDefinition[]);
   const childBindingDiscriminatorPaths = collectChildBindingDiscriminatorPaths(slicingDef);
   const slices: SliceDefinition[] = [];
   const sliceScopeId = slicingElementId ?? getNonEmptyString(baseElement?.id);
   const scopedSlices = candidateSliceElements.filter(element => isSliceInScope(element, sliceScopeId));
-  const elementIndex = plan ? plan.indexFor(scopedSlices) : createSliceElementIndex(elements, scopedSlices);
-  const constraintIdsIndexable = elementIndex
-    && (plan?.idsIndexable ?? elements.every(element => element.id == null || typeof element.id === 'string'));
   const seenSliceIds = new Set<string>();
-
-  for (const element of pathElements) {
-    if (typeof element.sliceName !== 'string' || element.sliceName.length === 0
-      || !isSliceInScope(element, sliceScopeId)) continue;
-    const sliceIdentity = getNonEmptyString(element.id) ?? `${element.path}:${element.sliceName}`;
-    if (seenSliceIds.has(sliceIdentity)) continue;
-    seenSliceIds.add(sliceIdentity);
-
+  const slicesByName = new Map<string, SliceDefinition>();
+  const buildSlice = async (element: ElementDefinition): Promise<SliceDefinition> => {
     const sliceDef: SliceDefinition = {
-      sliceName: element.sliceName,
+      sliceName: element.sliceName!,
       path: element.path,
       min: typeof element.min === 'number' && Number.isFinite(element.min) ? element.min : 0,
       max: getNonEmptyString(element.max) ?? '*',
       discriminator: slicingDef.discriminator,
       type: getElementTypes(element),
     };
-    applyRootSliceConstraints(sliceDef, element, constraintIdsIndexable
-      ? elementIndex.descendants(`${element.id ?? `${elementPath}:${element.sliceName}`}.`) : elements);
-
+    const rootConstraintPrefix = `${element.id ?? `${elementPath}:${element.sliceName}`}.`;
     const slicePrefix = element.id ? `${element.id}.` : `${elementPath}:${element.sliceName}.`;
+    const sliceDescendants = compiledPlan.getSliceDescendants(slicePrefix) as ElementDefinition[];
+    applyRootSliceConstraints(
+      sliceDef,
+      element,
+      compiledPlan.idsIndexable
+        ? (rootConstraintPrefix === slicePrefix
+          ? sliceDescendants
+          : compiledPlan.getSliceDescendants(rootConstraintPrefix) as ElementDefinition[])
+        : compiledPlan.elements as ElementDefinition[],
+    );
+
     const childPatterns = new Map<string, unknown>();
     const childFixed = new Map<string, unknown>();
     const childMin = new Map<string, number>();
@@ -105,7 +104,7 @@ export async function extractSlicingInfo(
     const childTypes = new Map<string, Array<{ code: string; profile?: string[]; targetProfile?: string[] }>>();
     const childBindingValueSets = new Map<string, string>();
 
-    for (const candidate of elementIndex?.descendants(slicePrefix) ?? elements) {
+    for (const candidate of sliceDescendants) {
       if (typeof candidate.id !== 'string') continue;
       if (!candidate.id.startsWith(slicePrefix)) continue;
       const relativePath = candidate.id.substring(slicePrefix.length);
@@ -126,14 +125,14 @@ export async function extractSlicingInfo(
 
     await mergeProfiledTypeMetadata({ element, childTypes, childPatterns, childFixed, childMin, childBindingValueSets, typeProfileResolver });
     await mergeAncestorTypeProfileSliceMetadata({
-      element, elements: elementIndex?.ancestors(element.id) ?? elements, elementPath, sliceDef,
+      element, elements: compiledPlan.getAncestorsById(element.id) as ElementDefinition[], elementPath, sliceDef,
       childPatterns, childFixed, childMin, childTypes,
       resolver: typeProfileResolver,
     });
     inferChoiceSliceType(sliceDef, elementPath);
 
     const childBindingCodes = await loadChildBindingCodes(
-      childBindingValueSets, childBindingDiscriminatorPaths, valueSetLoader, element.sliceName,
+      childBindingValueSets, childBindingDiscriminatorPaths, valueSetLoader, element.sliceName!,
     );
 
     if (childPatterns.size > 0) sliceDef.childPatterns = childPatterns;
@@ -146,8 +145,18 @@ export async function extractSlicingInfo(
 
     await mergeRootBindingCodes(sliceDef, element, valueSetLoader);
     await loadResolvedCodeDiscriminatorEvidence(sliceDef, typeProfileResolver, element, profileSD, resolveOwnedCodeDefinition);
-    if (lacksDiscriminatingValue(profileSD, sliceDef, element)) sliceDef.undiscriminated = true;
-    slices.push(sliceDef);
+    const parentSlice = await resolveParentSlice(element, slicesAtPath, slicesByName, buildSlice);
+    if (parentSlice) inheritParentSliceMetadata(sliceDef, parentSlice);
+    if (lacksDiscriminatingValue(compiledPlan, sliceDef, element)) sliceDef.undiscriminated = true;
+    slicesByName.set(sliceDef.sliceName, sliceDef);
+    return sliceDef;
+  };
+
+  for (const element of scopedSlices) {
+    const sliceIdentity = getNonEmptyString(element.id) ?? `${element.path}:${element.sliceName}`;
+    if (seenSliceIds.has(sliceIdentity)) continue;
+    seenSliceIds.add(sliceIdentity);
+    slices.push(slicesByName.get(element.sliceName!) ?? await buildSlice(element));
   }
 
   logSliceExtraction(slices.length, elementPath);
@@ -207,7 +216,7 @@ function discriminatingBindingValueSet(element: ElementDefinition): string | und
 
 /** Only a snapshot is conclusive: a differential inherits discriminator values. */
 function lacksDiscriminatingValue(
-  profileSD: StructureDefinition,
+  compiledPlan: CompiledProfilePlan,
   sliceDef: SliceDefinition,
   element: ElementDefinition,
 ): boolean {
@@ -215,7 +224,7 @@ function lacksDiscriminatingValue(
   // emits SLICING_CANNOT_BE_EVALUATED for it even without a discriminator value.
   if (sliceDef.max === '0') return false;
   const discriminators = sliceDef.discriminator ?? [];
-  return (profileSD.snapshot?.element?.length ?? 0) > 0
+  return compiledPlan.hasSnapshot
     && discriminators.length > 0
     && discriminators.every(discriminator =>
       (discriminator.type === 'pattern' || discriminator.type === 'value')
@@ -229,7 +238,7 @@ function lacksDiscriminatingValue(
         return sliceDef.pattern === undefined
           && sliceDef.fixed === undefined && !discriminatingBindingValueSet(element);
       }
-      const child = profileSD.snapshot?.element?.find(candidate => candidate.id === `${element.id}.${path}`);
+      const child = compiledPlan.elementsById.get(`${element.id}.${path}`);
       // An omitted child may still inherit its assertion from an unresolved datatype profile.
       if (!child || [element, child].some(candidate => getElementTypes(candidate).some(type => type.profile?.length))) return false;
       return !sliceDef.childFixed?.has(path) && !sliceDef.childPatterns?.has(path)
@@ -315,4 +324,23 @@ function recordChildCardinality(
   if ((candidate.min ?? 0) > 0) childMin.set(relativePath, candidate.min!);
   const maximum = candidate.max === undefined || candidate.max === '*' ? NaN : Number(candidate.max);
   if (Number.isInteger(maximum)) childMax.set(relativePath, maximum);
+}
+
+async function resolveParentSlice(
+  element: ElementDefinition,
+  pathElements: readonly ElementDefinition[],
+  slicesByName: Map<string, SliceDefinition>,
+  buildSlice: (candidate: ElementDefinition) => Promise<SliceDefinition>,
+): Promise<SliceDefinition | undefined> {
+  const slash = element.sliceName?.lastIndexOf('/') ?? -1;
+  if (slash <= 0) return undefined;
+  const parentName = element.sliceName!.slice(0, slash);
+  const existing = slicesByName.get(parentName);
+  if (existing) return existing;
+  const parentId = typeof element.id === 'string' && element.id.endsWith(`/${element.sliceName!.slice(slash + 1)}`)
+    ? element.id.slice(0, element.id.lastIndexOf('/'))
+    : undefined;
+  const parentElement = pathElements.find(candidate =>
+    candidate.sliceName === parentName && (!parentId || candidate.id === parentId));
+  return parentElement ? buildSlice(parentElement) : undefined;
 }

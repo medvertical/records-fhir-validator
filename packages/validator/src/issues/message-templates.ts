@@ -38,51 +38,29 @@ export const MessageTemplates: Partial<Record<ValidationCode, string>> = {
     'terminology-snomed-syntax-unverified':
         'SNOMED CT expression syntax could not be fully checked because the {syntaxLimitReason} was reached; syntax validation is incomplete.',
 
-    'metadata-version-id-invalid-type':
-        "versionId must be a string",
-    'metadata-version-id-empty':
-        "versionId cannot be empty",
-    'metadata-version-id-invalid-format':
-        "versionId does not match FHIR id type pattern: {value}",
-    'metadata-version-id-timestamp-pattern':
-        "versionId appears to be a timestamp: {value}",
-    'metadata-version-id-non-positive':
-        "versionId should be a positive number: {value}",
-    'metadata-version-id-special-chars-only':
-        "versionId should not consist only of special characters: {value}",
-    'metadata-version-id-etag-format':
-        "versionId appears to be in ETag format: {value}",
-    'metadata-version-id-same-as-id':
-        "versionId matches resource.id; this is an informational metadata heuristic",
-    'metadata-version-id-very-high':
-        "versionId is unusually high: {value}",
-    'metadata-version-id-validation-error':
-        "versionId validation failed: {error}",
+    'metadata-version-id-invalid-type': "versionId must be a string",
+    'metadata-version-id-empty': "versionId cannot be empty",
+    'metadata-version-id-invalid-format': "versionId does not match FHIR id type pattern: {value}",
+    'metadata-version-id-timestamp-pattern': "versionId appears to be a timestamp: {value}",
+    'metadata-version-id-non-positive': "versionId should be a positive number: {value}",
+    'metadata-version-id-special-chars-only': "versionId should not consist only of special characters: {value}",
+    'metadata-version-id-etag-format': "versionId appears to be in ETag format: {value}",
+    'metadata-version-id-same-as-id': "versionId matches resource.id; this is an informational metadata heuristic",
+    'metadata-version-id-very-high': "versionId is unusually high: {value}",
+    'metadata-version-id-validation-error': "versionId validation failed: {error}",
 
-    'metadata-last-updated-invalid-type':
-        "lastUpdated must be a string",
-    'metadata-last-updated-missing-timezone':
-        "lastUpdated is missing timezone indicator",
-    'metadata-last-updated-invalid-format':
-        "lastUpdated does not match instant format: {value}",
-    'metadata-last-updated-non-utc':
-        "lastUpdated uses non-UTC timezone: {value}",
-    'metadata-last-updated-missing-seconds':
-        "lastUpdated is missing seconds precision",
-    'metadata-last-updated-future':
-        "lastUpdated is in the future: {value}",
-    'metadata-last-updated-old':
-        "lastUpdated is very old (before {threshold}): {value}",
-    'metadata-last-updated-unix-epoch':
-        "lastUpdated is near Unix epoch: {value}",
-    'metadata-last-updated-at-midnight':
-        "lastUpdated is exactly at midnight (possibly truncated): {value}",
-    'metadata-last-updated-validation-error':
-        "lastUpdated validation failed: {error}",
-    'metadata-chronological-order-violation':
-        "Timestamps are not in chronological order",
-    'metadata-identical-timestamps':
-        "Multiple timestamps have identical values",
+    'metadata-last-updated-invalid-type': "lastUpdated must be a string",
+    'metadata-last-updated-missing-timezone': "lastUpdated is missing timezone indicator",
+    'metadata-last-updated-invalid-format': "lastUpdated does not match instant format: {value}",
+    'metadata-last-updated-non-utc': "lastUpdated uses non-UTC timezone: {value}",
+    'metadata-last-updated-missing-seconds': "lastUpdated is missing seconds precision",
+    'metadata-last-updated-future': "lastUpdated is in the future: {value}",
+    'metadata-last-updated-old': "lastUpdated is very old (before {threshold}): {value}",
+    'metadata-last-updated-unix-epoch': "lastUpdated is near Unix epoch: {value}",
+    'metadata-last-updated-at-midnight': "lastUpdated is exactly at midnight (possibly truncated): {value}",
+    'metadata-last-updated-validation-error': "lastUpdated validation failed: {error}",
+    'metadata-chronological-order-violation': "Timestamps are not in chronological order",
+    'metadata-identical-timestamps': "Multiple timestamps have identical values",
 
     'metadata-tag-invalid-array':
         "meta.tag must be an array",
@@ -198,6 +176,8 @@ export const MessageTemplates: Partial<Record<ValidationCode, string>> = {
 
     'reference-bundle-unresolved':
         "Unresolved bundle reference: {reference}",
+    'reference-parameters-unresolved':
+        "Unable to resolve resource with reference '{reference}'",
     'reference-bundle-duplicate-fullurl':
         "Duplicate fullUrl in bundle: {fullUrl}",
     'reference-bundle-fullurl-mismatch':

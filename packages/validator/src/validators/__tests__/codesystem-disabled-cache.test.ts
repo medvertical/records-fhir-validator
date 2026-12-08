@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TerminologyApiClient } from '../terminology-api-client';
+import { setTerminologyHttpTransport, type TerminologyHttpTransport } from '../terminology-http-transport';
 import { ValueSetCache } from '../valueset-cache';
 import type { TerminologyResolutionConfig } from '../valueset-types';
 
@@ -8,12 +9,14 @@ const config = (validateCodes: boolean): TerminologyResolutionConfig => ({
   serverDelegation: { expandValueSets: false, validateCodes, cacheResults: true, cacheTTLSeconds: 3600 },
 });
 const response = { resourceType: 'Parameters', parameter: [{ name: 'result', valueBoolean: false }] };
-const get = vi.hoisted(() => vi.fn());
-vi.mock('axios', async importOriginal => {
-  const actual = await importOriginal<typeof import('axios')>();
-  return { ...actual, default: { ...actual.default, get } };
+const get = vi.fn();
+beforeEach(() => {
+  get.mockReset().mockResolvedValue({ data: response });
+  setTerminologyHttpTransport({ get, post: vi.fn() } as unknown as TerminologyHttpTransport);
 });
-beforeEach(() => get.mockReset().mockResolvedValue({ data: response }));
+afterEach(() => {
+  setTerminologyHttpTransport(undefined);
+});
 
 describe('disabled CodeSystem validation cache contract', () => {
   it('does not poison authoritative cache across disabled enabled disabled transitions', async () => {

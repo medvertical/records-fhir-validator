@@ -1,5 +1,5 @@
 import { withProfileReferenceInventorySnapshot } from '../validation-dependency-snapshot.js';
-import type { ProfileApplicationSource, ValidationSettings } from '@records-fhir/validation-types';
+import type { ProfileApplicationSource, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import { ReferenceTargetValidator } from '../validators/reference-target-validator.js';
 import type { ReferenceResolver } from '../validators/slicing-validator.js';
 import { type AppliedProfileBasis, BatchValidationAbortedError } from './batch-validator.js';
@@ -212,6 +212,7 @@ export class MultiAspectValidationSession {
         this.options.shouldStop,
         containingResource,
         context.structureDef,
+        this.options.deps.supportingResources,
       );
     }
     return this.policy.buildResult(collectedAspects, context.structureDef, profileFallbackIssue, fhirVersion, resource);
@@ -246,6 +247,7 @@ export class MultiAspectValidationSession {
         collectedAspects,
         enclosingBundle,
         this.options.shouldStop,
+        structureDef,
       );
       this.throwIfStopped();
     }

@@ -1,4 +1,4 @@
-import type { ValidationSettings } from '@records-fhir/validation-types';
+import type { EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/issue-factory.js';
 import { BatchValidationAbortedError, type BatchValidationOptions } from './batch-validator.js';
 import { buildMultiAspectValidateCallback } from './multi-aspect-validate-callback.js';
@@ -36,18 +36,28 @@ export async function validateRecordsAspects(
   return result;
 }
 
+const MAX_AUTO_DOWNLOAD_BASIS_RETRIES = 4;
+
 async function validateWithFreshProfileBasis(
   resource: unknown,
   options: BatchValidationOptions,
   validationPackPolicy: ValidationPackPolicyConfig | undefined,
   validate: () => Promise<MultiAspectValidateResult>,
 ): Promise<MultiAspectValidateResult> {
-  try {
-    return await withPackageCatalogPreparation(validate);
-  } catch (error) {
-    if (!(error instanceof PreparedProfileBasisChangedError)) throw error;
+  let installedRetries = 0;
+  for (;;) {
+    try {
+      return await withPackageCatalogPreparation(validate);
+    } catch (error) {
+      if (!(error instanceof PreparedProfileBasisChangedError)) throw error;
+      if (options.shouldStop?.()) throw new BatchValidationAbortedError();
+      if (error.reason === 'package-installed' && installedRetries < MAX_AUTO_DOWNLOAD_BASIS_RETRIES) {
+        installedRetries += 1;
+        continue;
+      }
+      break;
+    }
   }
-  if (options.shouldStop?.()) throw new BatchValidationAbortedError();
 
   // Only a separately verified attempt can supply findings after the first
   // preparation was invalidated. The original assessment remains incomplete.

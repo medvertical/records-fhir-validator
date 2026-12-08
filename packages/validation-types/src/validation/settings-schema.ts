@@ -221,20 +221,3 @@ export function hasValidSettingsFields(data: unknown): boolean {
     const result = EngineValidationSettingsUpdateSchema.safeParse(normalizeValidationSettings(data as Record<string, unknown>));
     return result.success && Object.keys(result.data).length > 0;
 }
-
-/** @deprecated Use EngineValidationSettingsSchema (or Records' platform schema). */
-export const ValidationSettingsSchema = EngineValidationSettingsSchema;
-/** @deprecated Use EngineValidationSettingsUpdateSchema (or Records' platform schema). */
-export const ValidationSettingsUpdateSchema = EngineValidationSettingsUpdateSchema;
-/** @deprecated Use EngineValidationSettingsZod. */
-export type ValidationSettingsZod = EngineValidationSettingsZod;
-/** @deprecated Use EngineValidationSettingsUpdateZod. */
-export type ValidationSettingsUpdateZod = EngineValidationSettingsUpdateZod;
-/** @deprecated Use parseEngineSettings. */
-export const parseSettings = parseEngineSettings;
-/** @deprecated Use safeParseEngineSettings. */
-export const safeParseSettings = safeParseEngineSettings;
-/** @deprecated Use parseEngineSettingsUpdate. */
-export const parseSettingsUpdate = parseEngineSettingsUpdate;
-/** @deprecated Use safeParseEngineSettingsUpdate. */
-export const safeParseSettingsUpdate = safeParseEngineSettingsUpdate;

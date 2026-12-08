@@ -2,7 +2,7 @@ import { carryPatientNarrativeOrigins, reconcilePatientNarrativeIssues } from '.
 import type { StructureDefinition } from './structure-definition-types.js';
 import type { ProfileCache } from '../cache/profile-cache.js';
 import { logger } from '../logger.js';
-import type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
+import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import type { BestPracticeValidator } from '../validators/best-practice-validator.js';
 import type { ReferenceResolver } from '../validators/slicing-validator.js';
 import type { TerminologyResourceValidator } from '../validators/terminology-resource-validator.js';
@@ -16,15 +16,22 @@ import type {
   TerminologyExecutor,
 } from './executors/index.js';
 import { isFhirResource, type FhirResource } from './fhir-resource.js';
-import { mandatedProfileAdditions, mandatedProfileBeside } from './mandated-profile-pass.js';
+import {
+  isBaseResourceStructureDefinition,
+  mandatedProfileAdditions,
+  mandatedProfileBeside,
+} from './mandated-profile-pass.js';
 import { combineReferenceResolvers, createBundleReferenceResolver,
   type BundleCanonicalResolver, type BundleReferenceIndexCache } from './multi-aspect-bundle-reference-resolver.js';
 import type { QuestionnaireContextRegistry } from './questionnaire-context-registry.js';
+import type { SupportingResourceRegistry } from './supporting-resource-registry.js';
+import { getImplementationGuideGlobalProfiles } from './implementation-guide-conformance.js';
 import {
   prepareSingleResourceProfile,
   type FhirClientLike,
 } from './single-resource-profile-preparation.js';
 import { collectSingleResourceValidationIssues } from './single-resource-validation.js';
+import { withQuestionnaireLookup } from '../validators/questionnaire-derivation-context.js';
 import { withoutSupersededSliceMinimums } from './bundle-document-context.js';
 import type { SingleResourceConformanceInput, SingleResourceProfileConformance } from './single-resource-profile-conformance.js';
 import type { SnapshotGenerator } from './snapshot-generator.js';
@@ -71,6 +78,9 @@ export interface RecordsSingleResourceValidationContext {
   bestPracticeValidator: BestPracticeValidator;
   terminologyResourceValidator: TerminologyResourceValidator;
   questionnaireRegistry?: QuestionnaireContextRegistry;
+  supportingResources?: SupportingResourceRegistry;
+  /** Set on secondary profile passes so global/mandated profiles cannot mutually recurse. */
+  skipMandatedProfiles?: boolean;
   strictMode: boolean;
   validationPackPolicy?: ValidationPackPolicyConfig;
   onStructureDef?: (sd: StructureDefinition | undefined) => void;
@@ -80,7 +90,7 @@ export interface RecordsSingleResourceValidationContext {
     fhirVersion: 'R4' | 'R5' | 'R6',
   ): Promise<ValidationIssue[]>;
   validateContainedResourcesIfNeeded(resource: FhirResource): Promise<ValidationIssue[]>;
-  validateParametersResourcesIfNeeded(resource: FhirResource): Promise<ValidationIssue[]>;
+  validateParametersResourcesIfNeeded(resource: FhirResource, structureDef?: StructureDefinition): Promise<ValidationIssue[]>;
   validateAgainstProfile(
     resource: FhirResource,
     profileUrl: string,
@@ -163,37 +173,40 @@ export async function executeRecordsResourceValidation(
     referenceResolver: effectiveReferenceResolver, localReferenceResolver, enclosingBundle,
     containingResource: input.containingResource ?? resource,
   });
-  let issues = await collectSingleResourceValidationIssues(
-    {
-      resource,
-      profileUrl: declaredProfileUrl,
-      fhirVersion,
-      selectedRelease: input.selectedRelease,
-      structureDef,
-      strictMode: context.strictMode,
-      settings,
-      profileFallbackIssue,
-      codeInferredProfile,
-      contextQuestionnaire,
-      referenceResolver: effectiveReferenceResolver,
-      enclosingBundle,
-      launchContext: input.launchContext,
-      conformance,
-      organizationId,
-      serverId,
-    },
-    {
-      structuralExecutor: context.structuralExecutor,
-      profileExecutor: context.profileExecutor,
-      terminologyExecutor: context.terminologyExecutor,
-      invariantExecutor: context.invariantExecutor,
-      customRuleExecutor: context.customRuleExecutor,
-      metadataExecutor: context.metadataExecutor,
-      referenceExecutor: context.referenceExecutor,
-      bestPracticeValidator: context.bestPracticeValidator,
-      terminologyResourceValidator: context.terminologyResourceValidator,
-      validateBundleEntriesIfNeeded: context.validateBundleEntriesIfNeeded,
-    },
+  let issues = await withQuestionnaireLookup(
+    url => context.questionnaireRegistry?.get(url),
+    () => collectSingleResourceValidationIssues(
+      {
+        resource,
+        profileUrl: declaredProfileUrl,
+        fhirVersion,
+        selectedRelease: input.selectedRelease,
+        structureDef,
+        strictMode: context.strictMode,
+        settings,
+        profileFallbackIssue,
+        codeInferredProfile,
+        contextQuestionnaire,
+        referenceResolver: effectiveReferenceResolver,
+        enclosingBundle,
+        launchContext: input.launchContext,
+        conformance,
+        organizationId,
+        serverId,
+      },
+      {
+        structuralExecutor: context.structuralExecutor,
+        profileExecutor: context.profileExecutor,
+        terminologyExecutor: context.terminologyExecutor,
+        invariantExecutor: context.invariantExecutor,
+        customRuleExecutor: context.customRuleExecutor,
+        metadataExecutor: context.metadataExecutor,
+        referenceExecutor: context.referenceExecutor,
+        bestPracticeValidator: context.bestPracticeValidator,
+        terminologyResourceValidator: context.terminologyResourceValidator,
+        validateBundleEntriesIfNeeded: context.validateBundleEntriesIfNeeded,
+      },
+    ),
   );
   return finalizeSingleResourceIssues({
     resource,
@@ -232,8 +245,10 @@ async function finalizeSingleResourceIssues(params: {
   let issues = params.issues;
   if (profileLoadIssue) issues.push(profileLoadIssue);
   issues.push(...await context.validateContainedResourcesIfNeeded(resource));
-  issues.push(...await context.validateParametersResourcesIfNeeded(resource));
-  issues.push(...await collectMandatedProfileIssues(resource, declaredProfileUrl, fhirVersion, issues, context));
+  issues.push(...await context.validateParametersResourcesIfNeeded(resource, structureDef));
+  issues.push(...await collectMandatedProfileIssues(
+    resource, declaredProfileUrl, structureDef, fhirVersion, issues, context,
+  ));
   if (resource.resourceType === 'Bundle') {
     // Nested Bundle consequences must not replace this Bundle's own slice minimum.
     issues = carryPatientNarrativeOrigins([issues], withoutSupersededSliceMinimums(
@@ -275,16 +290,36 @@ export function finalizeGovernedResourceIssues(
 async function collectMandatedProfileIssues(
   resource: FhirResource,
   declaredProfileUrl: string,
+  appliedStructureDef: StructureDefinition,
   fhirVersion: 'R4' | 'R5' | 'R6',
   alreadyReported: ValidationIssue[],
   context: RecordsSingleResourceValidationContext,
 ): Promise<ValidationIssue[]> {
-  const mandatedProfileUrl = mandatedProfileBeside(resource, declaredProfileUrl);
-  if (!mandatedProfileUrl) return [];
-  const mandatedIssues = await context.validateAgainstProfile(
-    resource,
-    mandatedProfileUrl,
-    fhirVersion,
-  );
-  return mandatedProfileAdditions(alreadyReported, mandatedIssues, mandatedProfileUrl);
+  if (context.skipMandatedProfiles) return [];
+  const appliedBase = declaredProfileUrl.split('|')[0];
+  const besideUrls: string[] = [];
+  const seen = new Set<string>([appliedBase]);
+  const addCandidate = (url: string | null | undefined): void => {
+    if (!url) return;
+    const base = url.split('|')[0];
+    if (seen.has(base)) return;
+    seen.add(base);
+    besideUrls.push(url);
+  };
+  addCandidate(mandatedProfileBeside(resource, declaredProfileUrl));
+  for (const globalProfile of getImplementationGuideGlobalProfiles(resource.resourceType, context.supportingResources)) {
+    addCandidate(globalProfile);
+  }
+  if (besideUrls.length === 0) return [];
+  const includeTerminologyBindings = isBaseResourceStructureDefinition(appliedStructureDef, resource.resourceType);
+  const options = includeTerminologyBindings ? { includeTerminologyBindings: true } : undefined;
+  const reported = [...alreadyReported];
+  const additions: ValidationIssue[] = [];
+  for (const besideUrl of besideUrls) {
+    const mandatedIssues = await context.validateAgainstProfile(resource, besideUrl, fhirVersion);
+    const added = mandatedProfileAdditions(reported, mandatedIssues, besideUrl, options);
+    reported.push(...added);
+    additions.push(...added);
+  }
+  return additions;
 }

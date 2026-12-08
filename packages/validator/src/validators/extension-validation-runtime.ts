@@ -246,11 +246,20 @@ function extractExtensionContextInvariants(definition: StructureDefinition | nul
   return invariants.length > 0 ? invariants : null;
 }
 
-function extractExtensionRootMaxCardinality(definition: StructureDefinition | null): number | null {
-  if (!definition) return null;
+const ROOT_MAX_CARDINALITY_EXEMPT_EXTENSIONS = new Set([
   // hl7.fhir.uv.extensions.r4#5.3.0/5.4.0 declares Extension.max = "1" on textLink,
   // but textLink is repeatable on a single Narrative in IPS bundles and fhir-test-cases.
-  if (definition.url === 'http://hl7.org/fhir/StructureDefinition/textLink') return null;
+  'http://hl7.org/fhir/StructureDefinition/textLink',
+  // hl7.fhir.r4b.core#4.3.0 and hl7.fhir.r5.core#5.0.0 publish hundreds of core
+  // StructureDefinitions with duplicate identical elementdefinition-translatable
+  // extensions on ElementDefinition, inherited by derived profile snapshots even
+  // though hl7.fhir.uv.extensions declares Extension.max = "1".
+  'http://hl7.org/fhir/StructureDefinition/elementdefinition-translatable',
+]);
+
+function extractExtensionRootMaxCardinality(definition: StructureDefinition | null): number | null {
+  if (!definition) return null;
+  if (definition.url && ROOT_MAX_CARDINALITY_EXEMPT_EXTENSIONS.has(definition.url)) return null;
   const root = definition.snapshot?.element?.find(el => el.path === 'Extension')
     ?? definition.differential?.element?.find(el => el.path === 'Extension');
   if (!root || typeof root.max !== 'string' || root.max === '*') return null;

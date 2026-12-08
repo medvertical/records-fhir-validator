@@ -1,12 +1,18 @@
 import { ImmutableProfileMetadataScope, withBatchProfileMetadataCache, withProfileReferenceBatchSnapshot, withProfileReferenceInventorySnapshot } from '../validation-dependency-snapshot.js';
 import { createValidationCanonicalAliasContext, withValidationCanonicalAliases } from './validation-canonical-alias-context.js';
-import type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
+import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import type { StructureDefinitionLoader } from './structure-definition-loader.js';
 import type { TerminologyProvider, TerminologyResolutionWithProviderConfig } from '../terminology/terminology-provider.js';
 import type { FhirClientLike } from './profile-loader-utils.js';
 import type { BatchValidationOptions } from './batch-validator.js';
 import type { AnomalyFinding, AnomalyDetectorConfig } from '../validators/anomaly-detector.js';
-import { resolveRecordsValidatorConfig, type RecordsValidatorConfig } from './validator-engine-config.js';
+import {
+  createValidatorInstanceDiContext,
+  resolveRecordsValidatorConfig,
+  runWithValidatorInstanceDi,
+  type RecordsValidatorConfig,
+  type ValidatorInstanceDiContext,
+} from './validator-engine-config.js';
 import {
   createRecordsValidatorComponents,
   type RecordsValidatorComponents,
@@ -28,8 +34,7 @@ import type { FhirResourceRecord } from '../reference/bundle-reference-types.js'
 import { isFhirResource, type FhirResource } from './fhir-resource.js';
 import type { MultiAspectValidateResult } from './multi-aspect-types.js';
 import { ProfileWarmupCoordinator } from './profile-warmup-coordinator.js';
-import { validateRecordsBundleEntries } from './validator-bundle-entry-runtime.js';
-import { BundleReferenceIndexCache } from './multi-aspect-bundle-reference-resolver.js';
+import { BundleReferenceIndexCache, validateRecordsBundleEntries } from './validator-bundle-entry-runtime.js';
 import { ValidatorRuntimeControls } from './validator-runtime-controls.js';
 import type { CustomRuleSelectedRelease } from '../custom-rules/applicability.js';
 import type { LaunchContextMap } from '../validators/questionnaire-sdc-expressions.js';
@@ -40,6 +45,7 @@ export type { RecordsValidatorConfig, ValidationContext } from './validator-engi
 
 export class RecordsValidator {
   private config: RecordsValidatorConfig;
+  private readonly instanceDi: ValidatorInstanceDiContext | undefined;
   private readonly canonicalAliasContext: ReturnType<typeof createValidationCanonicalAliasContext>;
   private readonly components: RecordsValidatorComponents;
   private available: boolean = false;
@@ -50,32 +56,33 @@ export class RecordsValidator {
 
   constructor(config: RecordsValidatorConfig = {}) {
     this.config = resolveRecordsValidatorConfig(config);
+    this.instanceDi = createValidatorInstanceDiContext(this.config);
     this.canonicalAliasContext = createValidationCanonicalAliasContext(this.config.canonicalAliases);
 
-    this.components = createRecordsValidatorComponents(this.config);
     const initialTx = this.config.terminologyResolution || this.config.terminologyProvider
       ? { ...this.config.terminologyResolution, ...(this.config.terminologyProvider ? { provider: this.config.terminologyProvider } : {}) }
       : undefined;
-    this.runtimeControls = new ValidatorRuntimeControls(this.components, this.profileWarmupCoordinator, initialTx);
-
+    this.components = this.runDi(() => createRecordsValidatorComponents(this.config));
+    this.runtimeControls = this.runDi(() => new ValidatorRuntimeControls(this.components, this.profileWarmupCoordinator, initialTx));
     this.initializationPromise = this.initialize();
   }
 
+  private runDi<T>(operation: () => T): T {
+    return runWithValidatorInstanceDi(this.instanceDi, operation);
+  }
+
   private async initialize(): Promise<void> {
-    this.available = await checkRecordsValidatorAvailability(this.components.sdLoader);
+    this.available = await this.runDi(() => checkRecordsValidatorAvailability(this.components.sdLoader));
   }
 
-  async waitForInitialization(): Promise<void> {
-    await this.initializationPromise;
-  }
+  async waitForInitialization(): Promise<void> { await this.initializationPromise; }
+  isAvailable(): boolean { return this.available; }
 
-  isAvailable(): boolean {
-    return this.available;
-  }
   async validateBatch(
     resources: unknown[],
     options: BatchValidationOptions = {}
   ): Promise<Map<unknown, ValidationIssue[]> | Map<unknown, MultiAspectValidateResult>> {
+    return this.runDi(async () => {
     const validationOptions = { ...options, selectedRelease: options.selectedRelease === undefined ? options.fhirVersion ?? 'R4' : options.selectedRelease };
     const terminologyContext = await resolveTerminologySourceContext(options);
     return withValidationCanonicalAliases(this.canonicalAliasContext, () => withSnapshotProfileChecks(terminologyContext, () => this.components.valuesetValidator.withSourceContext(terminologyContext, async () => {
@@ -91,12 +98,14 @@ export class RecordsValidator {
     this.components.sdLoader.setProfileResolutionContext(terminologyContext, validationOptions.settings);
     return this.immutableProfileMetadata.run(this.components.sdLoader.getDependencyCaptureScope(), capturedRun);
     }), resources));
+    });
   }
 
   async validateAspects(
     resource: unknown,
     options: BatchValidationOptions,
   ): Promise<MultiAspectValidateResult> {
+    return this.runDi(async () => {
     const validationOptions = { ...options, selectedRelease: options.selectedRelease === undefined ? options.fhirVersion ?? 'R4' : options.selectedRelease };
     const terminologyContext = await resolveTerminologySourceContext(options);
     return withValidationCanonicalAliases(this.canonicalAliasContext, () => withSnapshotProfileChecks(terminologyContext, () => this.components.valuesetValidator.withSourceContext(terminologyContext, async () => {
@@ -104,6 +113,7 @@ export class RecordsValidator {
     this.runtimeControls.applySettings(validationOptions.settings as ValidationSettings | undefined);
     return validateRecordsAspects(resource, validationOptions, this.createBatchValidationContext());
     }), [resource]));
+    });
   }
 
   private createBatchValidationContext(): RecordsBatchValidationContext {
@@ -130,11 +140,13 @@ export class RecordsValidator {
     selectedRelease: CustomRuleSelectedRelease | null = fhirVersion,
     launchContext?: LaunchContextMap,
   ): Promise<ValidationIssue[]> {
-    const terminologyContext = await resolveTerminologySourceContext({ organizationId, serverId, fhirVersion, settings });
-    const run = () => this.validateWithInput({ resource, profileUrl, fhirVersion, selectedRelease, settings, fhirClient, referenceResolver, launchContext, organizationId, serverId }, recursionDepth);
-    return withValidationCanonicalAliases(this.canonicalAliasContext, () => withSnapshotProfileChecks(terminologyContext, () => withProfileReferenceInventorySnapshot(() =>
-      this.components.valuesetValidator.withSourceContext(terminologyContext, () =>
-        withOptionalPackageCatalogPreparation([resource], { profileUrl, terminologySnapshotSha256: terminologyContext.terminologySnapshotSha256, recursionDepth }, run))), [resource]));
+    return this.runDi(async () => {
+      const terminologyContext = await resolveTerminologySourceContext({ organizationId, serverId, fhirVersion, settings });
+      const run = () => this.validateWithInput({ resource, profileUrl, fhirVersion, selectedRelease, settings, fhirClient, referenceResolver, launchContext, organizationId, serverId }, recursionDepth);
+      return withValidationCanonicalAliases(this.canonicalAliasContext, () => withSnapshotProfileChecks(terminologyContext, () => withProfileReferenceInventorySnapshot(() =>
+        this.components.valuesetValidator.withSourceContext(terminologyContext, () =>
+          withOptionalPackageCatalogPreparation([resource], { profileUrl, terminologySnapshotSha256: terminologyContext.terminologySnapshotSha256, recursionDepth }, run))), [resource]));
+    });
   }
 
   private async validateWithInput(
@@ -168,6 +180,8 @@ export class RecordsValidator {
       bestPracticeValidator: this.components.bestPracticeValidator,
       terminologyResourceValidator: this.components.terminologyResourceValidator,
       questionnaireRegistry: this.components.questionnaireRegistry,
+      supportingResources: this.components.supportingResources,
+      skipMandatedProfiles: options.skipEmbeddedValidation,
       strictMode: this.config.strictMode || false,
       validationPackPolicy: this.config.validationPackPolicy,
       skipGovernance: options.skipGovernance,
@@ -205,18 +219,20 @@ export class RecordsValidator {
     recursionDepth: number = 0,
     launchContext?: LaunchContextMap,
   ): Promise<ValidationIssue[]> {
-    await this.waitForInitialization();
-    return withProfileReferenceInventorySnapshot(() =>
-      validateRecordsResourceStructure(resource, fhirVersion, recursionDepth, {
-        sdLoader: this.components.sdLoader,
-        profileCache: this.components.profileCache,
-        snapshotGenerator: this.components.snapshotGenerator,
-        structuralExecutor: this.components.structuralExecutor,
-        questionnaireRegistry: this.components.questionnaireRegistry,
-        maxBundleEntryDepth: RecordsValidator.BUNDLE_ENTRY_MAX_DEPTH,
-        launchContext,
-      }),
-    );
+    return this.runDi(async () => {
+      await this.waitForInitialization();
+      return withProfileReferenceInventorySnapshot(() =>
+        validateRecordsResourceStructure(resource, fhirVersion, recursionDepth, {
+          sdLoader: this.components.sdLoader,
+          profileCache: this.components.profileCache,
+          snapshotGenerator: this.components.snapshotGenerator,
+          structuralExecutor: this.components.structuralExecutor,
+          questionnaireRegistry: this.components.questionnaireRegistry,
+          maxBundleEntryDepth: RecordsValidator.BUNDLE_ENTRY_MAX_DEPTH,
+          launchContext,
+        }),
+      );
+    });
   }
 
   private async validateBundleEntries(
@@ -244,102 +260,57 @@ export class RecordsValidator {
   }
 
   async validateMetadata(resource: unknown): Promise<ValidationIssue[]> {
-    await this.waitForInitialization();
-    return this.components.directAspectValidation.validateMetadata(resource);
+    return this.runDi(async () => {
+      await this.waitForInitialization();
+      return this.components.directAspectValidation.validateMetadata(resource);
+    });
   }
 
-  async validateReferences(
-    resource: unknown,
-    fhirClient?: FhirClientLike,
-    fhirVersion?: 'R4' | 'R5' | 'R6'
-  ): Promise<ValidationIssue[]> {
-    return this.components.directAspectValidation.validateReferences(resource, fhirClient, fhirVersion);
+  async validateReferences(resource: unknown, fhirClient?: FhirClientLike, fhirVersion?: 'R4' | 'R5' | 'R6'): Promise<ValidationIssue[]> {
+    return this.runDi(() => this.components.directAspectValidation.validateReferences(resource, fhirClient, fhirVersion));
   }
 
-  async isProfileSupported(
-    profileUrl: string,
-    fhirVersion: 'R4' | 'R5' | 'R6' = 'R4',
-  ): Promise<boolean> {
-    await this.waitForInitialization();
-    return withValidationCanonicalAliases(this.canonicalAliasContext,
-      () => this.runtimeControls.isProfileSupported(profileUrl, fhirVersion));
+  async isProfileSupported(profileUrl: string, fhirVersion: 'R4' | 'R5' | 'R6' = 'R4'): Promise<boolean> {
+    return this.runDi(async () => {
+      await this.waitForInitialization();
+      return withValidationCanonicalAliases(this.canonicalAliasContext,
+        () => this.runtimeControls.isProfileSupported(profileUrl, fhirVersion));
+    });
   }
 
-  getSupportedProfiles(): string[] { return this.runtimeControls.getSupportedProfiles(); }
+  getSupportedProfiles(): string[] { return this.runDi(() => this.runtimeControls.getSupportedProfiles()); }
   getSdLoader(): StructureDefinitionLoader { return this.runtimeControls.getSdLoader(); }
 
-  async loadProfileWithSnapshot(
-    profileUrl: string,
-    fhirVersion: 'R4' | 'R5' | 'R6' = 'R4',
-  ) {
-    return withValidationCanonicalAliases(this.canonicalAliasContext,
-      () => this.runtimeControls.loadProfileWithSnapshot(profileUrl, fhirVersion));
+  async loadProfileWithSnapshot(profileUrl: string, fhirVersion: 'R4' | 'R5' | 'R6' = 'R4') {
+    return this.runDi(() => withValidationCanonicalAliases(this.canonicalAliasContext,
+      () => this.runtimeControls.loadProfileWithSnapshot(profileUrl, fhirVersion)));
   }
 
-  registerQuestionnaire(questionnaire: unknown): boolean { return this.runtimeControls.registerQuestionnaire(questionnaire); }
-  registerSupportingResource(resource: unknown): boolean { return this.runtimeControls.registerSupportingResource(resource); }
+  registerQuestionnaire(questionnaire: unknown): boolean { return this.runDi(() => this.runtimeControls.registerQuestionnaire(questionnaire)); }
+  registerSupportingResource(resource: unknown): boolean { return this.runDi(() => this.runtimeControls.registerSupportingResource(resource)); }
   async prewarmQuestionnaireAnswerValueSets(questionnaire: unknown, fhirVersion?: 'R4' | 'R5' | 'R6'): Promise<void> {
-    await this.runtimeControls.prewarmQuestionnaireAnswerValueSets(questionnaire, fhirVersion);
+    await this.runDi(() => this.runtimeControls.prewarmQuestionnaireAnswerValueSets(questionnaire, fhirVersion));
   }
   getQuestionnaire(canonicalOrRef: string | undefined | null): FhirResourceRecord | null { return this.runtimeControls.getQuestionnaire(canonicalOrRef); }
 
   configureTerminologyResolution(config: Partial<TerminologyResolutionWithProviderConfig> & { provider: TerminologyProvider }): void;
   configureTerminologyResolution(config: TerminologyResolutionWithProviderConfig): void;
-  configureTerminologyResolution(config: Partial<TerminologyResolutionWithProviderConfig>): void { this.runtimeControls.configureTerminologyResolution(config); }
-  clearTerminologyCache(): void { this.runtimeControls.clearTerminologyCache(); }
+  configureTerminologyResolution(config: Partial<TerminologyResolutionWithProviderConfig>): void { this.runDi(() => this.runtimeControls.configureTerminologyResolution(config)); }
+  clearTerminologyCache(): void { this.runDi(() => this.runtimeControls.clearTerminologyCache()); }
 
-  registerTerminologyResource(
-    resource: unknown,
-    fhirVersion: 'R4' | 'R5' | 'R6' = 'R4',
-  ): boolean {
-    return this.runtimeControls.registerTerminologyResource(resource, fhirVersion);
+  registerTerminologyResource(resource: unknown, fhirVersion: 'R4' | 'R5' | 'R6' = 'R4'): boolean {
+    return this.runDi(() => this.runtimeControls.registerTerminologyResource(resource, fhirVersion));
   }
 
-  getConstraintDiagnostics(): ReturnType<RecordsValidatorComponents['constraintValidator']['getDiagnostics']> {
-    return this.runtimeControls.getConstraintDiagnostics();
-  }
-
-  clearConstraintDiagnostics(): void {
-    this.runtimeControls.clearConstraintDiagnostics();
-  }
-
-  getFHIRPathCacheStats() {
-    return this.runtimeControls.getFHIRPathCacheStats();
-  }
-
-  clearFHIRPathCaches(): void {
-    this.runtimeControls.clearFHIRPathCaches();
-  }
-
-  clearProfileCache(): void {
-    this.immutableProfileMetadata.clear();
-    this.runtimeControls.clearProfileCache();
-  }
-
-  resetProfileWarmupState(): void {
-    this.runtimeControls.resetProfileWarmupState();
-  }
-
-  evictProfile(profileUrl: string, fhirVersion: 'R4' | 'R5' | 'R6' = 'R4'): void {
-    this.runtimeControls.evictProfile(profileUrl, fhirVersion);
-  }
-
-  setPinnedCanonicals(pinned: Map<string, string>): void {
-    this.runtimeControls.setPinnedCanonicals(pinned);
-  }
-
-  getPinnedCanonicalCount(): number {
-    return this.runtimeControls.getPinnedCanonicalCount();
-  }
-
-  getPinnedCanonicalFingerprint(): ReturnType<StructureDefinitionLoader['getPinnedCanonicalFingerprint']> {
-    return this.runtimeControls.getPinnedCanonicalFingerprint();
-  }
-
-  detectAnomalies(
-    resources: unknown[],
-    config?: Partial<AnomalyDetectorConfig>,
-  ): AnomalyFinding[] {
-    return this.runtimeControls.detectAnomalies(resources, config);
-  }
+  getConstraintDiagnostics(): ReturnType<RecordsValidatorComponents['constraintValidator']['getDiagnostics']> { return this.runtimeControls.getConstraintDiagnostics(); }
+  clearConstraintDiagnostics(): void { this.runtimeControls.clearConstraintDiagnostics(); }
+  getFHIRPathCacheStats() { return this.runtimeControls.getFHIRPathCacheStats(); }
+  clearFHIRPathCaches(): void { this.runtimeControls.clearFHIRPathCaches(); }
+  clearProfileCache(): void { this.runDi(() => { this.immutableProfileMetadata.clear(); this.runtimeControls.clearProfileCache(); }); }
+  resetProfileWarmupState(): void { this.runtimeControls.resetProfileWarmupState(); }
+  evictProfile(profileUrl: string, fhirVersion: 'R4' | 'R5' | 'R6' = 'R4'): void { this.runDi(() => this.runtimeControls.evictProfile(profileUrl, fhirVersion)); }
+  setPinnedCanonicals(pinned: Map<string, string>): void { this.runDi(() => this.runtimeControls.setPinnedCanonicals(pinned)); }
+  getPinnedCanonicalCount(): number { return this.runtimeControls.getPinnedCanonicalCount(); }
+  getPinnedCanonicalFingerprint(): ReturnType<StructureDefinitionLoader['getPinnedCanonicalFingerprint']> { return this.runtimeControls.getPinnedCanonicalFingerprint(); }
+  detectAnomalies(resources: unknown[], config?: Partial<AnomalyDetectorConfig>): AnomalyFinding[] { return this.runDi(() => this.runtimeControls.detectAnomalies(resources, config)); }
 }

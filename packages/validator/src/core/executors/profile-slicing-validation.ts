@@ -7,7 +7,8 @@ import type {
 } from '../../validators/slicing-validator.js';
 import { getValidationTargets } from '../../business-rules/index.js';
 import { resolveFhirSegmentValue } from '../fhir-primitive-sidecar.js';
-import type { ElementDefinition, StructureDefinition } from '../structure-definition-types.js';
+import type { StructureDefinition } from '../structure-definition-types.js';
+import { getCompiledProfilePlan } from '../compiled-profile-plan.js';
 import { prepareNestedSliceBindings } from './profile-nested-slice-bindings.js';
 import { resolveValueOccurrences } from '../../validators/slicing-content-paths.js';
 import type { ProfileConformanceCheck } from '../../validators/sd-fhirpath-profile-conformance.js';
@@ -31,8 +32,6 @@ interface ProfileSlicingValidationInput {
 
 /** Owns profile slice traversal and its overlap policy with extension validation. */
 export class ProfileSlicingValidation {
-  private readonly frozenSlicedElements = new WeakMap<ElementDefinition[], ElementDefinition[]>();
-
   constructor(private readonly slicingValidator: SlicingValidator) {}
 
   async validate(input: ProfileSlicingValidationInput): Promise<ValidationIssue[]> {
@@ -66,19 +65,8 @@ export class ProfileSlicingValidation {
     elementPaths?: ReadonlySet<string>,
   ): Promise<ValidationIssue[]> {
     const issues = buildOrphanSliceCardinalityIssues(structureDef, elementPaths);
-    const elements = structureDef.snapshot!.element!;
-    let slicedElements: ElementDefinition[];
-    if (Object.isFrozen(elements)) {
-      const cached = this.frozenSlicedElements.get(elements);
-      if (cached) {
-        slicedElements = cached;
-      } else {
-        slicedElements = elements.filter(element => element.slicing);
-        this.frozenSlicedElements.set(elements, slicedElements);
-      }
-    } else {
-      slicedElements = elements.filter(element => element.slicing);
-    }
+    const plan = getCompiledProfilePlan(structureDef);
+    const slicedElements = plan.hasSnapshot ? plan.slicingElements : [];
     if (slicedElements.length === 0) return issues;
     const conformance = profileConformance ? [profileConformance] as const : [] as const;
     const bindings = await prepareNestedSliceBindings(structureDef, valueSet => this.slicingValidator.loadValueSetCodes(valueSet));
@@ -129,9 +117,6 @@ export class ProfileSlicingValidation {
           continue;
         }
         const slicedValue = this.coerceToArray(getValueAtPath(resource, path));
-        if (slicedValue.length === 0 && this.elementMin(elementDef) > 0) {
-          continue;
-        }
         // A single parent (one `item`) still has a place in the instance.
         const parents = [...instancePathsOf(resource, path.slice(0, path.lastIndexOf('.'))).values()];
         const instancePath = parents.length === 1 ? `${parents[0]}.${path.split('.').pop()!}` : path;
@@ -146,13 +131,6 @@ export class ProfileSlicingValidation {
       }
     }
     return issues;
-  }
-
-  private elementMin(elementDef: { min?: number | string }): number {
-    const min = typeof elementDef.min === 'string'
-      ? Number.parseInt(elementDef.min, 10)
-      : elementDef.min;
-    return Number.isFinite(min) ? min as number : 0;
   }
 
   private slicedElementParentExists(
@@ -226,11 +204,13 @@ export class ProfileSlicingValidation {
     const parts = slicedPath.split('.');
     if (parts.length < 3) return null;
 
+    const plan = getCompiledProfilePlan(structureDef);
+    if (!plan.hasSnapshot) return null;
+
     for (let i = parts.length - 2; i >= 1; i--) {
       const ancestorPath = parts.slice(0, i + 1).join('.');
-      const ancestorDef = structureDef.snapshot?.element?.find(
-        element => element.path === ancestorPath && !element.sliceName,
-      );
+      const ancestorDef = plan.elementsByPath.get(ancestorPath)
+        ?? plan.elementsListByPath.get(ancestorPath)?.find(element => !element.sliceName);
       if (ancestorDef && this.isRepeatingMax(ancestorDef.max)) {
         const parentVal = getValueAtPath(resource, ancestorPath);
         if (Array.isArray(parentVal) && parentVal.length > 1) {

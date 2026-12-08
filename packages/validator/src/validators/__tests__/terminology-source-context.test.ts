@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import axios from 'axios';
+import { getTerminologyHttpTransport } from '../terminology-http-transport.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setProfileSource, type ProfileSourceContext } from '../../persistence';
 import { validateCodeSystemReference } from '../../core/executors/terminology-code-system-reference-rules';
@@ -318,7 +318,7 @@ describe('request-owned terminology contexts', () => {
   it('isolates real remote-operation singleflight and positive/negative result caches by submitting context', async () => {
     const cache = new ValueSetCache(); const entered = gate(); const resume = gate();
     const seen: Array<ProfileSourceContext | undefined> = [];
-    const get = vi.spyOn(axios, 'get').mockImplementation(async () => {
+    const get = vi.spyOn(getTerminologyHttpTransport(), 'get').mockImplementation(async () => {
       const context = cache.sourceContexts.context(); seen.push(context ? { ...context } : undefined);
       if (seen.length === 1) { entered.resolve(); await resume.promise; }
       return { data: { resourceType: 'Parameters', parameter: [{ name: 'result', valueBoolean: context?.organizationId === 73 }] } } as never;

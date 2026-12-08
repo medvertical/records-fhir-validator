@@ -25,21 +25,20 @@ Before installing, add this override to your application's root `package.json`:
   "overrides": {
     "@lhncbc/ucum-lhc": {
       "csv-parse": "7.0.2"
-    },
-    "follow-redirects": "1.16.2"
+    }
   }
 }
 ```
 
-These overrides select patched versions of the CSV parser in UCUM and the
-redirect handler in Axios. npm does not inherit library overrides into
-consuming applications. See [the dependency security notes](./SECURITY.md#transitive-csv-parser).
+This override selects a patched version of the CSV parser in UCUM. npm does not
+inherit library overrides into consuming applications. See
+[the dependency security notes](./SECURITY.md#transitive-csv-parser).
 Existing consumer locks can also retain an affected transitive `js-yaml` version;
 see [the lock-refresh guidance](./SECURITY.md#dependency-checks-for-080--6-october-2026) for the
 upstream correction permitted by the existing dependency ranges.
 
 ```sh
-npm install @records-fhir/validator@0.10.6 @records-fhir/validation-types@0.2.4
+npm install @records-fhir/validator@0.14.0 @records-fhir/validation-types@0.4.0
 ```
 
 Run the CLI against a JSON, XML, or NDJSON input:
@@ -69,9 +68,9 @@ const issues = await recordsValidator.validateRequest({
 Gate pull requests with the GitHub Action:
 
 ```yaml
-- uses: medvertical/records-fhir-validator@v0.10.6
+- uses: medvertical/records-fhir-validator@v0.14.0
   with:
-    validator-version: '0.10.6'
+    validator-version: '0.14.0'
     paths: resources/**/*.json
     fhir-version: R4
     fail-on: error
@@ -86,26 +85,31 @@ is its generated public source mirror.
 
 Included in the public boundary:
 
-- Pure TypeScript validator runtime.
+- Pure TypeScript validator runtime (`.`) and narrow public embedder SPI (`./host`).
 - Validation orchestration and executors.
 - StructureDefinition loading from filesystem/FHIR package sources.
 - FHIRPath invariant execution.
 - Terminology, reference, slicing, extension, metadata, and Bundle validators.
-- OperationOutcome conversion helpers.
-- Optional dependency injection hooks for host applications.
+- OperationOutcome conversion helpers (`./conformance`).
+- Static code-keyed `FixSuggestions` explanations and the simple dot-path `applyFixPatch` helper.
+- Optional dependency injection hooks (`TerminologyProvider`, `ProfileSource`, `CustomRulesSource`, `EngineLogger`) for host applications.
+
+Non-public / experimental subpaths (no semver stability guarantee for external consumers):
+
+- `@records-fhir/validator/internal/platform` (`@internal` host integration bridge for the Records platform).
+- `@records-fhir/validator/fhir-schema` (`@experimental` converter and validation-graph prototype).
 
 Excluded from the public boundary:
 
-- Records web application.
-- Records Express API routes and controllers.
-- Records database schema, migrations, repositories, and storage services.
-- Governance evidence reports and commercial workflow code.
+- Records web application, Express API routes, controllers, and database persistence.
+- Governance evidence reports, baselines/drift gates, team triage, and curated program presets (MII/EHDS).
+- Profile-/slice-/FHIRPath-aware autofix generation, batch remediation work-orders, approval workflows, and before/after remediation evidence.
 - Customer-specific integrations, authentication, and deployment configuration.
 
 ## Install
 
 ```sh
-npm install @records-fhir/validator@0.10.6 @records-fhir/validation-types@0.2.4
+npm install @records-fhir/validator@0.14.0 @records-fhir/validation-types@0.4.0
 ```
 
 For local profile validation, supply the exact FHIR Core and implementation-guide
@@ -116,6 +120,17 @@ public export until that license review is complete.
 Installing the validator alone does not provide every profile or complete
 terminology content. Package downloads are enabled by default; configure profile
 sources and terminology independently when you require offline operation.
+
+### Upgrading to 0.14.0
+
+`@records-fhir/validator@0.14.0` pairs with `@records-fhir/validation-types@0.4.0` and requires **Node.js `>= 22.0.0`**:
+
+- **Pure native `fetch` HTTP layer:** `axios` is no longer a runtime dependency.
+- **Boundary sharpening:** `@records-fhir/validation-types@0.4.0` exports pure engine contracts (`EngineValidationSettings`, `createDefaultEngineValidationSettings`, `DEFAULT_ENGINE_VALIDATION_SETTINGS_R4`). Records-platform DTOs and curated program presets (such as `createMii2026ValidationSettings`) live outside the open-source package.
+- **Host vs. internal subpaths:** public embedder hooks live on `@records-fhir/validator/host`; Records-platform internals moved to `@records-fhir/validator/internal/platform` (`@internal`).
+- **Pre-`1.0` deprecations:** legacy internal validator classes exported on the root `.` entrypoint (`BestPracticeValidator`, `ExtensionValidator`, `SlicingValidator`, `ValueSetValidator`, `ConstraintValidator`, `SnapshotGenerator`) are marked `@deprecated` and scheduled for removal in `1.0.0`. Prefer `recordsValidator` or `getRecordsValidatorClass()`.
+- **Source locations & CI output formats:** issues parsed from JSON, XML, and NDJSON carry exact 1-based `sourceLocation` (`line`, `column`, `endLine`, `endColumn`, `offset`), and the CLI adds `--format=sarif` (SARIF 2.1.0), `--format=operation-outcome`, `--lockfile`, `--advisor`, `--pack`, and `--stdin` / `-`.
+- **Instance-scoped DI & performance:** `new RecordsValidator({ profileSource, customRulesSource, logger, terminologyHttpTransport, terminologyBrokerObserver })` isolates concurrent validator instances without mutating module globals, alongside `CompiledProfilePlan` O(1) snapshot indexing, `TwoPhaseTerminology` complete local ValueSet fast-path lookup, and automatic Remote-TX FHIR `batch` Bundle micro-batching.
 
 ### Upgrading from 0.9
 
@@ -137,13 +152,13 @@ depending on your trade-off between freshness and stability:
 | Goal | Pin in `uses:` | Notes |
 |---|---|---|
 | Always-latest within current major | `medvertical/records-fhir-validator@v0` | Force-moved on every stable release; never advances onto a prerelease |
-| Exact release (recommended for production CI) | `medvertical/records-fhir-validator@v0.10.6` | Immutable by release policy |
+| Exact release (recommended for production CI) | `medvertical/records-fhir-validator@v0.14.0` | Immutable by release policy |
 | Fixed Action source | `medvertical/records-fhir-validator@<commit-sha>` | Use the full commit SHA |
 
 These references pin only the Action wrapper. It installs the npm validator
 independently; without `validator-version` it selects `latest`, even when the
 Action uses an exact tag or commit SHA. Pair a fixed Action ref with an exact
-`validator-version` such as `'0.10.6'`, without `^` or `~`, as shown above.
+`validator-version` such as `'0.14.0'`, without `^` or `~`, as shown above.
 Update both pins deliberately. Transitive npm dependencies, runner images,
 FHIR packages and terminology sources require separate controls for reproducible
 results.
@@ -189,20 +204,28 @@ Common options:
 | `--tx-server <url>` | unset | Consult this FHIR terminology server when local evidence is insufficient. |
 | `--package-cache <path>` | Default package sources | Use only this cache. Include FHIR core and the IG dependencies. |
 | `--ig <id#version>` | unset | Pin an installed IG package version. Repeatable. |
+| `--lockfile <file>` | unset | Load pinned IG package versions from a `.records-lock.json` file. |
+| `--advisor <file>` | unset | Apply advisor/suppression rules (`AdvisorRule`, HL7 `advisor.json`, Firely QC, gematik JSON). |
+| `--pack <file>` | unset | Apply a `CompiledValidationPack` JSON file (policy, pins, message transforms). |
+| `--stdin` | off | Read a single FHIR JSON or XML resource from stdin (same as passing `-`). |
 | `--offline` | off | Disable package downloads and remote terminology. |
 | `--persist-terminology-index` | off | Opt in to writing a terminology index to an eligible package store. |
 | `--fhir-version R4\|R4B\|R5\|R6` | `R4` | Select the public FHIR version. |
 | `--fail-on error\|warning\|none` | `error` | Control the process exit threshold. |
-| `--format text\|json` | `text` | Print human-readable lines or structured JSON. |
+| `--format text\|json\|sarif\|operation-outcome` | `text` | Print human-readable lines, structured JSON, SARIF 2.1.0, or FHIR `OperationOutcome`. |
 | `--output <file>` | stdout | Write validation output to a file. Parent directories are created. |
 | `--summary-only` | off | Omit per-issue output and print only aggregate counts. |
 | `--include <glob>` | `**/*.json`, `**/*.xml`, `**/*.ndjson` | Include matching FHIR input files when walking folders. Repeatable or comma-separated. |
 | `--exclude <glob>` | none | Exclude matching FHIR input files when walking folders. Repeatable or comma-separated. |
 
-Example JSON output:
+Example JSON, SARIF 2.1.0, `OperationOutcome`, and stdin usage:
 
 ```sh
 npx --no-install records-fhir-validator ./patient.json --format=json
+npx --no-install records-fhir-validator ./fixtures --format=sarif --output results.sarif
+npx --no-install records-fhir-validator ./patient.json --format=operation-outcome
+cat ./patient.json | npx --no-install records-fhir-validator --stdin --format=json
+npx --no-install records-fhir-validator ./fixtures --lockfile .records-lock.json --advisor ./advisor.json
 ```
 
 Write a CI report while validating only selected files:
@@ -332,7 +355,7 @@ Authentication also supports `basic` (`username`, `password`), `oauth2`
 
 #### Request settings and multiple servers
 
-When passing a `ValidationSettings` object to `validateRequest()` or
+When passing an `EngineValidationSettings` object to `validateRequest()` or
 `validateBatch()`, configure `settings.terminologyServers` and
 `settings.terminologyResolution` there. Those settings replace the runtime's
 terminology configuration for that validation; a preceding
@@ -340,9 +363,9 @@ terminology configuration for that validation; a preceding
 
 ```ts
 import { recordsValidator } from '@records-fhir/validator';
-import { DEFAULT_VALIDATION_SETTINGS_R4 } from '@records-fhir/validation-types';
+import { createDefaultEngineValidationSettings } from '@records-fhir/validation-types';
 
-const settings = structuredClone(DEFAULT_VALIDATION_SETTINGS_R4);
+const settings = createDefaultEngineValidationSettings('R4');
 settings.terminologyServers = [{
   id: 'my-terminology',
   name: 'My terminology server',
@@ -425,7 +448,14 @@ FHIR resource object per non-empty line.
           "severity": "warning",
           "code": "terminology-binding-preferred",
           "path": "Patient.gender",
-          "message": "Code is outside the preferred value set."
+          "message": "Code is outside the preferred value set.",
+          "sourceLocation": {
+            "line": 4,
+            "column": 13,
+            "endLine": 4,
+            "endColumn": 21,
+            "offset": 62
+          }
         }
       ]
     }
@@ -553,35 +583,39 @@ profile, terminology, reference, and custom-rule aspects. Their findings are
 reported on parent-relative paths such as
 `Observation.contained[0].name[0].family`.
 
-### Class form (full control)
+### Class form (full control & instance-scoped DI)
+
+Each `RecordsValidator` instance can supply its own `profileSource`, `customRulesSource`, `logger`, `terminologyHttpTransport`, and `terminologyBrokerObserver` without mutating module globals, so multiple instances run concurrently in one Node.js process with zero state bleed:
 
 ```ts
-import { getRecordsValidatorClass } from '@records-fhir/validator';
+import { getRecordsValidatorClass, createFilesystemProfileSource } from '@records-fhir/validator';
 
 const RecordsValidator = await getRecordsValidatorClass();
 const validator = new RecordsValidator({
   enableCaching: true,
   strictMode: false,
+  profileSource: createFilesystemProfileSource({ packageDirs: ['./fhir-packages'] }),
+  logger: myLogger,
 });
 
 const issues = await validator.validate({ resourceType: 'Patient' });
 ```
 
-### MII KDS 2026
+### Pinned IG packages (e.g. MII KDS 2026)
 
-Use `createMii2026ValidationSettings()` to select the pinned KDS 2026 IG
-packages for standalone FHIR R4 validation. Place the required IGs, core FHIR
-package and declared dependencies in a local package cache, using the
-`<package-id>#<version>/package/` layout. Supply a terminology source when
-validation needs evidence beyond the installed resources.
+Pin exact IG package versions through `createDefaultEngineValidationSettings('R4')` (or via a `.records-lock.json` file with `--lockfile`). Place the required IGs, core FHIR package, and declared dependencies in a local package cache using the `<package-id>#<version>/package/` layout, and supply a terminology source when validation needs evidence beyond the installed resources:
 
 ```js
 import { readFile } from 'node:fs/promises';
-import { getRecordsValidatorClass, parseFhirJson } from '@records-fhir/validator';
-import { createMii2026ValidationSettings } from '@records-fhir/validation-types';
+import {
+  getRecordsValidatorClass,
+  createFilesystemProfileSource,
+  parseFhirJson,
+} from '@records-fhir/validator';
+import { createDefaultEngineValidationSettings } from '@records-fhir/validation-types';
 
 const packageCachePath = new URL('./fhir-package-cache/', import.meta.url).pathname;
-const settings = createMii2026ValidationSettings({
+const settings = createDefaultEngineValidationSettings('R4', {
   packageDownload: { autoDownload: false },
 });
 const RecordsValidator = await getRecordsValidatorClass();
@@ -589,13 +623,18 @@ const validator = new RecordsValidator({
   packageCachePath,
   bundledProfilesPath: packageCachePath,
   autoDownload: false,
+  profileSource: createFilesystemProfileSource({
+    packageDirs: [packageCachePath],
+    packageVersionPins: {
+      'de.medizininformatikinitiative.kerndatensatz.person': '2026.0.0',
+    },
+  }),
 });
 const { resources } = parseFhirJson(await readFile('./patient.json', 'utf8'));
 console.log(await validator.validateBatch(resources, { fhirVersion: 'R4', settings }));
 ```
 
-The SDK uses the resource's declared profile. Records workspace activation,
-additional checks and DQA programs are managed in the Records application.
+The SDK uses the resource's declared profile. Curated program presets (MII/EHDS), Records workspace activation, and DQA programs are managed in the Records application.
 
 ### FHIR version routing (R4B)
 
@@ -693,8 +732,10 @@ setEngineLogger({
 Most consumers should import from the package root:
 
 ```ts
-import { getRecordsValidatorClass, ValueSetValidator } from '@records-fhir/validator';
+import { recordsValidator, getRecordsValidatorClass, parseFhirJson } from '@records-fhir/validator';
 ```
+
+> Legacy internal validator classes exported on `.` (`BestPracticeValidator`, `ExtensionValidator`, `SlicingValidator`, `ValueSetValidator`, `ConstraintValidator`, `SnapshotGenerator`) are `@deprecated` in `0.14.0` and scheduled for removal in `1.0.0`.
 
 Host applications embedding the validator with custom profile stores, in-process terminology adapters, or custom HTTP transports should import from the host subpath:
 
@@ -751,8 +792,9 @@ Cross-version and business-version mechanics in definitions:
 ### Terminology client protocol and edition handling
 
 - **Release routing and cross-release protection:** entries in `settings.terminologyServers` declare supported `fhirVersions`, `preferredSystems`, and `snomedEditions`, and the router selects an eligible server for the active release, falling back across configured servers when one reports `value-set-not-found`. When a server omits explicit `fhirVersions` or `snomedEditions` (for example via `--tx-server`), the client probes `GET /metadata` and `GET /metadata?mode=terminology` once per server scope (cached) to discover its FHIR release and SNOMED editions. When an `R5`/`R6` validation sends an inline `ValueSet` to an `R4` server, harmless R5 metadata (`versionAlgorithm[x]`, `copyrightLabel`, `approvalDate`, `lastReviewDate`) is stripped on a copy before `POST`, while R5-only `compose` constructs (`compose.property`, `child-of`/`descendent-leaf` filters) return `outcome: 'unverified'` (`reason: 'release-incompatible-valueset'`) deterministically.
-- **Wire operations:** uses `GET /ValueSet/$validate-code` (`url`, `valueSetVersion`, `system`, `systemVersion`, `inferSystem`), falling back to `POST /ValueSet/$validate-code` with `Parameters` (`valueSet` plus contained `ValueSet` definitions lifted into `tx-resource` parameters) when the server does not know the canonical URL, alongside `GET /CodeSystem/$validate-code` and `GET /ValueSet/$expand`.
-- **CodeSystem and ValueSet versions:** splits `url|version` into `valueSetVersion` / `systemVersion` (or `version`), honors request-scoped `defaultCodeSystemVersions` for edition pinning, validates `Coding.version` against `ValueSet.compose.include[].version` (including versionless-include active-version warnings on local/core systems), verifies that any `version` returned in `Parameters` matches the requested CodeSystem version (treating version mismatches as unverified/failure rather than valid), inspects `http://hl7.org/fhir/tools/CodeSystem/tx-issue-type`, and keeps unrouted SNOMED national extensions `unverified` rather than false-invalid.
+- **Wire operations & FHIR `batch` micro-batching:** uses `GET /ValueSet/$validate-code` (`url`, `valueSetVersion`, `system`, `systemVersion`, `inferSystem`), falling back to `POST /ValueSet/$validate-code` with `Parameters` (`valueSet` plus contained `ValueSet` definitions lifted into `tx-resource` parameters) when the server does not know the canonical URL, alongside `GET /CodeSystem/$validate-code` and `GET /ValueSet/$expand`. When `/metadata` advertises `batch` interaction support (auto-probed once per server scope on the default HTTP transport), concurrent uncached `$validate-code` requests to the same server/scope are automatically coalesced into a single FHIR `Bundle` (`type: "batch"`) `POST` with per-entry isolation and transparent single-call fallback if batching fails.
+- **Two-phase local ValueSet fast-path & `CompiledProfilePlan`:** strictly `coverage: 'complete'` local closed ValueSets use pre-expanded O(1) lookup by default (never substituting `partial`/`unknown` expansions or bypassing display/version/inactive checks), and `StructureDefinition` snapshots are compiled once into `WeakMap`-cached `CompiledProfilePlan` lookup tables for O(1) element, choice `[x]`, and slice access.
+- **CodeSystem and ValueSet versions:** splits `url|version` into `valueSetVersion` / `systemVersion` (or `version`), ranks unversioned multi-year package editions by `resourceVersion` and `content: 'complete'` (selecting the newest complete edition), honors request-scoped `defaultCodeSystemVersions` for edition pinning, validates `Coding.version` against `ValueSet.compose.include[].version` (including versionless-include active-version warnings on local/core systems), verifies that any `version` returned in `Parameters` matches the requested CodeSystem version (treating version mismatches as unverified/failure rather than valid), inspects `http://hl7.org/fhir/tools/CodeSystem/tx-issue-type` (preserving `information` display advisories instead of promoting them to errors), and keeps unrouted SNOMED national extensions `unverified` rather than false-invalid.
 
 ## Standalone vs. Records Integration
 
@@ -765,7 +807,7 @@ application code is not required to embed this package.
 
 ## Embedder Boundaries
 
-The package does not import Records server modules, database code, Express handlers, or application settings. Embedders can provide optional integration points via `@records-fhir/validator/host`:
+The package does not import Records server modules, database code, Express handlers, or application settings. Embedders can pass instance-scoped DI options directly on `new RecordsValidator({ profileSource, customRulesSource, logger, terminologyHttpTransport, terminologyBrokerObserver, terminologyProvider })` for concurrent multi-instance isolation, or configure module-level defaults via `@records-fhir/validator/host`:
 
 - `setProfileSource()` for database-backed, package-scoped, or in-memory profile and canonical resource resolution (`ProfileSource`).
 - `configureTerminologyResolution({ provider })` or `new RecordsValidator({ terminologyProvider })` (with `TerminologyProvider` exported from `@records-fhir/validator` and `@records-fhir/validator/host`) to plug in an in-process terminology engine using named request objects (`validateCode`, `validateCodeInCodeSystem`, `expandValueSet`, `subsumes`) without HTTP transport; instance-configured providers are preserved across `applySettings()`.

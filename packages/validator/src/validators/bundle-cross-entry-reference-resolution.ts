@@ -124,6 +124,10 @@ export function resolveReferenceInBundle(
         );
     }
 
+    if (!isRelativeResourceReference(sourceFullUrl)) {
+        return { resolvable: false, hasTypeIdMatch, ...requestUrlState };
+    }
+
     if (strictRefs && !refIsVersioned) {
         return { resolvable: false, hasTypeIdMatch, matchCount: typeIdMatchCount, ...requestUrlState };
     }

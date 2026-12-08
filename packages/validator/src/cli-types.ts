@@ -1,15 +1,20 @@
+import type { ValidationIssueLocation } from '@records-fhir/validation-types';
 import type { PublicFhirVersion } from './index.js';
 import type { ComplianceStatus } from './validators/complies-with-result.js';
 
 export type FailOn = 'error' | 'warning' | 'none';
-export type OutputFormat = 'text' | 'json';
+export type OutputFormat = 'text' | 'json' | 'sarif' | 'operation-outcome';
 
 export interface CliOptions {
   paths: string[];
+  stdin?: boolean;
   profileUrl?: string;
   txServer?: string;
   packageCache?: string;
   igs?: Record<string, string>;
+  lockfile?: string;
+  advisor?: string;
+  pack?: string;
   offline?: boolean;
   persistTerminologyIndex?: boolean;
   workers?: number;
@@ -28,6 +33,7 @@ export interface CliValidationIssue {
   message?: unknown;
   code?: unknown;
   details?: unknown;
+  sourceLocation?: ValidationIssueLocation;
   claimedCanonical?: string;
 }
 

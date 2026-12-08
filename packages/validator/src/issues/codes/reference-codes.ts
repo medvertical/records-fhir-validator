@@ -94,6 +94,11 @@ export const ReferenceCodes = {
         severity: 'error',
         description: 'Unresolved bundle reference',
     },
+    'reference-parameters-unresolved': {
+        aspect: 'reference',
+        severity: 'error',
+        description: 'Unresolved reference inside Parameters resource',
+    },
     'reference-bundle-duplicate-fullurl': {
         aspect: 'reference',
         severity: 'error',

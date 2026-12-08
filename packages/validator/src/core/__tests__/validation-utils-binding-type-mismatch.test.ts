@@ -74,7 +74,7 @@ describe('binding diagnostics on structurally mismatched values', () => {
 });
 
 describe('binding warnings next to an invalid code', () => {
-  it('drops only the warning of the repeat whose code is invalid', () => {
+  it('drops only the preferred warning of the repeat whose code is invalid', () => {
     const invalidCode = issue({
       aspect: 'terminology',
       severity: 'error',
@@ -85,14 +85,48 @@ describe('binding warnings next to an invalid code', () => {
     const binding = (index: number) => issue({
       aspect: 'terminology',
       severity: 'warning',
-      code: 'terminology-binding-extensible',
+      code: 'terminology-binding-preferred',
       path: `ImagingStudy.series[0].performer[${index}].function`,
-      message: 'Code is not in the extensible ValueSet',
+      message: 'Code is not in the preferred ValueSet',
     });
 
     const [first, second] = [binding(0), binding(1)];
 
     expect(suppressRedundantBindingWarnings([invalidCode, first, second]))
       .toEqual([invalidCode, first]);
+  });
+
+  it('retains extensible binding warnings alongside invalid CodeSystem code errors', () => {
+    const legalStateInvalid = issue({
+      aspect: 'terminology',
+      severity: 'error',
+      code: 'terminology-code-invalid',
+      path: 'Contract.legalState.coding[0].code',
+      message: "Unknown code 'invalid-code-test'",
+    });
+    const legalStateExtensible = issue({
+      aspect: 'terminology',
+      severity: 'warning',
+      code: 'terminology-binding-extensible',
+      path: 'Contract.legalState',
+      message: 'Code is not in extensible ValueSet',
+    });
+    const relationshipInvalid = issue({
+      aspect: 'terminology',
+      severity: 'error',
+      code: 'terminology-code-invalid',
+      path: 'Contract.term[0].asset[0].relationship.code',
+      message: "Unknown code 'invalid-code-test'",
+    });
+    const relationshipExtensible = issue({
+      aspect: 'terminology',
+      severity: 'warning',
+      code: 'terminology-binding-extensible',
+      path: 'Contract.term[0].asset[0].relationship',
+      message: 'Code is not in extensible ValueSet',
+    });
+
+    const all = [legalStateInvalid, legalStateExtensible, relationshipInvalid, relationshipExtensible];
+    expect(suppressRedundantBindingWarnings(all)).toEqual(all);
   });
 });

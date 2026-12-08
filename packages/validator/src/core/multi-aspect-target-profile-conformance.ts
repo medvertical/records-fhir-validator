@@ -5,7 +5,7 @@ import { copyProfilePackageProvenance } from '../package/canonical-pin-provenanc
 import type { SnapshotGenerator } from './snapshot-generator.js';
 import type { StructureDefinitionLoader } from './structure-definition-loader.js';
 import { ProfileReferenceUnavailableError, profileReferenceUnavailableIssue } from './profile-reference-authority.js';
-import type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
+import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import type { StructureDefinition } from './structure-definition-types.js';
 import type { ProfiledTargetHit, ReferenceResolver, ReferenceTargetValidator } from '../validators/reference-target-validator.js';
 import { isProfiledCanonical } from '../validators/reference-target-type-resolution.js';

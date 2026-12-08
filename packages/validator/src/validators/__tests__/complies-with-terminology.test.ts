@@ -1,4 +1,4 @@
-import axios from 'axios';
+import { getTerminologyHttpTransport } from '../terminology-http-transport.js';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -61,7 +61,7 @@ describe('compliesWithProfile terminology evidence', () => {
 
     const terminology = new ValueSetValidator(new ValueSetCache(), new TerminologyOperationCache(), [root]);
     terminology.setResolutionConfig({ strategy: 'local-only', serverUrl: 'https://unused.example.test/fhir' });
-    const requests = vi.spyOn(axios, 'get').mockRejectedValue(new Error('Unexpected network request'));
+    const requests = vi.spyOn(getTerminologyHttpTransport(), 'get').mockRejectedValue(new Error('Unexpected network request'));
     const [issue] = await validator(terminology).validate(source);
     expect(issue).toMatchObject({ details: { complianceStatus: status,
       reasons: reason ? [expect.objectContaining({ code: reason, path: 'Observation.status' })] : [] } });
@@ -79,7 +79,7 @@ describe('compliesWithProfile terminology evidence', () => {
       strategy: scenario === 'offline' ? 'local-only' : 'local-first',
       serverUrl: 'https://terminology.example.test/fhir',
     });
-    const requests = vi.spyOn(axios, 'get').mockImplementation(async (_url, config) => {
+    const requests = vi.spyOn(getTerminologyHttpTransport(), 'get').mockImplementation(async (_url, config) => {
       const url = config?.params?.url;
       const contains = [{ system, code: 'accepted' }];
       if (url === expectedUrl && scenario !== 'partial') contains.push({ system, code: 'allowed' });

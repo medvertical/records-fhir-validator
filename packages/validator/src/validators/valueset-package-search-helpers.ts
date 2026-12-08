@@ -11,7 +11,7 @@ import { reportUnreadablePackageStore } from '../package/package-store-diagnosti
 
 // Accumulates the best fallback candidate across stores; exact requested
 // versions never reach this — they short-circuit at the search site.
-export class BestResourceMatch<T extends { version?: string }> {
+export class BestResourceMatch<T extends { version?: string; content?: unknown }> {
     private match: T | null = null;
     private candidate: PackageMatchCandidate | null = null;
 
@@ -29,6 +29,7 @@ export class BestResourceMatch<T extends { version?: string }> {
                 : false,
             storeRank,
             resourceVersion: parsed.version,
+            ...(typeof parsed.content === 'string' ? { content: parsed.content } : {}),
         };
         if (isBetterPackageCandidate(candidate, this.candidate)) {
             this.match = parsed;

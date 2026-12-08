@@ -1,14 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TerminologyApiClient } from '../terminology-api-client.js';
+import { setTerminologyHttpTransport, type TerminologyHttpTransport } from '../terminology-http-transport.js';
 import { validateCodeInCodeSystemWithFallbacks } from '../valueset-code-system-validator.js';
 import { isVerifiedCodeSystemResult } from '../code-system-validation-evidence.js';
 import { buildCodeSystemResultIssues } from '../../core/executors/terminology-code-system-result-issues.js';
 
-const { get } = vi.hoisted(() => ({ get: vi.fn() }));
-vi.mock('axios', async importOriginal => {
-  const actual = await importOriginal<typeof import('axios')>();
-  return { ...actual, default: { ...actual.default, get } };
-});
+const get = vi.fn();
 const system = 'http://snomed.info/sct', code = '123456';
 const current = `${system}/900000000000207008/version/20261001`;
 const older = `${system}/900000000000207008/version/20250201`;
@@ -33,7 +30,13 @@ function run(requestedVersion?: string, display = 'Old label') {
   return validateCodeInCodeSystemWithFallbacks({ apiClient: new TerminologyApiClient(configuration),
     code, system, display, codeSystemVersion: requestedVersion, fhirVersion: 'R4', resolutionConfig: configuration });
 }
-beforeEach(() => { get.mockReset(); });
+beforeEach(() => {
+  get.mockReset();
+  setTerminologyHttpTransport({ get, post: vi.fn() } as unknown as TerminologyHttpTransport);
+});
+afterEach(() => {
+  setTerminologyHttpTransport(undefined);
+});
 
 describe('CodeSystem reconciliation stays within the selected edition', () => {
   it.each(['display', 'code', 'inactive'] as const)('pins fallback requests after a %s response selects an edition', async kind => {

@@ -264,8 +264,17 @@ export function validateUriFormat(
     profileUrl?: string,
     primitiveType: 'uri' | 'canonical' = 'uri',
 ): ValidationIssue | null {
-    if (!value || typeof value !== 'string') {
-        return null;
+    if (!value || typeof value !== 'string') return null;
+    if (primitiveType === 'canonical' && value.endsWith('|')) {
+        return createValidationIssue({
+            code: 'business-rule-canonical-trailing-pipe',
+            path,
+            resourceType,
+            profile: profileUrl,
+            severityOverride: 'error',
+            customMessage: `The canonical URL cannot end in '|'`,
+            details: { value, expectedUriType: 'canonical URL', fixHint: `Remove the trailing '|' or append a version string.` },
+        });
     }
 
     // A URI with the urn:oid scheme is absolute, but it still has to contain
@@ -305,30 +314,14 @@ export function validateUriFormat(
         });
     }
 
-    // Some FHIR uri fields explicitly allow relative URIs
-    if (allowsRelativeUri(path)) {
-        return null;
-    }
+    // Some FHIR uri fields explicitly allow relative URIs; #id fragments refer to contained resources.
+    if (allowsRelativeUri(path) || value.startsWith('#')) return null;
 
-    // Fragment references (#id) are valid in canonical fields when
-    // referring to contained resources. FHIR explicitly allows this.
-    if (value.startsWith('#')) {
-        return null;
-    }
+    // Reference.type uses relative resource type names (e.g. "Patient").
+    if (isReferenceTypePath(path)) return validateReferenceTypeUri(value, path, resourceType);
 
-    // Reference.type is typed as `uri`, but FHIR uses relative resource type
-    // names here (for example "Patient"). Unknown relative values are a
-    // reference-type issue, not an invalid-absolute-URI structural issue.
-    if (isReferenceTypePath(path)) {
-        return validateReferenceTypeUri(value, path, resourceType);
-    }
-
-    // Bundle.entry.fullUrl and Bundle.link.url are validated by
-    // BundleValidator with more specific messages. Skip here.
-    if (path.includes('.fullUrl') || path.endsWith('.fullUrl') ||
-        path.includes('Bundle.link')) {
-        return null;
-    }
+    // Bundle.entry.fullUrl and Bundle.link.url are validated by BundleValidator.
+    if (path.includes('.fullUrl') || path.includes('Bundle.link')) return null;
 
     if (/\s/.test(value) || (!isAbsoluteUri(value) && requiresAbsoluteUri(path, primitiveType))) {
         return createValidationIssue({

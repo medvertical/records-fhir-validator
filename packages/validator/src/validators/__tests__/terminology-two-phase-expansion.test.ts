@@ -184,4 +184,36 @@ describe('TwoPhaseTerminologyExpansion', () => {
       coverage: 'complete',
     });
   });
+
+  it('never marks version-mismatched fallback or inactive-rule ValueSets as complete', async () => {
+    const versionMismatch = new TwoPhaseTerminologyExpansion({
+      loadValueSetResource: async () => ({
+        resourceType: 'ValueSet',
+        url: 'http://example.test/vs-versioned',
+        version: '3.0.0',
+        status: 'active',
+        expansion: { total: 1, contains: [{ system: 'http://example.test/cs', code: 'A' }] },
+      }),
+      loadCodeSystem: async () => null,
+    } as any);
+    await expect(
+      versionMismatch.lookup('A', 'http://example.test/cs', 'http://example.test/vs-versioned|2.0.0'),
+    ).resolves.toMatchObject({ status: 'unknown', coverage: 'partial' });
+
+    const inactiveExpansion = createExpansion({
+      'http://example.test/vs-inactive': {
+        resourceType: 'ValueSet',
+        url: 'http://example.test/vs-inactive',
+        status: 'active',
+        compose: { inactive: false, include: [{ system: 'http://example.test/cs', concept: [{ code: 'OLD' }] }] },
+        expansion: {
+          total: 1,
+          contains: [{ system: 'http://example.test/cs', code: 'OLD', inactive: true } as any],
+        },
+      },
+    });
+    await expect(
+      inactiveExpansion.lookup('OLD', 'http://example.test/cs', 'http://example.test/vs-inactive'),
+    ).resolves.toMatchObject({ coverage: 'partial' });
+  });
 });

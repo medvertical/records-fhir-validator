@@ -11,6 +11,7 @@ export interface StreamedNdjsonRecord {
   resource: FhirResourceLike;
   lineNumber: number;
   recordIndex: number;
+  rawLine: string;
 }
 
 const DEFAULT_MAX_LINE_BYTES = 20 * 1024 * 1024;
@@ -75,6 +76,7 @@ export async function* streamFhirNdjsonFile(
         resource: resource as unknown as FhirResourceLike,
         lineNumber,
         recordIndex,
+        rawLine: line,
       };
     }
 

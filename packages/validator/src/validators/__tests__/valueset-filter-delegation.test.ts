@@ -88,7 +88,7 @@ describe('ValueSet filtered include server delegation', () => {
   });
 
   afterEach(async () => {
-    vi.doUnmock('axios');
+    vi.doUnmock('../terminology-http-transport');
     await rm(tempDir, { recursive: true, force: true });
   });
 
@@ -99,13 +99,10 @@ describe('ValueSet filtered include server delegation', () => {
         parameter: [{ name: 'result', valueBoolean: true }],
       },
     });
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: { ...actual.default, get },
-        isAxiosError: actual.isAxiosError,
-      };
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(), get  };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     const { ValueSetValidator } = await import('../valueset-validator');
@@ -163,13 +160,10 @@ describe('ValueSet filtered include server delegation', () => {
       }
       throw new Error(`Unexpected terminology request: ${url}`);
     });
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: { ...actual.default, get },
-        isAxiosError: actual.isAxiosError,
-      };
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(), get  };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     const { ValueSetValidator } = await import('../valueset-validator');
@@ -216,13 +210,10 @@ describe('ValueSet filtered include server delegation', () => {
       }
       throw new Error(`Unexpected terminology request: ${url}`);
     });
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: { ...actual.default, get },
-        isAxiosError: actual.isAxiosError,
-      };
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(), get  };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     const { ValueSetValidator } = await import('../valueset-validator');
@@ -279,13 +270,10 @@ describe('ValueSet filtered include server delegation', () => {
       }
       throw new Error(`Unexpected terminology request: ${url}`);
     });
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: { ...actual.default, get },
-        isAxiosError: actual.isAxiosError,
-      };
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(), get  };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     const { ValueSetValidator } = await import('../valueset-validator');
@@ -314,13 +302,10 @@ describe('ValueSet filtered include server delegation', () => {
         parameter: [{ name: 'result', valueBoolean: true }],
       },
     });
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: { ...actual.default, get },
-        isAxiosError: actual.isAxiosError,
-      };
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(), get  };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     const { ValueSetValidator } = await import('../valueset-validator');
@@ -367,13 +352,10 @@ describe('ValueSet filtered include server delegation', () => {
       }
       throw new Error(`Unexpected terminology request: ${url}`);
     });
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: { ...actual.default, get },
-        isAxiosError: actual.isAxiosError,
-      };
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(), get  };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     const { ValueSetValidator } = await import('../valueset-validator');
@@ -399,13 +381,10 @@ describe('ValueSet filtered include server delegation', () => {
         ],
       },
     });
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: { ...actual.default, get },
-        isAxiosError: actual.isAxiosError,
-      };
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(), get  };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     const { ValueSetValidator } = await import('../valueset-validator');
@@ -435,13 +414,10 @@ describe('ValueSet filtered include server delegation', () => {
         parameter: [{ name: 'result', valueBoolean: false }],
       },
     });
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: { ...actual.default, get },
-        isAxiosError: actual.isAxiosError,
-      };
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(), get  };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     const { ValueSetValidator } = await import('../valueset-validator');
@@ -471,13 +447,10 @@ describe('ValueSet filtered include server delegation', () => {
         parameter: [{ name: 'result', valueBoolean: false }],
       },
     });
-    vi.doMock('axios', async () => {
-      const actual = await vi.importActual<typeof import('axios')>('axios');
-      return {
-        ...actual,
-        default: { ...actual.default, get },
-        isAxiosError: actual.isAxiosError,
-      };
+    vi.doMock('../terminology-http-transport', async () => {
+      const actual = await vi.importActual<typeof import('../terminology-http-transport')>('../terminology-http-transport');
+      const transport = { ...actual.getTerminologyHttpTransport(), get  };
+      return { ...actual, getTerminologyHttpTransport: () => transport };
     });
 
     const { ValueSetValidator } = await import('../valueset-validator');

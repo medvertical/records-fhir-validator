@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createDefaultValidationSettings } from '@records-fhir/validation-types';
+import { createDefaultEngineValidationSettings as createDefaultValidationSettings } from '@records-fhir/validation-types';
 import { setProfileSource, type ProfileSourceContext } from '../../persistence/index.js';
 import { buildTerminologyResolutionConfig } from '../../core/validator-runtime-settings.js';
 import { ValueSetValidator } from '../valueset-validator.js';

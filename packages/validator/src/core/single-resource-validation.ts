@@ -1,6 +1,6 @@
 import { recordPatientNarrativeOrigins, carryPatientNarrativeOrigins } from './patient-narrative-issue-reconciliation.js';
 import { universalConstraintsValidator } from '../validators/universal-constraints-validator.js';
-import type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
+import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import { BestPracticeValidator, validateBestPractices } from '../validators/best-practice-validator.js';
 import {
   applyCodeInferredProfileAttribution,

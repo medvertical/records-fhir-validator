@@ -1,9 +1,12 @@
-import axios from 'axios';
+import { getTerminologyHttpTransport, TerminologyHttpError } from '../../validators/terminology-http-transport.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_VALIDATION_SETTINGS_R4, type ValidationSettings } from '@records-fhir/validation-types';
+import {
+  DEFAULT_ENGINE_VALIDATION_SETTINGS_R4 as DEFAULT_VALIDATION_SETTINGS_R4,
+  type EngineValidationSettings as ValidationSettings,
+} from '@records-fhir/validation-types';
 import { getProfileSource, setProfileSource } from '../../persistence/index.js';
 import { RecordsValidator } from '../validator-engine.js';
 import type { StructureDefinition } from '../structure-definition-types.js';
@@ -58,21 +61,24 @@ for (const api of ['single', 'multi'] as const) {
         const root = await mkdtemp(join(tmpdir(), 'records-display-public-')); roots.push(root);
         setProfileSource({ findCanonicalResource: async () => null, hasCodeSystem: async () => false });
         const requests: { url: string; params: Record<string, unknown> }[] = [];
-        const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+        const get = vi.spyOn(getTerminologyHttpTransport(), 'get').mockImplementation(async (url, config) => {
           const params = config?.params as Record<string, unknown>;
           requests.push({ url: String(url), params });
           if (String(url).startsWith('https://fallback.example.test')) {
-            if (mode === 'timeout' || mode === 'http500') throw new axios.AxiosError('Control failure',
-              mode === 'timeout' ? 'ECONNABORTED' : 'ERR_BAD_RESPONSE', undefined, undefined,
-              mode === 'http500' ? { status: 500, statusText: 'Control failure', data: {}, headers: {}, config: config as never } : undefined);
-            return { data: parameters(mode === 'fallback-positive' || (mode === 'status' && params.display === undefined)) };
+            if (mode === 'timeout' || mode === 'http500') throw new TerminologyHttpError('Control failure', {
+              code: mode === 'timeout' ? 'ECONNABORTED' : 'ERR_BAD_RESPONSE',
+              ...(mode === 'http500' ? { response: { status: 500, statusText: 'Control failure', data: {}, headers: {} } } : {}),
+            });
+            return { status: 200, statusText: 'OK', headers: {}, data: parameters(mode === 'fallback-positive' || (mode === 'status' && params.display === undefined)) };
           }
           if (mode === 'outcome422') {
             const payload = parameters(false).parameter.find(parameter => parameter.name === 'issues')?.resource;
-            throw new axios.AxiosError('Typed display rejection', 'ERR_BAD_RESPONSE', undefined, undefined,
-              { status: 422, statusText: 'Unprocessable Entity', data: payload, headers: {}, config: config as never });
+            throw new TerminologyHttpError('Typed display rejection', {
+              code: 'ERR_BAD_RESPONSE',
+              response: { status: 422, statusText: 'Unprocessable Entity', data: payload, headers: {} },
+            });
           }
-          return { data: parameters(mode === 'positive', mode === 'status') };
+          return { status: 200, statusText: 'OK', headers: {}, data: parameters(mode === 'positive', mode === 'status') };
         });
         const validator = new RecordsValidator({ packageCachePath: join(root, 'cache'), bundledProfilesPath: null,
           terminologyPackageDirectories: [], autoDownload: false, prewarmProfileSource: false,

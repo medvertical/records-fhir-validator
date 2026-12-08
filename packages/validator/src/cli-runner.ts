@@ -1,8 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { extname, resolve } from 'node:path';
+import {
+  extractPackAdvisorRules,
+  loadAdvisorRulesFromFile,
+  loadCompiledPackFromFile,
+} from './cli-config-loaders.js';
 import { shouldIncludeFile, walkFhirInput } from './cli-file-matching.js';
 import { streamFhirNdjsonFile, type FhirResourceLike } from './cli-ndjson-stream.js';
-import { validateResourceRecord, type CliValidateRequest } from './cli-record-validator.js';
+import {
+  validateResourceRecord,
+  type CliRecordExecutionContext,
+  type CliValidateRequest,
+} from './cli-record-validator.js';
 import type {
   CliOptions,
   CliRunResult,
@@ -10,10 +19,12 @@ import type {
   SingleFileOutcome,
 } from './cli-types.js';
 import { runValidationInWorkerPool } from './cli-worker-pool.js';
+import { buildJsonSourceMap } from './core/json-source-map.js';
 import type { recordsValidator } from './index.js';
 import { parseFhirXml } from './input/index.js';
 import { parseJsonWithNumberSources } from './input/fhir-json-input.js';
 import type { FhirInputDiagnostic } from './input/fhir-input-types.js';
+import type { IssueSourceMap } from './input/issue-source-location.js';
 import { withBatchProfileMetadataCache } from './validation-dependency-snapshot.js';
 import { probeAndApplyServerCapabilities } from './validators/terminology-server-capabilities-probe.js';
 
@@ -43,6 +54,76 @@ export function findInputFiles(options: Pick<CliOptions, 'paths' | 'include' | '
   return files;
 }
 
+export function resolveCliExecutionContext(options: CliOptions): CliRecordExecutionContext | undefined {
+  const compiledPack = options.pack ? loadCompiledPackFromFile(options.pack) : undefined;
+  const advisorRules = [
+    ...(compiledPack ? extractPackAdvisorRules(compiledPack) : []),
+    ...(options.advisor ? loadAdvisorRulesFromFile(options.advisor) : []),
+  ];
+  if (!compiledPack && advisorRules.length === 0) return undefined;
+  return {
+    ...(compiledPack ? { compiledPack } : {}),
+    ...(advisorRules.length > 0 ? { advisorRules } : {}),
+  };
+}
+
+export async function runValidationFromContent(
+  source: string,
+  label: string,
+  options: CliOptions,
+  validateRequest?: CliValidateRequest,
+): Promise<CliRunResult> {
+  const resolveValidator = validateRequest ?? createDefaultCliValidateRequest(options);
+  const executionContext = resolveCliExecutionContext(options);
+  return withBatchProfileMetadataCache(async () => {
+    const trimmed = source.replace(/^\uFEFF/, '').trimStart();
+    const inferredExt = trimmed.startsWith('<') ? '.xml' : '.json';
+    const inputDiagnostics: FhirInputDiagnostic[] = [];
+    let parsed: { resources: FhirResourceLike[]; sourceMap?: IssueSourceMap };
+    try {
+      parsed = parseNonNdjsonResources(
+        `${label}${inferredExt}`,
+        source,
+        options.fhirVersion,
+        inputDiagnostics,
+      );
+    } catch (err) {
+      const failed = parseErrorOutcome(label, err);
+      return {
+        results: failed.results,
+        summary: { files: failed.results.length, errors: failed.errors, warnings: failed.warnings, issues: failed.issues },
+      };
+    }
+
+    const results: FileResult[] = [];
+    let totalErrors = 0;
+    let totalWarnings = 0;
+    let totalIssues = 0;
+    for (let i = 0; i < parsed.resources.length; i++) {
+      const resource = parsed.resources[i];
+      const resultFile = parsed.resources.length === 1 ? label : `${label}#${i + 1}`;
+      const validated = await validateResourceRecord(
+        resource,
+        resultFile,
+        options,
+        resolveValidator,
+        inputDiagnostics,
+        parsed.sourceMap,
+        0,
+        executionContext,
+      );
+      results.push(validated.result);
+      totalErrors += validated.errors;
+      totalWarnings += validated.warnings;
+      totalIssues += validated.issues;
+    }
+    return {
+      results,
+      summary: { files: results.length, errors: totalErrors, warnings: totalWarnings, issues: totalIssues },
+    };
+  });
+}
+
 export async function runValidation(
   files: string[],
   options: CliOptions,
@@ -53,7 +134,8 @@ export async function runValidation(
     return runValidationInWorkerPool(files, options, Math.min(workerCount, files.length));
   }
   const resolveValidator = validateRequest ?? createDefaultCliValidateRequest(options);
-  return withBatchProfileMetadataCache(() => runValidationFiles(files, options, resolveValidator));
+  const executionContext = resolveCliExecutionContext(options);
+  return withBatchProfileMetadataCache(() => runValidationFiles(files, options, resolveValidator, executionContext));
 }
 
 export function createDefaultCliValidateRequest(options: CliOptions): CliValidateRequest {
@@ -97,6 +179,7 @@ async function runValidationFiles(
   files: string[],
   options: CliOptions,
   validateRequest: CliValidateRequest,
+  executionContext?: CliRecordExecutionContext,
 ): Promise<CliRunResult> {
   const results: FileResult[] = [];
   let totalErrors = 0;
@@ -104,7 +187,7 @@ async function runValidationFiles(
   let totalIssues = 0;
 
   for (const file of files) {
-    const outcome = await validateSingleFile(file, options, validateRequest);
+    const outcome = await validateSingleFile(file, options, validateRequest, executionContext);
     results.push(...outcome.results);
     totalErrors += outcome.errors;
     totalWarnings += outcome.warnings;
@@ -126,15 +209,16 @@ export async function validateSingleFile(
   file: string,
   options: CliOptions,
   validateRequest: CliValidateRequest,
+  executionContext?: CliRecordExecutionContext,
 ): Promise<SingleFileOutcome> {
   if (extname(file).toLowerCase() === '.ndjson') {
-    return validateStreamingNdjsonFile(file, options, validateRequest);
+    return validateStreamingNdjsonFile(file, options, validateRequest, executionContext);
   }
 
   const inputDiagnostics: FhirInputDiagnostic[] = [];
-  let resources: FhirResourceLike[];
+  let parsed: { resources: FhirResourceLike[]; sourceMap?: IssueSourceMap };
   try {
-    resources = parseNonNdjsonResources(
+    parsed = parseNonNdjsonResources(
       file,
       readFileSync(file, 'utf8'),
       options.fhirVersion,
@@ -144,6 +228,7 @@ export async function validateSingleFile(
     return parseErrorOutcome(file, err);
   }
 
+  const { resources, sourceMap } = parsed;
   const results: FileResult[] = [];
   let totalErrors = 0;
   let totalWarnings = 0;
@@ -158,6 +243,9 @@ export async function validateSingleFile(
       options,
       validateRequest,
       inputDiagnostics,
+      sourceMap,
+      0,
+      executionContext,
     );
     results.push(validated.result);
     totalErrors += validated.errors;
@@ -172,6 +260,7 @@ async function validateStreamingNdjsonFile(
   file: string,
   options: CliOptions,
   validateRequest: CliValidateRequest,
+  executionContext?: CliRecordExecutionContext,
 ): Promise<SingleFileOutcome> {
   const results: FileResult[] = [];
   let totalErrors = 0;
@@ -179,17 +268,21 @@ async function validateStreamingNdjsonFile(
   let totalIssues = 0;
 
   try {
-    for await (const { resource, recordIndex } of streamFhirNdjsonFile(file)) {
+    for await (const { resource, recordIndex, lineNumber, rawLine } of streamFhirNdjsonFile(file)) {
       if (recordIndex === 1 && results.length === 1) {
         results[0].file = `${file}#1`;
       }
       const resultFile = recordIndex === 0 ? file : `${file}#${recordIndex + 1}`;
+      const lineSourceMap = buildJsonSourceMap(rawLine);
       const validated = await validateResourceRecord(
         resource,
         resultFile,
         options,
         validateRequest,
         [],
+        lineSourceMap,
+        lineNumber - 1,
+        executionContext,
       );
       results.push(validated.result);
       totalErrors += validated.errors;
@@ -221,7 +314,7 @@ function parseNonNdjsonResources(
   source: string,
   fhirVersion?: string,
   diagnostics?: FhirInputDiagnostic[],
-): FhirResourceLike[] {
+): { resources: FhirResourceLike[]; sourceMap?: IssueSourceMap } {
   const extension = extname(file).toLowerCase();
   if (extension === '.xml') {
     // The release decides primitive types and cardinality, so parsing without
@@ -231,13 +324,14 @@ function parseNonNdjsonResources(
     // Serialisation defects disappear in the object the validator sees, so the
     // adapter's findings have to be carried forward here.
     if (parsed.diagnostics?.length && diagnostics) diagnostics.push(...parsed.diagnostics);
-    return requireFhirResources(parsed.resources, 'XML');
+    return { resources: requireFhirResources(parsed.resources, 'XML'), sourceMap: parsed.sourceMap };
   }
-  const parsed = parseJsonWithNumberSources(source);
+  const normalizedSource = source.replace(/^\uFEFF/, '');
+  const parsed = parseJsonWithNumberSources(normalizedSource);
   if (!isFhirResource(parsed)) {
     throw new Error('FHIR JSON input must contain an object with resourceType');
   }
-  return [parsed];
+  return { resources: [parsed], sourceMap: buildJsonSourceMap(normalizedSource) };
 }
 
 function requireFhirResources(

@@ -7,7 +7,7 @@ import type {
   PublicValidationRequest,
   PublicValidationResult,
 } from './public-validation-api.js';
-import type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
+import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import type { AnomalyDetectorConfig, AnomalyFinding } from './validators/anomaly-detector.js';
 import type { TerminologyProvider, TerminologyResolutionWithProviderConfig } from './terminology/terminology-provider.js';
 import type { CustomRuleSelectedRelease } from './custom-rules/applicability.js';

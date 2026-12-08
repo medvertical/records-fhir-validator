@@ -1,4 +1,4 @@
-import axios from 'axios';
+import { getTerminologyHttpTransport } from '../terminology-http-transport.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createEmptyTerminologyDiagnostics } from '../valueset-diagnostics';
@@ -164,11 +164,11 @@ describe('ValueSet delegation policy', () => {
   ])('applies the delegation policy before the actual missing-ValueSet fallback (%j)', async ({ strategy, validateCodes, allowed }) => {
     const primary = `https://${strategy}-${validateCodes}.example.test/fhir`;
     const fallback = `https://fallback-${strategy}-${validateCodes}.example.test/fhir`;
-    const get = vi.spyOn(axios, 'get').mockImplementation(async url => ({ data: {
+    const get = vi.spyOn(getTerminologyHttpTransport(), 'get').mockImplementation(async url => ({ data: {
       resourceType: 'Parameters',
       parameter: url === `${fallback}/ValueSet/$validate-code` ? [{ name: 'result', valueBoolean: true }] : [],
     } }));
-    const post = vi.spyOn(axios, 'post').mockRejectedValue(new Error('unexpected inline definition request'));
+    const post = vi.spyOn(getTerminologyHttpTransport(), 'post').mockRejectedValue(new Error('unexpected inline definition request'));
     const validator = new ValueSetValidator(new ValueSetCache(), undefined, []);
     validator.setResolutionConfig({ ...config, strategy, serverUrl: primary,
       servers: [
@@ -197,8 +197,8 @@ describe('ValueSet delegation policy', () => {
   });
 
   it('blocks local-only direct API validation even with enabled delegation and a server override', async () => {
-    const get = vi.spyOn(axios, 'get').mockRejectedValue(new Error('unexpected remote request'));
-    const post = vi.spyOn(axios, 'post').mockRejectedValue(new Error('unexpected remote request'));
+    const get = vi.spyOn(getTerminologyHttpTransport(), 'get').mockRejectedValue(new Error('unexpected remote request'));
+    const post = vi.spyOn(getTerminologyHttpTransport(), 'post').mockRejectedValue(new Error('unexpected remote request'));
     const client = new TerminologyApiClient({ ...config, strategy: 'local-only',
       serverDelegation: { ...config.serverDelegation!, validateCodes: true } });
     await expect(client.validateCodeAttempt('code', 'https://example.test/CodeSystem/x',

@@ -1,10 +1,8 @@
 import type { SlicingDiscriminator } from '../core/structure-definition-types.js';
 import type { SliceDefinition } from './slice-types.js';
 import {
-  candidateChildConstraintPaths,
-  normalizeChildConstraintPath,
-  normalizeDiscriminatorPath,
-  splitResolveDiscriminatorPath,
+  candidateChildConstraintPaths, normalizeChildConstraintPath, normalizeDiscriminatorPath,
+  resourceOfTypeFilterAllowsSlice, splitResolveDiscriminatorPath,
 } from './slice-discriminator-path.js';
 import { resolvedCodeDiscriminatorHasEvidence } from './slice-resolved-code-discriminator.js';
 import { getValueAtPath, valuesMatch } from './slice-utils.js';
@@ -34,6 +32,7 @@ export function sliceHasDiscriminatorEvidence(
       || slice.childPatterns?.has(candidate)
     ));
   }
+  if (!resourceOfTypeFilterAllowsSlice(path, prop => getTypeSpecsForDiscriminator(slice, prop).map(s => s.code))) return false;
   if (path === 'url' && getExtensionProfileUrls(slice).length > 0) return true;
   if (hasResolvedTargetProfileEvidence(slice, discriminator.type, path)) return true;
   return hasDirectDiscriminatorEvidence(slice, path);

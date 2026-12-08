@@ -304,3 +304,20 @@ describe('references to absolute URIs of other schemes', () => {
     expect(validateReferenceFormat('Patient:123').isValid).toBe(false);
   });
 });
+
+describe('conditional reference search queries', () => {
+  it('accepts valid search parameters including empty parameter values', () => {
+    expect(validateReferenceFormat('Device?identifier=1234&what=')).toMatchObject({
+      isValid: true,
+      referenceType: 'relative',
+      resourceType: 'Device',
+      issues: [],
+    });
+  });
+
+  it('rejects malformed conditional reference queries', () => {
+    for (const ref of ['Device?identifier=1234&?==', 'Device?=1234', 'Device?identifier', 'Device?identifier=1234&']) {
+      expect(validateReferenceFormat(ref).isValid).toBe(false);
+    }
+  });
+});

@@ -1,6 +1,10 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/index.js';
 import { validateQuestionnaireQuantityAnswer } from './questionnaire-quantity-answer.js';
+import {
+    validateQuestionnaireReferenceAnswer,
+    validateQuestionnaireUriAnswer,
+} from './questionnaire-reference-uri-answer.js';
 import type { AnswerOption, QuestionnaireItem, QuestionnaireResponseAnswer } from './questionnaire-types.js';
 import { ValueSetCache } from './valueset-cache.js';
 import { validateQuestionnaireCodingAnswer } from './questionnaire-coding-answer-validator.js';
@@ -83,7 +87,7 @@ export function validateQuestionnaireAnswerTypes(
             ));
         }
 
-        issues.push(...validateAnswerContentConstraints(answer, question, path));
+        issues.push(...validateAnswerContentConstraints(answer, question, path, cache));
     }
 
     if (hasOptions && answers.length > 1) {
@@ -97,10 +101,20 @@ function validateAnswerContentConstraints(
     answer: QuestionnaireResponseAnswer,
     question: QuestionnaireItem,
     answerPath: string,
+    cache: ValueSetCache,
 ): ValidationIssue[] {
     const issues: ValidationIssue[] = [];
-    const exts = question.extension;
-    if (!Array.isArray(exts) || exts.length === 0) return issues;
+    const exts = Array.isArray(question.extension) ? question.extension : [];
+
+    if (answer.valueReference !== undefined) {
+        const ref = asRecord(answer.valueReference);
+        if (ref) issues.push(...validateQuestionnaireReferenceAnswer(ref, exts, answerPath));
+    }
+    if (typeof answer.valueUri === 'string') {
+        issues.push(...validateQuestionnaireUriAnswer(answer.valueUri, answerPath));
+    }
+
+    if (exts.length === 0) return issues;
 
     if (answer.valueAttachment !== undefined) {
         const attachment = asRecord(answer.valueAttachment);
@@ -111,6 +125,7 @@ function validateAnswerContentConstraints(
             answer.valueQuantity,
             exts,
             `${answerPath}.value.ofType(Quantity)`,
+            cache,
         ));
     }
 
@@ -174,7 +189,22 @@ function validateAnswerOption(
 ): ValidationIssue[] {
     const options = question.answerOption!;
 
-    if (question.type === 'open-choice' && answerType === 'string') return [];
+    if (question.type === 'open-choice' && answerType === 'string') {
+        const str = answer.valueString;
+        if (typeof str === 'string' && options.some(opt =>
+            opt.valueCoding && (opt.valueCoding.code === str || opt.valueCoding.display === str))) {
+            return [createValidationIssue({
+                code: 'qr-open-choice-string-matches-coding',
+                path: answerPath,
+                resourceType: 'QuestionnaireResponse',
+                customMessage:
+                    `The string value '${str}' matches an entry in the list of valid Codings, ` +
+                    'so this is probably an error',
+                severityOverride: 'warning',
+            })];
+        }
+        return [];
+    }
 
     if (options.some(opt => optionMatchesAnswer(opt, answer))) return [];
 

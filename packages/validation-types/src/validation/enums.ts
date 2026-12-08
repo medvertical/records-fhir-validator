@@ -61,20 +61,6 @@ export function isInformationValidationSeverity(
 export type ValidationStrictness = 'compatibility' | 'standard' | 'strict';
 
 // ============================================================================
-// Validation Status and Actions
-// ============================================================================
-
-/**
- * Validation control state types
- */
-export type ValidationStatus = 'not_running' | 'queued' | 'running' | 'paused' | 'completed' | 'error' | 'stopping';
-
-/**
- * Validation control actions
- */
-export type ValidationAction = 'start' | 'pause' | 'resume' | 'stop' | 'reset';
-
-// ============================================================================
 // Validation Engine Types
 // ============================================================================
 

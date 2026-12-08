@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { normalizeIssuesByAspect } from '../multi-aspect-issue-normalization';
 import { MultiAspectSessionPolicy } from '../multi-aspect-session-policy';
 import type { AspectResult } from '../multi-aspect-types';
-import type { ValidationSettings } from '@records-fhir/validation-types';
+import type { EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 
 const structuralIssue = { aspect: 'structural' as const, severity: 'error' as const,
   rawSeverity: 'error' as const, message: 'Constraint', code: 'ref-1-violation', path: 'Patient.reference' };

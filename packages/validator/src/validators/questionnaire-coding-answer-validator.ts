@@ -5,6 +5,7 @@ import type { ValueSetCache } from './valueset-cache.js';
 import type { CodeSystem, CodeSystemConcept } from './valueset-types.js';
 import { versionedCacheKey } from './valueset-package-utils.js';
 import { invalidSnomedCodingIdentifierReason } from './snomed-id-validator.js';
+import { isQuestionnaireValueSetUnresolved } from '../questionnaire-valueset-prewarm.js';
 
 const ANSWER_CONSTRAINT_EXT_URL =
   'http://hl7.org/fhir/5.0/StructureDefinition/extension-Questionnaire.item.answerConstraint';
@@ -77,9 +78,38 @@ function validateCodingInAnswerValueSet(
   const coding = codedAnswer(answer);
   if (!coding || !question.answerValueSet) return [];
 
+  if (!coding.system || coding.system.trim().length === 0) {
+    return [createValidationIssue({
+      code: 'qr-coding-missing-system',
+      path: answerPath,
+      resourceType: 'QuestionnaireResponse',
+      customMessage:
+        'Coding has no system. A code with no system has no defined meaning, ' +
+        'and it cannot be validated. A system should be provided',
+      severityOverride: 'warning',
+    })];
+  }
+
   const valueSetUrl = question.answerValueSet;
+  const [baseUrl, requestedVersion] = valueSetUrl.split('|');
   const expanded = cache.getExpandedCodesForMembership(valueSetUrl)
-    ?? cache.getExpandedCodesForMembership(valueSetUrl.split('|')[0]);
+    ?? cache.getExpandedCodesForMembership(baseUrl);
+  if (!expanded?.size && !valueSetUrl.startsWith('#') && isQuestionnaireValueSetUnresolved(cache, valueSetUrl)) {
+    const fhirVersion = cache.sourceContexts.context()?.fhirVersion;
+    const scopedKey = versionedCacheKey(baseUrl, requestedVersion || undefined, fhirVersion);
+    const knownVs = cache.getValueSetFile(scopedKey)
+      ?? cache.getValueSetFile(valueSetUrl)
+      ?? cache.getValueSetFile(baseUrl);
+    if (!knownVs) {
+      return [createValidationIssue({
+        code: 'qr-answer-valueset-not-found',
+        path: answerPath,
+        resourceType: 'QuestionnaireResponse',
+        customMessage: `ValueSet '${valueSetUrl}' not found`,
+        severityOverride: 'warning',
+      })];
+    }
+  }
   const fullCode = coding.system ? `${coding.system}|${coding.code}` : coding.code;
   const notInSet = Boolean(
     expanded?.size

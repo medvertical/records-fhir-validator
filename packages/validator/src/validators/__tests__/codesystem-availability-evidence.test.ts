@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TerminologyApiClient } from '../terminology-api-client.js';
+import { setTerminologyHttpTransport, type TerminologyHttpTransport } from '../terminology-http-transport.js';
 import { TerminologyCircuitBreakerRegistry } from '../terminology-circuit-breakers.js';
 import { TerminologyOperationCache } from '../terminology-operation-cache.js';
 import { getTerminologyServerScope } from '../terminology-server-scope.js';
@@ -8,12 +9,14 @@ import { ValueSetCache } from '../valueset-cache.js';
 import { buildCodeSystemResultIssues } from '../../core/executors/terminology-code-system-result-issues.js';
 import type { TerminologyResolutionConfig } from '../valueset-types.js';
 
-const get = vi.hoisted(() => vi.fn());
-vi.mock('axios', async importOriginal => {
-  const actual = await importOriginal<typeof import('axios')>();
-  return { ...actual, default: { ...actual.default, get } };
+const get = vi.fn();
+beforeEach(() => {
+  get.mockReset();
+  setTerminologyHttpTransport({ get, post: vi.fn() } as unknown as TerminologyHttpTransport);
 });
-beforeEach(() => get.mockReset());
+afterEach(() => {
+  setTerminologyHttpTransport(undefined);
+});
 
 const system = 'http://loinc.org', code = '11369-6', url = 'https://tx.example.test/fhir';
 const config: TerminologyResolutionConfig = { strategy: 'server-first',

@@ -1,5 +1,5 @@
-import { visitJsonNumberTokens } from '../core/json-source-map.js';
-import type { FhirInputLimits, ParsedFhirInput } from './fhir-input-types.js';
+import { buildJsonSourceMap, visitJsonNumberTokens } from '../core/json-source-map.js';
+import type { FhirInputLimits, FhirInputLocation, ParsedFhirInput } from './fhir-input-types.js';
 import { recordNumberSource } from './number-source.js';
 
 type JsonReviverContext = { source?: string };
@@ -29,14 +29,22 @@ export function parseFhirJson(source: string, limits: FhirInputLimits = {}): Par
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0 || Buffer.byteLength(source, 'utf8') > maxBytes) {
     throw new Error('FHIR JSON input exceeded byte limit');
   }
-  const resource = parseJsonWithNumberSources(source.replace(/^\uFEFF/, ''));
+  const normalizedSource = source.replace(/^\uFEFF/, '');
+  const resource = parseJsonWithNumberSources(normalizedSource);
   if (!resource || typeof resource !== 'object' || Array.isArray(resource)
     || !('resourceType' in resource) || typeof resource.resourceType !== 'string' || !resource.resourceType.trim()) {
     throw new Error('FHIR JSON input must contain one resource object with resourceType');
   }
   checkStructureLimits(resource, limits);
-  return { format: 'json', resources: [resource as Record<string, unknown>],
-    sourceMap: { 'resources[0]': { line: 1, column: 1 } } };
+  const jsonMap = buildJsonSourceMap(normalizedSource);
+  const sourceMap: Record<string, FhirInputLocation> = {
+    'resources[0]': { line: 1, column: 1 },
+  };
+  for (const [pointer, range] of jsonMap.entries()) {
+    const key = pointer ? `${resource.resourceType}.${pointer.replace(/\//g, '.')}` : resource.resourceType;
+    sourceMap[key] = { line: range.start.line + 1, column: range.start.character + 1 };
+  }
+  return { format: 'json', resources: [resource as Record<string, unknown>], sourceMap };
 }
 
 function checkStructureLimits(resource: object, limits: FhirInputLimits): void {

@@ -1,4 +1,4 @@
-import type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
+import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import { ReferenceTypeExtractor } from './reference-type-extractor.js';
 import { validateContainedReferenceIssues } from './reference-contained-validation.js';
 import { getRecursiveValidationConfig } from './reference-validation-args.js';

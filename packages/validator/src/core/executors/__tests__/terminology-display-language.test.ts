@@ -1,4 +1,4 @@
-import axios from 'axios';
+import { getTerminologyHttpTransport } from '../../../validators/terminology-http-transport.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setProfileSource } from '../../../persistence/profile-source.js';
 import { ValueSetCache } from '../../../validators/valueset-cache.js';
@@ -52,7 +52,7 @@ afterEach(() => { vi.restoreAllMocks(); setProfileSource({}); });
 
 describe('CodeSystem display language context', () => {
   it.each(['positive', 'negative', 'unknown'] as const)('I-display-%s retains en-NZ and edition through the real facade and Parameters parser', async outcome => {
-    const get = vi.spyOn(axios, 'get').mockResolvedValue({ data: parameters(outcome) });
+    const get = vi.spyOn(getTerminologyHttpTransport(), 'get').mockResolvedValue({ data: parameters(outcome) });
     const issues = await validate(validator(), 'en-NZ');
     expect(requestParams(get)).toEqual([{ url: system, code: '11369-6', version: '2.82', display: 'History of past illness', displayLanguage: 'en-NZ', _format: 'json' }]);
     const displays = issues.filter(issue => issue.code === 'terminology-display-mismatch');
@@ -63,7 +63,7 @@ describe('CodeSystem display language context', () => {
   });
 
   it('keeps omitted and non-string resource language requests compatible', async () => {
-    const get = vi.spyOn(axios, 'get').mockResolvedValue({ data: parameters('positive') });
+    const get = vi.spyOn(getTerminologyHttpTransport(), 'get').mockResolvedValue({ data: parameters('positive') });
     const checked = validator();
     expect(await validate(checked)).toEqual([]);
     expect(await validate(checked, { code: 'en-NZ' })).toEqual([]);
@@ -71,7 +71,7 @@ describe('CodeSystem display language context', () => {
   });
 
   it('separates completed results for distinct languages while reusing the same language', async () => {
-    const get = vi.spyOn(axios, 'get').mockImplementation(async (_url, config) => ({ data: parameters((config?.params as Record<string, unknown> | undefined)?.displayLanguage === 'de-DE' ? 'negative' : 'positive') }));
+    const get = vi.spyOn(getTerminologyHttpTransport(), 'get').mockImplementation(async (_url, config) => ({ data: parameters((config?.params as Record<string, unknown> | undefined)?.displayLanguage === 'de-DE' ? 'negative' : 'positive') }));
     const checked = validator();
     expect((await validate(checked, 'en-NZ')).filter(issue => issue.code === 'terminology-display-mismatch')).toHaveLength(0);
     expect((await validate(checked, 'de-DE')).filter(issue => issue.code === 'terminology-display-mismatch')).toHaveLength(1);
@@ -82,7 +82,7 @@ describe('CodeSystem display language context', () => {
   it('isolates language in-flight work and coalesces only the same request', async () => {
     let release!: () => void;
     const barrier = new Promise<void>(resolve => { release = resolve; });
-    const get = vi.spyOn(axios, 'get').mockImplementation(async (_url, config) => { await barrier; return { data: parameters((config?.params as Record<string, unknown> | undefined)?.displayLanguage === 'de-DE' ? 'negative' : 'positive') }; });
+    const get = vi.spyOn(getTerminologyHttpTransport(), 'get').mockImplementation(async (_url, config) => { await barrier; return { data: parameters((config?.params as Record<string, unknown> | undefined)?.displayLanguage === 'de-DE' ? 'negative' : 'positive') }; });
     const checked = validator();
     const pending = [validate(checked, 'en-NZ'), validate(checked, 'de-DE'), validate(checked, 'en-NZ')];
     await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2));
@@ -93,7 +93,7 @@ describe('CodeSystem display language context', () => {
   });
 
   it('retains edition and tenant/server/FHIR scope separation for the same language', async () => {
-    const get = vi.spyOn(axios, 'get').mockResolvedValue({ data: parameters('positive') });
+    const get = vi.spyOn(getTerminologyHttpTransport(), 'get').mockResolvedValue({ data: parameters('positive') });
     const checked = validator();
     const run = (organizationId: number, serverId: number, fhirVersion: 'R4' | 'R5', version: string) => checked.withSourceContext({ organizationId, serverId, fhirVersion }, () =>
       checked.validateCodeInCodeSystem('11369-6', system, 'History of past illness', fhirVersion, version, 'en-NZ'));
@@ -106,7 +106,7 @@ describe('CodeSystem display language context', () => {
   });
 
   it.each(['membership', 'display', 'inactive'] as const)('preserves language and edition on the %s fallback request', async kind => {
-    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const get = vi.spyOn(getTerminologyHttpTransport(), 'get').mockImplementation(async url => {
       if (String(url).startsWith('https://secondary.example.test')) return { data: parameters('positive') };
       if (kind !== 'inactive') return { data: parameters(kind === 'display' ? 'negative' : 'unknown') };
       const response = parameters('positive');

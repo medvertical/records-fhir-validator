@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createDefaultValidationSettings } from '@records-fhir/validation-types';
+import { createDefaultEngineValidationSettings as createDefaultValidationSettings } from '@records-fhir/validation-types';
 import { setProfileSource } from '../persistence/profile-source.js';
 import { StructureDefinitionLoader } from './structure-definition-loader.js';
 import { checkSnapshotProfile, withSnapshotProfileChecks } from './snapshot-profile-checks.js';

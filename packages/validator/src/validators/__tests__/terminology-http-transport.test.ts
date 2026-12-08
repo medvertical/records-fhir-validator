@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import axios from 'axios';
 import { TerminologyApiClient } from '../terminology-api-client.js';
 import {
   getTerminologyHttpTransport,
@@ -117,7 +116,7 @@ describe('TerminologyHttpTransport', () => {
     ]);
   });
 
-  it('restores default dynamic axios delegation when cleared with undefined', async () => {
+  it('restores default native fetch delegation when cleared with undefined', async () => {
     const customGet = vi.fn();
     setTerminologyHttpTransport({
       get: customGet as unknown as TerminologyHttpTransport['get'],
@@ -125,12 +124,13 @@ describe('TerminologyHttpTransport', () => {
     });
     setTerminologyHttpTransport(undefined);
 
-    const axiosGetSpy = vi.spyOn(axios, 'get').mockResolvedValue({
-      data: {
-        resourceType: 'Parameters',
-        parameter: [{ name: 'outcome', valueCode: 'equivalent' }],
-      },
-    } as never);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      resourceType: 'Parameters',
+      parameter: [{ name: 'outcome', valueCode: 'equivalent' }],
+    }), {
+      status: 200,
+      headers: { 'content-type': 'application/fhir+json' },
+    }));
 
     const client = new TerminologyApiClient({
       strategy: 'server-first',
@@ -138,7 +138,9 @@ describe('TerminologyHttpTransport', () => {
     });
     await expect(client.subsumes('http://snomed.info/sct', '100', '100')).resolves.toBe('equivalent');
     expect(customGet).not.toHaveBeenCalled();
-    expect(axiosGetSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [calledUrl] = fetchSpy.mock.calls[0];
+    expect(String(calledUrl)).toContain('https://tx.example.test/r4/CodeSystem/$subsumes');
   });
 
   it('supports OAuth2 password grant without clientSecret for public Keycloak clients', async () => {

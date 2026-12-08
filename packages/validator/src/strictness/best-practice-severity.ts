@@ -1,4 +1,4 @@
-import type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
+import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 
 /**
  * Best-practice findings (dom-6's narrative, the recommendations the

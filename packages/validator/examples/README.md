@@ -11,27 +11,28 @@ Three copy-pasteable starting points for using `@records-fhir/validator`.
 ## Quick run
 
 The standalone scripts have no dependencies beyond `@records-fhir/validator`
-and Node 20+:
+and Node 22+:
 
 ```sh
-npm install @records-fhir/validator @records-fhir/validation-types
+npm install @records-fhir/validator@0.14.0 @records-fhir/validation-types@0.4.0
 node standalone-validate.mjs path/to/patient.json
 ```
 
 After installing the npm package, the same check is available through the CLI:
 
 ```sh
-npx -p @records-fhir/validator records-fhir-validator path/to/patient.json
-npx -p @records-fhir/validator records-fhir-validator ./fixtures --fail-on=warning --format=json
-npx -p @records-fhir/validator records-fhir-validator ./fixtures --summary-only --output validation-report.json
+npx --no-install records-fhir-validator path/to/patient.json
+npx --no-install records-fhir-validator ./fixtures --fail-on=warning --format=json
+npx --no-install records-fhir-validator ./fixtures --format=sarif --output results.sarif
+npx --no-install records-fhir-validator ./fixtures --summary-only --output validation-report.json
 ```
 
 The GitHub workflow pins both the composite Action and its npm validator:
 
 ```yaml
-- uses: medvertical/records-fhir-validator@v0.10.6
+- uses: medvertical/records-fhir-validator@v0.14.0
   with:
-    validator-version: '0.10.6'
+    validator-version: '0.14.0'
     paths: 'examples/**/*.json'
 ```
 

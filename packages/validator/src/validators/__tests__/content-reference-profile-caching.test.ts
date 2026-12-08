@@ -96,4 +96,56 @@ describe('contentReferenceProfile shared SnapshotGenerator caching', () => {
       infoSpy.mockRestore();
     }
   });
+
+  it('enforces fixed[x] value constraints on recursive contentReferenceProfile children', async () => {
+    const profileUrl = 'http://hl7.org/fhir/test/StructureDefinition/sdc-profile';
+    const sdcProfile: StructureDefinition = {
+      resourceType: 'StructureDefinition',
+      url: profileUrl,
+      name: 'SdcProfile',
+      status: 'draft',
+      kind: 'resource',
+      abstract: false,
+      type: 'Questionnaire',
+      snapshot: {
+        element: [
+          { id: 'Questionnaire', path: 'Questionnaire', min: 0, max: '*' },
+          { id: 'Questionnaire.item', path: 'Questionnaire.item', min: 0, max: '*' },
+          { id: 'Questionnaire.item.type', path: 'Questionnaire.item.type', min: 1, max: '1', fixedCode: 'group' },
+          {
+            id: 'Questionnaire.item.item',
+            path: 'Questionnaire.item.item',
+            min: 0,
+            max: '*',
+            contentReference: 'http://hl7.org/fhir/StructureDefinition/Questionnaire#Questionnaire.item',
+            extension: [{ url: CONTENT_REFERENCE_PROFILE_EXT_URL, valueUri: `${profileUrl}#Questionnaire.item` }],
+          },
+        ],
+      },
+    };
+    const loadProfile = vi.fn(async () => null);
+    const badQuestionnaire = {
+      resourceType: 'Questionnaire',
+      status: 'draft',
+      item: [{ linkId: '1', type: 'group', item: [{ linkId: '1.1', type: 'decimal' }] }],
+    };
+    const badIssues = await validateInstanceContentReferenceProfiles(
+      badQuestionnaire, sdcProfile, 'R5', loadProfile, new Map(),
+    );
+    expect(badIssues).toContainEqual(expect.objectContaining({
+      code: 'profile-fixed-value-mismatch',
+      severity: 'error',
+      path: 'Questionnaire.item[0].item[0].type',
+    }));
+
+    const goodQuestionnaire = {
+      resourceType: 'Questionnaire',
+      status: 'draft',
+      item: [{ linkId: '1', type: 'group', item: [{ linkId: '1.1', type: 'group' }] }],
+    };
+    const goodIssues = await validateInstanceContentReferenceProfiles(
+      goodQuestionnaire, sdcProfile, 'R5', loadProfile, new Map(),
+    );
+    expect(goodIssues).toEqual([]);
+  });
 });

@@ -1,4 +1,9 @@
 import { AsyncLocalStorage, AsyncResource } from 'node:async_hooks';
+import { getActiveValidatorInstanceDiStore } from '../core/validator-instance-di-store.js';
+import {
+  TerminologyBatchCoalescer,
+  type TerminologyBatchCoalescerOptions,
+} from './terminology-batch-coalescer.js';
 export type TerminologyRemoteOperation =
   | 'codesystem-subsumes'
   | 'codesystem-validate-code'
@@ -57,6 +62,10 @@ export function setTerminologyBrokerObserver(
   activeObserver = observer;
 }
 
+export function getTerminologyBrokerObserver(): TerminologyBrokerObserver | undefined {
+  return (getActiveValidatorInstanceDiStore()?.terminologyBrokerObserver as TerminologyBrokerObserver | undefined) ?? activeObserver;
+}
+
 /**
  * Expose the active broker slot when a remote operation runs inside
  * `broker.run(...)` so rate-limit retries can signal shared per-server
@@ -82,6 +91,15 @@ export function getActiveTerminologyBrokerSlot(): ActiveTerminologyBrokerSlot | 
 export class TerminologyRequestBroker {
   private readonly queues = new Map<string, ServerQueue>();
   private readonly cooldownUntilByScope = new Map<string, number>();
+  private readonly batchCoalescer: TerminologyBatchCoalescer;
+
+  constructor(options?: { batchCoalescer?: TerminologyBatchCoalescer; batchOptions?: TerminologyBatchCoalescerOptions }) {
+    this.batchCoalescer = options?.batchCoalescer ?? new TerminologyBatchCoalescer(options?.batchOptions);
+  }
+
+  getBatchCoalescer(): TerminologyBatchCoalescer {
+    return this.batchCoalescer;
+  }
 
   async run<T>(
     serverScope: string,
@@ -267,7 +285,7 @@ export class TerminologyRequestBroker {
 
   private observe(observation: TerminologyBrokerObservation): void {
     try {
-      activeObserver?.(observation);
+      getTerminologyBrokerObserver()?.(observation);
     } catch {
       // Metrics must never alter validation behavior.
     }

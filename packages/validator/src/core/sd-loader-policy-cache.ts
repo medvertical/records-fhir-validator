@@ -1,4 +1,4 @@
-import type { ValidationSettings } from '@records-fhir/validation-types';
+import type { EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import type { StructureDefinition } from './structure-definition-types.js';
 import { clearCanonicalPinCaches } from '../package/canonical-pin-context.js';
 import { clearPackageProfileIdentityCache } from './sd-loader-package-profile-reader.js';

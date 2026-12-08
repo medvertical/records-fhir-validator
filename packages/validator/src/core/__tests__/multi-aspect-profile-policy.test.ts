@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ValidationSettings } from '@records-fhir/validation-types';
+import type { EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import { createAspectIssueAttribution } from '../multi-aspect-profile-attribution';
 import { MultiAspectSessionPolicy } from '../multi-aspect-session-policy';
 import type { MultiAspectResourceContext } from '../multi-aspect-resource-preparation';

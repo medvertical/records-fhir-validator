@@ -159,4 +159,28 @@ describe('validateDeepLocalCodings core-namespace systems', () => {
       details: expect.objectContaining({ validationComplete: false, validationStatus: 'incomplete' }),
     })]);
   });
+
+  it('suppresses overlapping terminology-codesystem-undefined when canonical mismatch already fired on the same path', async () => {
+    const issues = await validateDeepLocalCodings(
+      {
+        resourceType: 'Observation',
+        category: [{
+          coding: [{ system: 'http://hl7.org/fhir/observation-category', code: 'vital-signs' }],
+        }],
+      },
+      [{
+        id: 'existing-canonical-mismatch',
+        aspect: 'terminology',
+        severity: 'error',
+        code: 'terminology-code-system-canonical-mismatch',
+        message: 'Legacy observation-category canonical mismatch',
+        path: 'Observation.category[0].coding[0].system',
+        timestamp: new Date(),
+      }],
+      noLocalCodeSystem,
+      'R4',
+    );
+
+    expect(issues.some(issue => issue.code === 'terminology-codesystem-undefined')).toBe(false);
+  });
 });

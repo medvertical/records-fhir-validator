@@ -98,6 +98,7 @@ export class SDFHIRPathExecutor {
             this.valueSetCache,
             decimalInput.conformance(context.profileConformance),
             context.referenceResolver,
+            structureDef,
         );
         const userInvocationTable = createSDFHIRPathInvocationTable(buildContext);
         const evaluationScope: SDFHIRPathEvaluationScope = {

@@ -53,6 +53,7 @@ export interface TerminologyServerDescriptor {
         bfarmSystemCount?: number;
         supportsValidateCode?: boolean;
         supportsExpansion?: boolean;
+        supportsBatch?: boolean;
     };
     circuitOpen?: boolean;
     authConfig?: TerminologyApiAuthConfig;

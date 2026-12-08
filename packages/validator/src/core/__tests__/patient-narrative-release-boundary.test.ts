@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
+import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import { BestPracticeValidator } from '../../validators/best-practice-validator.js';
 import type { MultiAspectDeps } from '../multi-aspect-dependencies.js';
 import { MultiAspectResourcePreparation } from '../multi-aspect-resource-preparation.js';

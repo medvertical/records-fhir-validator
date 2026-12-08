@@ -1,3 +1,5 @@
+import type { AdvisorRule, ValidationIssue } from '@records-fhir/validation-types';
+import { applyAdvisorRules } from './advisor/advisor-rules.js';
 import { severityOf } from './cli-renderer.js';
 import type { CliOptions, CliValidationIssue, FileResult } from './cli-types.js';
 import type { FhirResourceLike } from './cli-ndjson-stream.js';
@@ -5,8 +7,16 @@ import { inferCodeBasedProfiles } from './core/code-inferred-profiles.js';
 import { getPrimaryDeclaredProfile } from './core/declared-profile-utils.js';
 import type { recordsValidator } from './index.js';
 import type { FhirInputDiagnostic } from './input/fhir-input-types.js';
+import { attachSourceLocationsToIssues, type IssueSourceMap } from './input/issue-source-location.js';
 import { profileCanonicalMetadata } from './utils/sensitive-logging-metadata.js';
+import { evaluateSupportedProfilePolicy } from './validation-pack/validation-pack-routing.js';
+import type { CompiledValidationPack } from './validation-pack/compiled-validation-pack-schema.js';
 import { extractCompliesWithClaims, type ComplianceStatus } from './validators/complies-with-result.js';
+
+export interface CliRecordExecutionContext {
+  advisorRules?: AdvisorRule[];
+  compiledPack?: CompiledValidationPack;
+}
 
 export type CliValidateRequest = typeof recordsValidator.validateRequest;
 
@@ -23,6 +33,9 @@ export async function validateResourceRecord(
   options: CliOptions,
   validateRequest: CliValidateRequest,
   inputDiagnostics: FhirInputDiagnostic[],
+  sourceMap?: IssueSourceMap,
+  lineOffset = 0,
+  executionContext?: CliRecordExecutionContext,
 ): Promise<RecordValidationOutcome> {
   // Naming the base StructureDefinition here is not the same as naming
   // nothing: the engine treats an explicit profile as the reader's
@@ -53,7 +66,17 @@ export async function validateResourceRecord(
       ...(requestedProfileUrl ? { profileUrl: requestedProfileUrl } : {}),
       fhirVersion: options.fhirVersion,
     });
-    const issueList: CliValidationIssue[] = [
+    const packPolicyIssue = executionContext?.compiledPack
+      ? evaluateSupportedProfilePolicy(resource, profileUrl, {
+        packId: executionContext.compiledPack.id,
+        packVersion: executionContext.compiledPack.version,
+        policy: executionContext.compiledPack.policy,
+        supportedProfiles: executionContext.compiledPack.supportedProfiles,
+      })
+      : null;
+
+    const rawIssueList: CliValidationIssue[] = [
+      ...(packPolicyIssue ? [packPolicyIssue as unknown as CliValidationIssue] : []),
       ...inputDiagnostics.map((diagnostic) => ({
         severity: 'error',
         code: diagnostic.code === 'xml-text-not-allowed'
@@ -63,6 +86,7 @@ export async function validateResourceRecord(
             : 'structural-xml-attribute-undefined',
         message: diagnostic.message,
         path: diagnostic.path,
+        ...(diagnostic.location ? { sourceLocation: { line: diagnostic.location.line, column: diagnostic.location.column } } : {}),
       } as unknown as CliValidationIssue)),
       ...(Array.isArray(issues) ? issues.map(issue => {
         const details = issue.details;
@@ -77,6 +101,15 @@ export async function validateResourceRecord(
         return { ...issue, claimedCanonical };
       }) : []),
     ];
+    const governedIssues: CliValidationIssue[] = executionContext?.advisorRules?.length
+      ? applyAdvisorRules(rawIssueList as unknown as ValidationIssue[], executionContext.advisorRules).resultIssues as unknown as CliValidationIssue[]
+      : rawIssueList;
+    const issueList = attachSourceLocationsToIssues(
+      governedIssues,
+      resource.resourceType,
+      sourceMap,
+      lineOffset,
+    );
     let errorCount = 0;
     let warningCount = 0;
     for (const issue of issueList) {

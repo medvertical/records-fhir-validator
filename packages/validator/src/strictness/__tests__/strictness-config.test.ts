@@ -1,4 +1,4 @@
-import { createDefaultValidationSettings } from '@records-fhir/validation-types';
+import { createDefaultEngineValidationSettings as createDefaultValidationSettings } from '@records-fhir/validation-types';
 import { describe, expect, it } from 'vitest';
 
 import { resolveStrictnessConfig } from '../strictness-filter.js';

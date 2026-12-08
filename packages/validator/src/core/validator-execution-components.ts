@@ -58,6 +58,7 @@ export function createValidatorExecutionComponents(
       config.profileDatePolicy ? new ProfileDatePolicyValidator(config.profileDatePolicy, config.packageVersionPins) : undefined,
       core.sdLoader,
       config.profileSupplements,
+      supportingResources,
     ),
     terminologyExecutor,
     referenceExecutor: new ReferenceExecutor(),

@@ -59,14 +59,37 @@ export function imposedProfilesBeside(
  * severity and the two then compete in the resource-tree deduplication. What
  * the mandated profile adds over the declared one is its structure.
  */
+export interface MandatedProfileAdditionsOptions {
+  /**
+   * True when the primary pass validated only against the base resource
+   * StructureDefinition (for example after falling back from an unresolved
+   * `meta.profile`). In that case no specialized profile supplied competing
+   * bindings, so the mandated profile's ValueSet binding warnings/errors apply.
+   */
+  includeTerminologyBindings?: boolean;
+}
+
+export function isBaseResourceStructureDefinition(
+  structureDef: Pick<StructureDefinition, 'url'> | undefined,
+  resourceType: unknown,
+): boolean {
+  if (typeof resourceType !== 'string' || resourceType.length === 0 || !structureDef?.url) return false;
+  return canonicalWithoutVersion(structureDef.url) === `http://hl7.org/fhir/StructureDefinition/${resourceType}`;
+}
+
 export function mandatedProfileAdditions(
   alreadyReported: readonly ValidationIssue[],
   mandatedIssues: readonly ValidationIssue[],
   mandatedProfileUrl: string,
+  options: MandatedProfileAdditionsOptions = {},
 ): ValidationIssue[] {
   const reported = new Set(alreadyReported);
   const byDisposition = new Map<string, ValidationIssue[]>();
-  for (const issue of [...alreadyReported, ...mandatedIssues.filter(isProfileConformanceFailure)]) {
+  const includeBindings = options.includeTerminologyBindings === true;
+  const acceptedMandated = mandatedIssues.filter(issue =>
+    isProfileConformanceFailure(issue)
+    || (includeBindings && isMandatedTerminologyBindingIssue(issue)));
+  for (const issue of [...alreadyReported, ...acceptedMandated]) {
     const disposition = issue.disposition ?? 'active';
     const group = byDisposition.get(disposition) ?? [];
     group.push(issue);
@@ -82,6 +105,14 @@ function isProfileConformanceFailure(issue: ValidationIssue): boolean {
   const severity = issue.rawSeverity ?? issue.severity;
   if (severity !== 'error' && severity !== 'fatal') return false;
   return issue.aspect === 'structural' || issue.aspect === 'profile';
+}
+
+function isMandatedTerminologyBindingIssue(issue: ValidationIssue): boolean {
+  const severity = issue.rawSeverity ?? issue.severity;
+  if (severity !== 'error' && severity !== 'fatal' && severity !== 'warning') return false;
+  return issue.aspect === 'terminology'
+    && typeof issue.code === 'string'
+    && issue.code.startsWith('terminology-binding-');
 }
 
 function canonicalWithoutVersion(url: string): string {

@@ -1,4 +1,5 @@
 import { isPreparedProfileDefinition, PreparedProfileDefinitions } from '../core/prepared-profile-definitions.js';
+import { getCompiledProfilePlan } from '../core/compiled-profile-plan.js';
 import { currentPreparedPackageBasis } from '../core/package-catalog-preparation.js';
 import { isFullValidationDependencySnapshotActive } from '../validation-dependency-snapshot.js';
 import { PreparedSlicingPlanCache } from './prepared-slicing-plan.js';
@@ -129,6 +130,12 @@ export class SlicingValidator {
       const issues: ValidationIssue[] = [];
 
       try {
+        if (this.slicingInfoExtractor === externalExtractSlicingInfo) {
+          const plan = getCompiledProfilePlan(profileSD, { verifyMutable: true });
+          if (!plan.slicingRoots.has(elementPath) && !plan.slicesByPath.has(elementPath)) {
+            return issues;
+          }
+        }
         // Slice type profiles must resolve within the validated release: the
         // same canonical carries different cardinalities across R4/R5/R6.
         const typeProfileResolver = this.typeProfileResolverFor(fhirVersion, profileSD, issues, instancePath);

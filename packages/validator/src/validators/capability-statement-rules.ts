@@ -51,7 +51,7 @@ export async function validateCapabilityStatementSearchParams(
 }
 
 /** Packages name a SearchParameter's file after its id, as the core specification does. */
-function packagedSearchParameter(fhirVersion: 'R4' | 'R5' | 'R6'): SearchParameterLookup {
+export function packagedSearchParameter(fhirVersion: 'R4' | 'R5' | 'R6'): SearchParameterLookup {
   const directories = resolveValueSetPackageDirectories();
   const major = fhirVersion.slice(1);
   // List installed package directories once per CapabilityStatement validation.

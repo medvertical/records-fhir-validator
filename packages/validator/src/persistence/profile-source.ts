@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { getActiveValidatorInstanceDiStore } from '../core/validator-instance-di-store.js';
 import type { StructureDefinition } from '../core/structure-definition-types.js';
-import type { ValidationSettings } from '@records-fhir/validation-types';
+import type { EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import { captureValidationDependency, isValidationDependencySnapshotActive } from '../validation-dependency-snapshot.js';
 
 /** A transferable result for warming the validator's in-memory profile cache. */
@@ -129,19 +130,31 @@ let activeProfileSourceRevision = 0;
 let activeProfileSourceCaptureScope = {};
 const boundProfileSource = new AsyncLocalStorage<{ source: ProfileSource; captureScope: object; revision: number }>();
 
+function resolveActiveProfileSourceBinding(): { source: ProfileSource; captureScope: object; revision: number } {
+    const instanceDi = getActiveValidatorInstanceDiStore();
+    if (instanceDi?.profileSource !== undefined) {
+        const source = instanceDi.profileSource as ProfileSource;
+        return {
+            source,
+            captureScope: instanceDi.profileSourceCaptureScope ?? source,
+            revision: instanceDi.profileSourceRevision ?? -1,
+        };
+    }
+    return boundProfileSource.getStore()
+        ?? { source: activeProfileSource, captureScope: activeProfileSourceCaptureScope, revision: activeProfileSourceRevision };
+}
+
 /** Keep one initiating host installation through asynchronous resolution. */
 export function withProfileSourceSnapshot<T>(operation: () => Promise<T>): Promise<T> {
-    const binding = boundProfileSource.getStore()
-        ?? { source: activeProfileSource, captureScope: activeProfileSourceCaptureScope, revision: activeProfileSourceRevision };
-    return boundProfileSource.run(binding, operation);
+    return boundProfileSource.run(resolveActiveProfileSourceBinding(), operation);
 }
 
 export function getProfileSourceCaptureScope(): object {
-    return boundProfileSource.getStore()?.captureScope ?? activeProfileSourceCaptureScope;
+    return resolveActiveProfileSourceBinding().captureScope;
 }
 
 export function getBoundProfileSourceRevision(): number {
-    return boundProfileSource.getStore()?.revision ?? activeProfileSourceRevision;
+    return resolveActiveProfileSourceBinding().revision;
 }
 
 /** Replace the host profile capabilities for subsequently created work. */
@@ -152,9 +165,7 @@ export function setProfileSource(source: ProfileSource): void {
 }
 
 export function getProfileSource(): ProfileSource {
-    const binding = boundProfileSource.getStore();
-    const source = binding?.source ?? activeProfileSource;
-    const captureScope = binding?.captureScope ?? activeProfileSourceCaptureScope;
+    const { source, captureScope } = resolveActiveProfileSourceBinding();
     if (isValidationDependencySnapshotActive()) return new Proxy(source, {
         get(target, property) {
             const method: unknown = Reflect.get(target, property);
@@ -172,11 +183,11 @@ export function getProfileSource(): ProfileSource {
 
 /** Host package stores declared on the active source; empty when none. */
 export function getProfileSourcePackageDirectories(): string[] {
-    const directories = (boundProfileSource.getStore()?.source ?? activeProfileSource).packageDirectories;
+    const directories = resolveActiveProfileSourceBinding().source.packageDirectories;
     return directories ? [...directories] : [];
 }
 
 /** Cache discriminator that changes whenever the host replaces its source. */
 export function getProfileSourceRevision(): number {
-    return activeProfileSourceRevision;
+    return getActiveValidatorInstanceDiStore()?.profileSourceRevision ?? activeProfileSourceRevision;
 }

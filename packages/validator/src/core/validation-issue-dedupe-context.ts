@@ -49,6 +49,7 @@ export interface DedupeContext {
   patternMismatchPaths: Set<string>;
   profileExtensionMinPaths: Set<string>;
   profileSliceMinPaths: Set<string>;
+  profileSliceMinCounts: Map<string, number>;
   profileExtensionMaxKeys: Set<string>;
   mustSupportIssuesByPath: Map<string, ValidationIssue[]>;
   ref1InvariantPaths: Set<string>;
@@ -105,6 +106,7 @@ function createDedupeContext(issues: ValidationIssue[]): DedupeContext {
     patternMismatchPaths: new Set(),
     profileExtensionMinPaths: new Set(),
     profileSliceMinPaths: new Set(),
+    profileSliceMinCounts: new Map(),
     profileExtensionMaxKeys: new Set(),
     mustSupportIssuesByPath: new Map(),
     ref1InvariantPaths: new Set(),
@@ -197,7 +199,10 @@ function indexConstraintsAndCardinality(context: DedupeContext, issue: Validatio
     context.patternMismatchPaths.add(normalizeIssuePathForDedupe(issue));
   }
   if (issue.code === 'profile-extension-min-cardinality') context.profileExtensionMinPaths.add(requiredPath);
-  if (issue.code === 'profile-slice-min-cardinality') context.profileSliceMinPaths.add(requiredPath);
+  if (issue.code === 'profile-slice-min-cardinality') {
+    context.profileSliceMinPaths.add(requiredPath);
+    context.profileSliceMinCounts.set(requiredPath, (context.profileSliceMinCounts.get(requiredPath) ?? 0) + 1);
+  }
   if (issue.code === 'profile-mustsupport-missing') {
     const related = context.mustSupportIssuesByPath.get(requiredPath) ?? [];
     related.push(issue);

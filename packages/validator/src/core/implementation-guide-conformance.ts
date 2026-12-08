@@ -1,6 +1,8 @@
+import type { ValidationIssue } from '@records-fhir/validation-types';
 import type { ElementDefinition, StructureDefinition } from './structure-definition-types.js';
 import type { SupportingResourceRegistry } from './supporting-resource-registry.js';
 import type { ValueSetCache } from '../validators/valueset-cache.js';
+import { createValidationIssue } from '../issues/index.js';
 
 type FhirRecord = Record<string, unknown>;
 
@@ -40,22 +42,33 @@ export function looksLikePackageId(identifier: string): boolean {
     && /^[a-z0-9][a-z0-9._-]*(?:#[^\s]+)?$/i.test(identifier);
 }
 
+/** Returns all distinct global profiles declared by registered IGs for `resourceType`. */
+export function getImplementationGuideGlobalProfiles(
+  resourceType: string,
+  supportingResources?: SupportingResourceRegistry,
+): string[] {
+  if (!supportingResources || !resourceType) return [];
+  const profiles: string[] = [];
+  const seen = new Set<string>();
+  for (const ig of supportingResources.getAll('ImplementationGuide')) {
+    const globals = Array.isArray(ig.global) ? ig.global : [];
+    for (const raw of globals) {
+      const entry = toRecord(raw);
+      if (entry?.type === resourceType && typeof entry.profile === 'string' && entry.profile && !seen.has(entry.profile)) {
+        seen.add(entry.profile);
+        profiles.push(entry.profile);
+      }
+    }
+  }
+  return profiles;
+}
+
 /** Returns the first global profile declared by any registered IG for `resourceType`. */
 export function getImplementationGuideGlobalProfile(
   resourceType: string,
   supportingResources?: SupportingResourceRegistry,
 ): string | undefined {
-  if (!supportingResources) return undefined;
-  for (const ig of supportingResources.getAll('ImplementationGuide')) {
-    const globals = Array.isArray(ig.global) ? ig.global : [];
-    for (const raw of globals) {
-      const entry = toRecord(raw);
-      if (entry?.type === resourceType && typeof entry.profile === 'string' && entry.profile) {
-        return entry.profile;
-      }
-    }
-  }
-  return undefined;
+  return getImplementationGuideGlobalProfiles(resourceType, supportingResources)[0];
 }
 
 /**
@@ -218,6 +231,44 @@ function extractResourceCodings(resource: FhirRecord): Array<{ system?: string; 
     if (codeVal) out.push({ system: getString(c?.system), code: codeVal });
   }
   return out;
+}
+
+/**
+ * Validates `ImplementationGuide.dependsOn[].uri` canonical targets.
+ * Emits a business-rule warning when a dependency canonical does not resolve
+ * to a known ImplementationGuide resource in the current validation context.
+ */
+export function validateImplementationGuideDependsOn(
+  resource: unknown,
+  supportingResources?: SupportingResourceRegistry,
+  profileUrl?: string,
+): ValidationIssue[] {
+  const ig = toRecord(resource);
+  if (!ig || ig.resourceType !== 'ImplementationGuide' || !Array.isArray(ig.dependsOn)) return [];
+  const selfUrl = getString(ig.url);
+  const issues: ValidationIssue[] = [];
+  for (let index = 0; index < ig.dependsOn.length; index++) {
+    const dep = toRecord(ig.dependsOn[index]);
+    const rawUri = getString(dep?.uri);
+    if (!rawUri) continue;
+    const baseUrl = rawUri.split('|')[0];
+    if (!baseUrl || baseUrl === selfUrl) continue;
+    const packageId = getString(dep?.packageId);
+    if (findImplementationGuide(baseUrl, supportingResources)
+      || (packageId && findImplementationGuide(packageId, supportingResources))) {
+      continue;
+    }
+    issues.push(createValidationIssue({
+      code: 'business-rule-ig-depends-on-unresolved',
+      path: `ImplementationGuide.dependsOn[${index}]`,
+      resourceType: 'ImplementationGuide',
+      profile: profileUrl,
+      severityOverride: 'warning',
+      customMessage: `The canonical URL ${baseUrl} doesn't point to an actual ImplementationGuide resource`,
+      details: { canonical: baseUrl, ...(packageId ? { packageId } : {}) },
+    }));
+  }
+  return issues;
 }
 
 function toRecord(value: unknown): FhirRecord | undefined {

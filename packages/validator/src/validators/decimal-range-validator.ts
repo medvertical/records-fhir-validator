@@ -1,6 +1,7 @@
 import { createValidationIssue } from '../issues/index.js';
 import { normalizeResourceType } from '../issues/resource-type-normalizer.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
+import type { FhirVersion } from './valueset-expansion-cache-key.js';
 
 /**
  * HL7 parity bound (org.hl7.fhir.utilities.Utilities.checkDecimal, core
@@ -9,32 +10,91 @@ import type { ValidationIssue } from '@records-fhir/validation-types';
  * positions exceed 18 digits, or its exponent has more than 4 digits.
  */
 const MAX_DECIMAL_DIGITS = 18;
+const MAX_EXPONENT_DIGITS = 4;
 
 /**
- * JSON.parse collapses the original lexeme into a double, so the digit rule
- * runs on the canonical JS rendering, which matches the Java behaviour for
- * every plain-notation value (|v| < 1e21):
+ * Official FHIR R5/R6 `decimal` primitive regex (StructureDefinition/decimal):
+ * integer part at most 18 digits, fractional part at most 17 digits, exponent
+ * at most 10 digits with no leading zero.
+ */
+const R5_DECIMAL_REGEX_SOURCE = '-?(0|[1-9][0-9]{0,17})(\\.[0-9]{1,17})?([eE](0|[+\\-]?[1-9][0-9]{0,9}))?';
+const R5_DECIMAL_REGEX = new RegExp(`^${R5_DECIMAL_REGEX_SOURCE}$`);
+
+/**
+ * Validate a FHIR `decimal` value against HL7's commonly-supported decimal
+ * precision/exponent bounds.
  *
- * - 1000000000000000000 (1e18) renders with 19 positional digits -> warned,
- *   exactly as Java warns on the same lexeme (fhir-test-cases obs-decimal).
- * - Values the JS renderer puts in positive e-notation (|v| >= 1e21) are
- *   warned by magnitude: their positional form always needs > 18 digits, and
- *   an out-of-range plain lexeme is indistinguishable from an exponent one
- *   after parsing. Java accepts a literal '1e+300', so this is a deliberate,
- *   documented widening forced by the lexeme loss.
- * - Small e-notation values (1e-22 and below) stay accepted, because Java
- *   accepts those lexemes and fhir-test-cases pins that behaviour.
- * - Exponent lexemes with > 4 exponent digits (1E+30000) overflow the double
- *   to Infinity, which is reported here as the same range warning Java emits.
+ * When `rawLexeme` (captured by `parseJsonWithNumberSources` or `parseFhirXml`)
+ * is available, the exact HL7 `Utilities.checkDecimal` rule runs on the raw
+ * lexeme — preserving trailing zeros (e.g. `1.000000000000000000E-24` has 19
+ * mantissa digits -> warned) and accepting valid large exponents (`1e+300`).
+ *
+ * When `rawLexeme` is absent (programmatic JS objects), falls back to the
+ * canonical JS `String(value)` heuristic.
  */
 export function validateDecimalRange(
   value: number,
   path: string,
   profileUrl?: string,
+  rawLexeme?: string,
 ): ValidationIssue | null {
-  return isOutsideSupportedDecimalRange(value)
-    ? createDecimalRangeIssue(value, path, profileUrl)
+  const outOfRange = rawLexeme !== undefined
+    ? isLexemeOutsideSupportedDecimalRange(rawLexeme)
+    : isOutsideSupportedDecimalRange(value);
+  return outOfRange
+    ? createDecimalRangeIssue(rawLexeme ?? String(value), path, profileUrl)
     : null;
+}
+
+/**
+ * Validate both the HL7 decimal range warning and (for FHIR R5/R6 when raw
+ * lexeme is preserved) the official R5/R6 `decimal` primitive regex error.
+ */
+export function validateDecimalIssues(
+  value: number,
+  path: string,
+  profileUrl?: string,
+  rawLexeme?: string,
+  fhirVersion?: FhirVersion,
+): ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+  const rangeIssue = validateDecimalRange(value, path, profileUrl, rawLexeme);
+  if (rangeIssue) issues.push(rangeIssue);
+
+  if ((fhirVersion === 'R5' || fhirVersion === 'R6') && rawLexeme !== undefined && !R5_DECIMAL_REGEX.test(rawLexeme.trim())) {
+    issues.push(createValidationIssue({
+      code: 'structural-invalid-decimal-format',
+      path,
+      resourceType: normalizeResourceType('Unknown', path),
+      profile: profileUrl,
+      customMessage: `Element value '${rawLexeme.trim()}' does not meet decimal regex '${R5_DECIMAL_REGEX_SOURCE}'`,
+      severityOverride: 'error',
+      details: {
+        value: rawLexeme.trim(),
+        regex: R5_DECIMAL_REGEX_SOURCE,
+      },
+    }));
+  }
+
+  return issues;
+}
+
+export function isLexemeOutsideSupportedDecimalRange(rawLexeme: string): boolean {
+  const trimmed = rawLexeme.trim();
+  if (!trimmed) return false;
+  const match = /^[+-]?(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(trimmed);
+  if (!match) return false;
+  const [, intPart, fracPart = '', expPart = ''] = match;
+  if (intPart.length + fracPart.length > MAX_DECIMAL_DIGITS) {
+    return true;
+  }
+  if (expPart) {
+    const expDigits = expPart.replace(/^[+-]/, '');
+    if (expDigits.length > MAX_EXPONENT_DIGITS) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isOutsideSupportedDecimalRange(value: number): boolean {
@@ -49,7 +109,7 @@ function isOutsideSupportedDecimalRange(value: number): boolean {
 }
 
 function createDecimalRangeIssue(
-  value: number,
+  renderedValue: string,
   path: string,
   profileUrl?: string,
 ): ValidationIssue {
@@ -59,10 +119,10 @@ function createDecimalRangeIssue(
     resourceType: normalizeResourceType('Unknown', path),
     profile: profileUrl,
     customMessage:
-      `The value '${String(value)}' is outside the range of commonly/reasonably supported decimals`,
+      `The value '${renderedValue}' is outside the range of commonly/reasonably supported decimals`,
     severityOverride: 'warning',
     details: {
-      value: String(value),
+      value: renderedValue,
       maxSignificantDigits: MAX_DECIMAL_DIGITS,
       fixHint: 'Check the value for data-entry errors; commonly supported decimals carry at most 18 digits.',
     },

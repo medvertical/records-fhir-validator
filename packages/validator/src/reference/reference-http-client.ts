@@ -1,7 +1,3 @@
-import axios, { type AxiosInstance } from 'axios';
-import { Agent } from 'http';
-import { Agent as HttpsAgent } from 'https';
-
 export interface BatchCheckConfig {
   /** Maximum concurrent requests (default: 5) */
   maxConcurrent?: number;
@@ -25,6 +21,15 @@ export interface BatchCheckConfig {
 
 export type ResolvedBatchCheckConfig = Required<BatchCheckConfig>;
 
+export interface ReferenceHttpResponse {
+  status: number;
+}
+
+export interface ReferenceHttpClient {
+  head(url: string): Promise<ReferenceHttpResponse>;
+  get(url: string): Promise<ReferenceHttpResponse>;
+}
+
 export function resolveBatchCheckConfig(config?: Partial<BatchCheckConfig>): ResolvedBatchCheckConfig {
   return {
     maxConcurrent: config?.maxConcurrent || 10,
@@ -41,27 +46,37 @@ export function resolveBatchCheckConfig(config?: Partial<BatchCheckConfig>): Res
   };
 }
 
-export function createReferenceHttpClient(config: ResolvedBatchCheckConfig): AxiosInstance {
-  const httpAgent = new Agent({
-    keepAlive: true,
-    keepAliveMsecs: 30000,
-    maxSockets: config.maxConcurrent * 2,
-    maxFreeSockets: config.maxConcurrent,
-  });
+function normalizeFetchFailure(error: unknown): unknown {
+  if (!error || typeof error !== 'object') return error;
+  const err = error as { name?: unknown; code?: unknown; cause?: { code?: unknown } };
+  if (err.name === 'TimeoutError' || err.name === 'AbortError') {
+    return Object.assign(new Error('Request timed out'), { code: 'ABORT_ERR', cause: error });
+  }
+  if (!err.code && typeof err.cause?.code === 'string') {
+    return Object.assign(new Error('Reference request failed'), { code: err.cause.code, cause: error });
+  }
+  return error;
+}
 
-  const httpsAgent = new HttpsAgent({
-    keepAlive: true,
-    keepAliveMsecs: 30000,
-    maxSockets: config.maxConcurrent * 2,
-    maxFreeSockets: config.maxConcurrent,
-  });
+export function createReferenceHttpClient(config: ResolvedBatchCheckConfig): ReferenceHttpClient {
+  const send = async (method: 'HEAD' | 'GET', url: string): Promise<ReferenceHttpResponse> => {
+    try {
+      const response = await fetch(url, {
+        method,
+        headers: config.headers,
+        redirect: config.followRedirects ? 'follow' : 'manual',
+        signal: AbortSignal.timeout(config.timeoutMs),
+      });
+      // Drain/cancel body to release keep-alive socket immediately.
+      await response.body?.cancel().catch(() => undefined);
+      return { status: response.status };
+    } catch (error) {
+      throw normalizeFetchFailure(error);
+    }
+  };
 
-  return axios.create({
-    timeout: config.timeoutMs,
-    headers: config.headers,
-    maxRedirects: config.followRedirects ? 5 : 0,
-    validateStatus: () => true,
-    httpAgent,
-    httpsAgent,
-  });
+  return {
+    head: (url: string) => send('HEAD', url),
+    get: (url: string) => send('GET', url),
+  };
 }

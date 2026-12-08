@@ -4,6 +4,7 @@ import * as path from 'path';
 import type { StructureDefinition } from './structure-definition-types.js';
 import { logger } from '../logger.js';
 import { recordProfilePackageProvenance } from '../package/canonical-pin-provenance.js';
+import { compareVersions } from '../package-resolver/version-comparator.js';
 import { matchesPackageVersionPin } from './sd-loader-package-version-pin.js';
 import {
   buildLocalProfileCacheKey,
@@ -171,45 +172,85 @@ async function searchPackageSources(
   preferred: (packageName: string) => boolean,
   url: string,
 ): Promise<LocalProfileMatch | null> {
-  let best: LocalProfileMatch | null = null;
+  const sourceEntries: Array<{ source: string; entries: Array<{ name: string }> }> = [];
   for (const source of packageSources) {
     try {
       const entries = await preparedPackageCatalog(`directory:${path.resolve(source)}`, async () =>
         (await fs.readdir(source, { withFileTypes: true }))
           .filter(entry => entry.isDirectory() || entry.isSymbolicLink())
           .map(entry => ({ name: entry.name })));
-      // The name heuristics route a canonical to the package that owns it;
-      // one they send elsewhere (ig.fhir.de/igs/medication is not
-      // de.basisprofil) is still found in whichever package declares it.
-      // Core and cross-version canonicals only ever come from their owner.
-      const match = await findInPackages(source, entries, preferred, request)
-        ?? (hasDefinitiveOwner(request.targetUrl) ? null : await findInPackages(
-          source,
-          entries,
-          packageName => !preferred(packageName) && releaseAdmitsPackage(packageName, request.fhirVersion),
-          request,
-        ));
-      if (match) {
-        logger.info(
-          '[SDLoader] Loaded profile from local package source',
-          profileCanonicalMetadata(url, match.sd.version),
-        );
-        if (!isPartialCanonicalVersion(request.targetVersion, request.fhirVersion)) {
-          recordProfilePackageProvenance(match.sd, match.packageName, match.packageDirectory);
-          return match;
-        }
-        const selected = selectBetterUnversionedProfile(
-          best ? { sd: best.sd, sourceName: best.packageName } : null,
-          { sd: match.sd, sourceName: match.packageName },
-        );
-        if (selected?.sd === match.sd) best = match;
-      }
+      sourceEntries.push({ source, entries });
     } catch (error) {
       reportUnreadablePackageStore('SDLoader', source, error);
     }
   }
+
+  const latestExtensionsPack = request.targetVersion
+    ? undefined
+    : selectLatestUnpinnedExtensionsPack(sourceEntries, request.fhirVersion, request.packageVersionPins);
+
+  let best: LocalProfileMatch | null = null;
+  for (const { source, entries } of sourceEntries) {
+    const scopedEntries = latestExtensionsPack
+      ? entries.filter(entry => !isOlderExtensionsPack(entry.name, latestExtensionsPack))
+      : entries;
+    // The name heuristics route a canonical to the package that owns it;
+    // one they send elsewhere (ig.fhir.de/igs/medication is not
+    // de.basisprofil) is still found in whichever package declares it.
+    // Core and cross-version canonicals only ever come from their owner.
+    const match = await findInPackages(source, scopedEntries, preferred, request)
+      ?? (hasDefinitiveOwner(request.targetUrl) ? null : await findInPackages(
+        source,
+        scopedEntries,
+        packageName => !preferred(packageName) && releaseAdmitsPackage(packageName, request.fhirVersion),
+        request,
+      ));
+    if (match) {
+      logger.info(
+        '[SDLoader] Loaded profile from local package source',
+        profileCanonicalMetadata(url, match.sd.version),
+      );
+      if (!isPartialCanonicalVersion(request.targetVersion, request.fhirVersion)) {
+        recordProfilePackageProvenance(match.sd, match.packageName, match.packageDirectory);
+        return match;
+      }
+      const selected = selectBetterUnversionedProfile(
+        best ? { sd: best.sd, sourceName: best.packageName } : null,
+        { sd: match.sd, sourceName: match.packageName },
+      );
+      if (selected?.sd === match.sd) best = match;
+    }
+  }
   if (best) recordProfilePackageProvenance(best.sd, best.packageName, best.packageDirectory);
   return best;
+}
+
+function selectLatestUnpinnedExtensionsPack(
+  sourceEntries: Array<{ entries: Array<{ name: string }> }>,
+  fhirVersion: 'R4' | 'R5' | 'R6',
+  packageVersionPins: Record<string, string>,
+): { baseName: string; version: string } | undefined {
+  const baseName = `hl7.fhir.uv.extensions.${fhirVersion.toLowerCase()}`;
+  if (Object.hasOwn(packageVersionPins, baseName)) return undefined;
+  const prefix = `${baseName}#`;
+  let latest: string | undefined;
+  for (const { entries } of sourceEntries) {
+    for (const entry of entries) {
+      if (!entry.name.startsWith(prefix)) continue;
+      const version = entry.name.slice(prefix.length);
+      if (version && (!latest || compareVersions(version, latest) > 0)) latest = version;
+    }
+  }
+  return latest ? { baseName, version: latest } : undefined;
+}
+
+function isOlderExtensionsPack(
+  packageName: string,
+  latest: { baseName: string; version: string },
+): boolean {
+  if (packageName === latest.baseName) return true;
+  const prefix = `${latest.baseName}#`;
+  return packageName.startsWith(prefix) && packageName.slice(prefix.length) !== latest.version;
 }
 
 interface CanonicalRequest {

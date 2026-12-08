@@ -31,10 +31,29 @@ export function isRedundantProfileExtensionCardinalityIssue(
 export function isRedundantProfileSliceCardinalityIssue(
   issue: ValidationIssue,
   profileSliceMinPaths: Set<string>,
+  profileSliceMinCounts?: ReadonlyMap<string, number>,
 ): boolean {
   if (profileSliceMinPaths.size === 0) return false;
   if (issue.code !== 'structural-cardinality-min') return false;
-  return profileSliceMinPaths.has(normalizeRequiredElementPath(issue));
+  const requiredPath = normalizeRequiredElementPath(issue);
+  if (!profileSliceMinPaths.has(requiredPath)) return false;
+  // When an element itself requires multiple occurrences (e.g. min=2 on
+  // Observation.component) or multiple distinct required slices are missing,
+  // the element-level minimum conveys an independent contract and is kept.
+  if ((profileSliceMinCounts?.get(requiredPath) ?? 0) > 1) return false;
+  if (extractExpectedCardinalityMin(issue) > 1) return false;
+  return true;
+}
+
+function extractExpectedCardinalityMin(issue: ValidationIssue): number {
+  const details = issue.details;
+  if (details && typeof details === 'object' && !Array.isArray(details)) {
+    const rawMin = (details as Record<string, unknown>).min;
+    if (typeof rawMin === 'number' && Number.isFinite(rawMin)) return rawMin;
+  }
+  const match = issue.message?.match(/expected at least (\d+)|minimum required\s*=\s*(\d+)/i);
+  const parsed = match ? Number.parseInt(match[1] ?? match[2] ?? '', 10) : Number.NaN;
+  return Number.isFinite(parsed) ? parsed : 1;
 }
 
 export function isRedundantExtensionSliceMaxIssue(

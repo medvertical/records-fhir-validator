@@ -5,6 +5,7 @@ import type { AutoDownloadSourceContext } from './sd-loader-auto-download-source
 import { cacheDownloadedProfile } from './sd-loader-downloaded-profile-cache.js';
 import { loadFromLocalCache } from './sd-loader-filesystem.js';
 import { isPackageAllowed } from './sd-loader-package-config.js';
+import { notifyPreparedPackageInstalled, withoutPackageCatalogPreparation } from './package-catalog-preparation.js';
 import type { StructureDefinition } from './structure-definition-types.js';
 
 /** Resolve a profile by detecting, installing, and reading its FHIR package. */
@@ -30,7 +31,8 @@ export async function tryPackageRegistrySource(
     throw new Error('Profile package download failed');
   }
 
-  const profile = await loadFromLocalCache(
+  notifyPreparedPackageInstalled();
+  const profile = await withoutPackageCatalogPreparation(() => loadFromLocalCache(
     url,
     context.packageSources,
     requestedFhirVersion,
@@ -40,7 +42,7 @@ export async function tryPackageRegistrySource(
     },
     context.packageProfileIndexCache,
     context.selectedCorePackageId,
-  );
+  ));
   if (!profile) {
     logger.warn('[SDLoader] Profile still not found after downloading package', profileCanonicalMetadata(url));
     return null;

@@ -2,7 +2,7 @@ import { elementTypeProfileSource, recordElementTypeProfileSource, copyElementTy
   elementTypeTargetProfileSource, recordElementTypeTargetProfileSource, copyElementTypeTargetProfileSource } from '../package/element-profile-reference-provenance.js';
 import { lookupProfilePackageProvenance, lookupProfilePackageDirectory, copyProfilePackageProvenance } from '../package/canonical-pin-provenance.js';
 import type { ProfileReferenceSource } from './profile-reference-authority.js';
-import type { ElementDefinition } from './structure-definition-types.js';
+import type { ElementDefinition, StructureDefinition } from './structure-definition-types.js';
 
 type ElementType = NonNullable<ElementDefinition['type']>[number];
 export function recordSnapshotTypeSources(elements: readonly ElementDefinition[], source: ProfileReferenceSource): void {
@@ -125,4 +125,31 @@ export function mergeTypeProfileRootConstraints(
       element[key] = root[key];
     }
   }
+}
+
+/**
+ * Local `#Type.path` contentReferences inherited from a base definition
+ * (e.g. `Parameters.parameter.part` -> `#Parameters.parameter`) refer to the
+ * base structure's content model, not the derived constraint profile's own
+ * top-level constraints (such as `patternString` on `Parameters.parameter.name`).
+ * Qualifying them with `baseProfileUrl` matches HL7 IG Publisher snapshots.
+ */
+export function qualifyInheritedContentReferences(
+  baseElements: ElementDefinition[],
+  baseProfileUrl: string | undefined,
+  derivedProfile: StructureDefinition,
+): ElementDefinition[] {
+  if (!baseProfileUrl || derivedProfile.derivation === 'specialization') return baseElements;
+  const baseCanonical = baseProfileUrl.split('|')[0];
+  const derivedCanonical = derivedProfile.url?.split('|')[0];
+  if (!baseCanonical || baseCanonical === derivedCanonical) return baseElements;
+  let changed = false;
+  const qualified = baseElements.map(element => {
+    if (typeof element.contentReference === 'string' && element.contentReference.startsWith('#')) {
+      changed = true;
+      return { ...element, contentReference: `${baseCanonical}${element.contentReference}` };
+    }
+    return element;
+  });
+  return changed ? qualified : baseElements;
 }

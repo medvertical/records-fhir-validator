@@ -26,16 +26,15 @@ export type {
 /**
  * The two `@records-fhir/validation-types` types the public surface names in
  * its own signatures. `PublicValidationResult.issues` is `ValidationIssue[]`
- * and `validate()` takes `ValidationSettings`, so a consumer could not write
- * the types of values this package hands them without adding a second direct
- * dependency. Re-exported here, not through a `./types` subpath: a subpath
- * would publish a second public name for types that are already public from
- * the other package.
+ * and `validate()` takes `EngineValidationSettings`, so a consumer could not
+ * write the types of values this package hands them without adding a second
+ * direct dependency. Re-exported here, not through a `./types` subpath: a
+ * subpath would publish a second public name for types that are already public
+ * from the other package.
  */
 export type {
   EngineValidationSettings,
   ValidationIssue,
-  ValidationSettings,
 } from '@records-fhir/validation-types';
 
 export { resolveFhirReleaseContext, toInternalFhirVersion } from './public-validation-api.js';
@@ -48,14 +47,39 @@ export type {
   PublicValidationResult,
 } from './public-validation-api.js';
 
-// Validator classes kept on the root surface for backward compatibility.
-export { BestPracticeValidator, validateBestPractices } from './validators/best-practice-validator.js';
+// Legacy internal validator classes kept on the root surface until 1.0.0.
+/**
+ * @deprecated Internal validator class on the root `.` export; scheduled for removal in `1.0.0`.
+ * Use `RecordsValidator` / `validateResource` / `validateBatch` (via `recordsValidator`) instead.
+ */
+export { BestPracticeValidator } from './validators/best-practice-validator.js';
+export { validateBestPractices } from './validators/best-practice-validator.js';
 export type { BestPracticeSettings, BestPracticeValidationContext } from './validators/best-practice-validator.js';
+/**
+ * @deprecated Internal validator class on the root `.` export; scheduled for removal in `1.0.0`.
+ * Use `RecordsValidator` / `validateResource` / `validateBatch` (via `recordsValidator`) instead.
+ */
 export { ExtensionValidator } from './validators/extension-validator.js';
+/**
+ * @deprecated Internal validator class on the root `.` export; scheduled for removal in `1.0.0`.
+ * Use `RecordsValidator` / `validateResource` / `validateBatch` (via `recordsValidator`) instead.
+ */
 export { SlicingValidator } from './validators/slicing-validator.js';
+/**
+ * @deprecated Internal validator class on the root `.` export; scheduled for removal in `1.0.0`.
+ * Use `RecordsValidator` / `validateResource` / `validateBatch` (via `recordsValidator`) instead.
+ */
 export { ValueSetValidator } from './validators/valueset-validator.js';
+/**
+ * @deprecated Internal validator class on the root `.` export; scheduled for removal in `1.0.0`.
+ * Use `RecordsValidator` / `validateResource` / `validateBatch` (via `recordsValidator`) instead.
+ */
 export { ConstraintValidator } from './validators/constraint-validator.js';
 export type { FHIRPathConstraintDiagnostics } from './validators/constraint-validator.js';
+/**
+ * @deprecated Internal validator class on the root `.` export; scheduled for removal in `1.0.0`.
+ * Use `RecordsValidator` / `validateResource` / `validateBatch` (via `recordsValidator`) instead.
+ */
 export { SnapshotGenerator } from './core/snapshot-generator.js';
 export { inferCodeBasedProfiles, matchCodeInferredProfile } from './core/code-inferred-profiles.js';
 export { shouldRunCustomRules } from './core/validation-settings-predicates.js';
@@ -68,9 +92,10 @@ export {
 export type { RecordsValidatorConfig, ValidationContext } from './core/validator-engine.js';
 export type { StructureDefinition, ElementDefinition } from './core/structure-definition-types.js';
 
-export { setEngineLogger } from './logger.js';
+export { getEngineLogger, setEngineLogger } from './logger.js';
 export type { EngineLogger } from './logger.js';
 export {
+  getTerminologyBrokerObserver,
   setTerminologyBrokerObserver,
   TerminologyRequestBroker,
 } from './validators/terminology-request-broker.js';

@@ -1,4 +1,4 @@
-import { createDefaultValidationSettings } from '@records-fhir/validation-types';
+import { createDefaultEngineValidationSettings as createDefaultValidationSettings } from '@records-fhir/validation-types';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({

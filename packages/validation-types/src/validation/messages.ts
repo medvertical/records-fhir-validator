@@ -15,6 +15,17 @@ import type { AdvisorRuleApplication } from './settings-policies.js';
 /**
  * A single validation issue/error/warning
  */
+export interface ValidationIssueLocation {
+  /** 1-based starting line number in the source document. */
+  line: number;
+  /** 1-based starting column number in the source document. */
+  column: number;
+  /** 1-based ending line number when span information is available. */
+  endLine?: number;
+  /** 1-based ending column number when span information is available. */
+  endColumn?: number;
+}
+
 export interface ValidationIssueTarget {
   /** Semantic FHIR path used for tree navigation. */
   path: string;
@@ -49,6 +60,8 @@ export interface ValidationIssue {
   customMessage?: string; // Custom validation message override
   tags?: string[]; // semantic tags (e.g. ['best-practice', 'security'])
   target?: ValidationIssueTarget;
+  /** Exact 1-based source document location when parsed from raw JSON/XML/NDJSON. */
+  sourceLocation?: ValidationIssueLocation;
   /** Immutable validator output before strictness and advisory governance. */
   rawSeverity?: ValidationSeverity;
   rawMessage?: string;

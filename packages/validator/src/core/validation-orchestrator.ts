@@ -5,7 +5,7 @@
  * Extracted from validator-engine.ts to comply with global.mdc guidelines.
  */
 
-import type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
+import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import { createValidationSourceContext } from './validator-terminology-snapshot-context.js';
 import { computeValidationIssueId } from '@records-fhir/validation-types';
 import type { StructureDefinition } from './structure-definition-types.js';

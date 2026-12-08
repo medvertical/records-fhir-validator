@@ -2,7 +2,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { DEFAULT_VALIDATION_SETTINGS_R4, type ValidationIssue, type ValidationSettings } from '@records-fhir/validation-types';
+import {
+  DEFAULT_ENGINE_VALIDATION_SETTINGS_R4 as DEFAULT_VALIDATION_SETTINGS_R4,
+  type ValidationIssue,
+  type EngineValidationSettings as ValidationSettings,
+} from '@records-fhir/validation-types';
 import { ProfileExecutor } from '../executors/profile-executor.js';
 import { RecordsValidator } from '../validator-engine.js';
 import type { StructureDefinition } from '../structure-definition-types.js';

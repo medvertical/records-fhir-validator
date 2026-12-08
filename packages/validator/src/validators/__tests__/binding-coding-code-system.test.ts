@@ -113,16 +113,19 @@ describe('system determination for a bound code primitive', () => {
     expect(undeterminedSystemIssues(issues)).toEqual([]);
   });
 
-  // A `code` element with no Coding around it has no system anywhere, which is
-  // what the issue was written for; the reference validator reports it too.
-  it('still reports a bare code element with no Coding above it', async () => {
+  // When a required ValueSet binding definitively rejects a primitive code,
+  // do not emit a contradictory undetermined-system error claiming membership
+  // is unverified.
+  it('does not emit undetermined-system alongside a definitive required-binding rejection on a bare code', async () => {
     const issues = await validateBinding(
       deps('invalid'),
       'draft',
       required,
       'Observation.status',
     );
-    expect(undeterminedSystemIssues(issues)).toHaveLength(1);
+    expect(issues).toHaveLength(1);
+    expect(issues[0].code).toBe('terminology-binding-required-code');
+    expect(undeterminedSystemIssues(issues)).toEqual([]);
   });
 
   it('says nothing when the Coding carries its system', async () => {

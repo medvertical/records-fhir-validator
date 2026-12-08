@@ -4,7 +4,7 @@ import {
   dedupeTerminologyBindingEvidence,
   type TerminologyBindingEvidence,
   type ValidationIssue,
-  type ValidationSettings,
+  type EngineValidationSettings as ValidationSettings,
 } from '@records-fhir/validation-types';
 import { validateBestPractices } from '../validators/best-practice-validator.js';
 import { loadConceptMapCodeSystems } from '../validators/conceptmap-resource-validator.js';

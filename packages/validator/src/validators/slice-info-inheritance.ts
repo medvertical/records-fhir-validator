@@ -306,6 +306,38 @@ function mergeInheritedChild(
   if (!input.childTypes.has(relativePath) && types.length > 0) input.childTypes.set(relativePath, types);
 }
 
+export function inheritParentSliceMetadata(sliceDef: SliceDefinition, parent: SliceDefinition): void {
+  if (!sliceDef.type?.length && parent.type?.length) sliceDef.type = parent.type;
+  if (sliceDef.pattern === undefined && parent.pattern !== undefined) {
+    sliceDef.pattern = parent.pattern;
+    sliceDef.patternKind = parent.patternKind;
+  }
+  if (sliceDef.fixed === undefined && parent.fixed !== undefined) {
+    sliceDef.fixed = parent.fixed;
+    sliceDef.fixedKind = parent.fixedKind;
+  }
+  if (sliceDef.bindingValueSet === undefined && parent.bindingValueSet !== undefined) {
+    sliceDef.bindingValueSet = parent.bindingValueSet;
+    if (!sliceDef.bindingCodes?.size && parent.bindingCodes?.size) sliceDef.bindingCodes = new Set(parent.bindingCodes);
+  }
+  sliceDef.childFixed = mergeMissingEntries(sliceDef.childFixed, parent.childFixed);
+  sliceDef.childPatterns = mergeMissingEntries(sliceDef.childPatterns, parent.childPatterns, sliceDef.childFixed);
+  sliceDef.childMin = mergeMissingEntries(sliceDef.childMin, parent.childMin);
+  sliceDef.childMax = mergeMissingEntries(sliceDef.childMax, parent.childMax);
+  sliceDef.childTypes = mergeMissingEntries(sliceDef.childTypes, parent.childTypes);
+  sliceDef.childBindingValueSets = mergeMissingEntries(sliceDef.childBindingValueSets, parent.childBindingValueSets);
+  sliceDef.childBindingCodes = mergeMissingEntries(sliceDef.childBindingCodes, parent.childBindingCodes);
+}
+
+function mergeMissingEntries<T>(
+  target: Map<string, T> | undefined, source: Map<string, T> | undefined, overridden?: Map<string, unknown>,
+): Map<string, T> | undefined {
+  if (!source?.size) return target;
+  const merged = target ?? new Map<string, T>();
+  for (const [key, value] of source) if (!merged.has(key) && !overridden?.has(key)) merged.set(key, value);
+  return merged.size > 0 ? merged : undefined;
+}
+
 function getTypeProfileRelativePath(element: ElementDefinition, typeRoot: string): string {
   const idPrefix = `${typeRoot}.`;
   return typeof element.id === 'string' && element.id.startsWith(idPrefix)

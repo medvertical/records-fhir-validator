@@ -1,4 +1,4 @@
-import type { ValidationSettings } from '@records-fhir/validation-types';
+import type { EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import { getProfileSource, type ProfileSourceContext } from '../persistence/index.js';
 import { isRecord } from './fhir-resource.js';
 

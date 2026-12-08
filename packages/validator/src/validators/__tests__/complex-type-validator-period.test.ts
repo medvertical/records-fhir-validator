@@ -371,4 +371,49 @@ describe('ComplexTypeValidator Period per-1', () => {
 
     expect(issues.some(issue => issue.code === 'business-invalid-period-end')).toBe(false);
   });
+
+  it('reports per-1 when a lower-precision start range extends past a higher-precision end on the same day', async () => {
+    const validator = new ComplexTypeValidator(sdLoader);
+
+    const issues = await validator.validateComplexTypeSubElements(
+      {
+        start: '2023-06-21',
+        end: '2023-06-21T06:20:00Z',
+      },
+      {
+        id: 'Encounter.period',
+        path: 'Encounter.period',
+        type: [{ code: 'Period' }],
+      },
+      'Encounter.period',
+      'http://hl7.org/fhir/StructureDefinition/Encounter',
+    );
+
+    expect(issues).toContainEqual(expect.objectContaining({
+      code: 'business-invalid-period-end',
+      severity: 'error',
+      path: 'Encounter.period',
+      details: expect.objectContaining({ constraintKey: 'per-1' }),
+    }));
+  });
+
+  it('allows equal date-precision start and end values', async () => {
+    const validator = new ComplexTypeValidator(sdLoader);
+
+    const issues = await validator.validateComplexTypeSubElements(
+      {
+        start: '2023-06-21',
+        end: '2023-06-21',
+      },
+      {
+        id: 'Encounter.period',
+        path: 'Encounter.period',
+        type: [{ code: 'Period' }],
+      },
+      'Encounter.period',
+      'http://hl7.org/fhir/StructureDefinition/Encounter',
+    );
+
+    expect(issues.some(issue => issue.code === 'business-invalid-period-end')).toBe(false);
+  });
 });

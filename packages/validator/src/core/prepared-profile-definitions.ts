@@ -15,6 +15,9 @@ import {
 } from './profile-definition-metadata.js';
 import type { ElementDefinition, ElementType, StructureDefinition } from './structure-definition-types.js';
 import { copyPreparedProfileRules } from './prepared-profile-rules.js';
+import { getCompiledProfilePlan, shareCompiledProfilePlan, type CompiledProfilePlan } from './compiled-profile-plan.js';
+
+export { getCompiledProfilePlan, type CompiledProfilePlan };
 
 interface DefinitionView {
   bodyHash: string;
@@ -57,7 +60,12 @@ export function profileDefinitionMetadataKey(profile: StructureDefinition): stri
 
 /** Intern metadata, never instance values or conformance verdicts. */
 export class PreparedProfileDefinitions {
-  private readonly definitions = new Map<string, { profile: StructureDefinition; preparedKey: string; bytes: number }>();
+  private readonly definitions = new Map<string, {
+    profile: StructureDefinition;
+    preparedKey: string;
+    bytes: number;
+    plan: CompiledProfilePlan;
+  }>();
   private bytes = 0;
 
   clear(): void {
@@ -67,6 +75,10 @@ export class PreparedProfileDefinitions {
 
   owns(value: unknown): boolean {
     return isDefinition(value) && Object.isFrozen(value) && preparedProfileDefinitionKey(value) !== undefined;
+  }
+
+  getPlan(profile: StructureDefinition): CompiledProfilePlan {
+    return getCompiledProfilePlan(profile);
   }
 
   /** Consumes plain JSON proved by the embedding decoder, rather than inspecting host objects. */
@@ -98,7 +110,8 @@ export class PreparedProfileDefinitions {
       this.definitions.delete(oldest[0]);
       this.bytes -= oldest[1].bytes;
     }
-    this.definitions.set(key, { profile: prepared, preparedKey, bytes: preparedView.bytes });
+    const plan = getCompiledProfilePlan(prepared);
+    this.definitions.set(key, { profile: prepared, preparedKey, bytes: preparedView.bytes, plan });
     this.bytes += preparedView.bytes;
     return prepared;
   }
@@ -130,6 +143,7 @@ export function copyPreparedProfileDefinition(profile: StructureDefinition, basi
     copyElementTypeTargetProfileSource(originalRefs[i], copiedRefs[i], copySource);
   }
   copyPreparedProfileRules(profile, copy);
+  shareCompiledProfilePlan(profile, copy);
   remember(copy, view.bodyHash, view.bytes, copiedRefs);
   if (basis) leases.set(copy, basis);
   return copy;
@@ -144,6 +158,7 @@ export function sealPreparedProfileDefinition(profile: StructureDefinition, basi
     return profile;
   }
   const copy = Object.freeze(copyPreparedProfileDefinition(profile, basis));
+  shareCompiledProfilePlan(profile, copy);
   views.get(copy)!.sealed = true;
   return copy;
 }

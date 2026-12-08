@@ -145,4 +145,58 @@ describe('mandated profile validation', () => {
     expect(seen).toEqual([`${FI}kanta-document-other-metadata-profile`]);
     expect(collected[0].issues).toMatchObject([{ path: 'Provenance.agent[0].role', profile: `${FI}kanta-document-other-metadata-profile` }]);
   });
+
+  it('merges mandated terminology binding warnings when primary pass used base Observation, not a specialized profile', async () => {
+    const heartRateObs = {
+      resourceType: 'Observation',
+      status: 'final',
+      meta: { profile: ['http://hl7.org/fhir/uv/phd/StructureDefinition/PhdNumericObservation'] },
+      code: { coding: [{ system: 'http://loinc.org', code: '8867-4' }] },
+    };
+    const bindingWarning = {
+      severity: 'warning',
+      code: 'terminology-binding-extensible',
+      path: 'Observation.component[0].code',
+      message: 'Code not in Vital Signs value set',
+      aspect: 'terminology',
+    } as never;
+    const validateOne = async () => ({
+      isValid: true,
+      aspects: [{ aspect: 'terminology', issues: [bindingWarning], validationTime: 1, isValid: true }],
+    }) as MultiAspectValidateResult;
+
+    const fromBase: AspectResult[] = [];
+    await appendMandatedProfileValidationResults(
+      heartRateObs,
+      'http://hl7.org/fhir/uv/phd/StructureDefinition/PhdNumericObservation',
+      'R4',
+      0,
+      validateOne,
+      fromBase,
+      undefined,
+      undefined,
+      undefined,
+      { url: 'http://hl7.org/fhir/StructureDefinition/Observation' },
+    );
+    expect(fromBase).toHaveLength(1);
+    expect(fromBase[0].issues).toMatchObject([{
+      code: 'terminology-binding-extensible',
+      profile: 'http://hl7.org/fhir/StructureDefinition/heartrate',
+    }]);
+
+    const fromResolvedPhd: AspectResult[] = [];
+    await appendMandatedProfileValidationResults(
+      heartRateObs,
+      'http://hl7.org/fhir/uv/phd/StructureDefinition/PhdNumericObservation',
+      'R4',
+      0,
+      validateOne,
+      fromResolvedPhd,
+      undefined,
+      undefined,
+      undefined,
+      { url: 'http://hl7.org/fhir/uv/phd/StructureDefinition/PhdNumericObservation', version: '2.0.0' },
+    );
+    expect(fromResolvedPhd).toEqual([]);
+  });
 });

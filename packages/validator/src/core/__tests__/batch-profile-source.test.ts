@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createDefaultValidationSettings } from '@records-fhir/validation-types';
+import { createDefaultEngineValidationSettings as createDefaultValidationSettings } from '@records-fhir/validation-types';
 import { validateRecordsAspects, validateRecordsBatch, type RecordsBatchValidationContext } from '../validator-batch-validation';
 import type { MultiAspectValidateResult } from '../multi-aspect-types';
-import { currentPreparedPackageBasis, preparedPackageCatalog, PreparedProfileBasisChangedError } from '../package-catalog-preparation.js';
+import { currentPreparedPackageBasis, notifyPreparedPackageInstalled, preparedPackageCatalog, PreparedProfileBasisChangedError } from '../package-catalog-preparation.js';
 import { BatchValidationAbortedError } from '../batch-validator.js';
 import { createValidationDependencySnapshot } from '../../validation-dependency-snapshot.js';
 
@@ -169,6 +169,20 @@ describe('direct aspect profile preparation', () => {
     const read = async () => { if (++reads === 2) stopped = true; return 'profile-content'; };
     await expect(validateRecordsAspects(resource, { ...options, shouldStop: () => stopped }, readingContext(read)))
       .rejects.toBeInstanceOf(BatchValidationAbortedError);
+    expect(currentPreparedPackageBasis()).toBeUndefined();
+  });
+
+  it('retries cleanly without a profile-unreadable warning when auto-download installs a package', async () => {
+    let installed = false;
+    const read = vi.fn(async () => (installed ? 'installed-pkg' : 'empty-dir'));
+    const result = await validateRecordsAspects(resource, options, readingContext(read, () => {
+      if (!installed) {
+        installed = true;
+        notifyPreparedPackageInstalled();
+      }
+    }));
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(result.aspects.flatMap(aspect => aspect.issues).some(issue => issue.code === 'profile-unreadable')).toBe(false);
     expect(currentPreparedPackageBasis()).toBeUndefined();
   });
 });

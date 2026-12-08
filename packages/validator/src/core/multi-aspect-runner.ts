@@ -4,7 +4,7 @@ import {
   applyStrictnessByIssueAspect,
   governValidationIssues,
 } from '../strictness/index.js';
-import type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
+import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import { BatchValidationAbortedError } from './batch-validator.js';
 import { withIssuesSchemaVersion } from './issue-schema-version.js';
 import { attachAppliedProfile } from './multi-aspect-contained-validation.js';

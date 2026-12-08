@@ -97,6 +97,7 @@ export async function validateExtensionValueElements({
       `${path}.${valueKey}`,
       profileUrl,
       context.fhirVersion,
+      extension,
     ));
     issues.push(...elementRulesValidator.validate(
       value,

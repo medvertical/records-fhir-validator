@@ -80,9 +80,7 @@ export class ValueSetValidatorRuntime {
     this.apiClient.setConfig(resolutionConfig);
     this.twoPhaseShadow.setConfig(resolutionConfig.twoPhaseExpansion);
     this.state.advanceBindingResolutionEpoch();
-    const twoPhase = resolutionConfig.twoPhaseExpansion?.enabled
-      ? resolutionConfig.twoPhaseExpansion.mode
-      : 'off';
+    const twoPhase = this.twoPhaseShadow.getEffectiveMode();
     logger.info(
       `[ValueSetValidator] Resolution config updated: strategy=${resolutionConfig.strategy}, twoPhase=${twoPhase}`,
     );
@@ -115,6 +113,7 @@ export class ValueSetValidatorRuntime {
       fhirVersion,
       () => {
         this.packageLoader.clearLookupState();
+        this.twoPhaseShadow.clearExpansion();
         this.state.advanceBindingResolutionEpoch();
       },
     );

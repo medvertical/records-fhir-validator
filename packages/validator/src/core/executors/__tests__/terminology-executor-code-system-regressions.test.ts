@@ -323,6 +323,13 @@ describe("TerminologyExecutor CodeSystem regressions", () => {
         }),
       }),
     );
+    expect(
+      issues.some(
+        (issue) =>
+          issue.code === "terminology-codesystem-undefined" &&
+          issue.path === "Observation.category[0].coding[0].system",
+      ),
+    ).toBe(false);
   });
 
   it("should return empty array for valid terminology bindings", async () => {

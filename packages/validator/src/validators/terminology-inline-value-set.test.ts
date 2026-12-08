@@ -1,14 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TerminologyApiClient } from './terminology-api-client';
+import { setTerminologyHttpTransport, type TerminologyHttpTransport } from './terminology-http-transport';
 import { loadInlineValueSet } from './valueset-inline-definition';
 import { validateCodeViaTerminologyServerWithFilters } from './valueset-terminology-server-validation';
 import type { ValueSet, TerminologyResolutionConfig } from './valueset-types';
 
-const transport = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
-vi.mock('axios', async () => {
-  const actual = await vi.importActual<typeof import('axios')>('axios');
-  return { ...actual, default: { ...actual.default, ...transport } };
-});
+const transport = { get: vi.fn(), post: vi.fn() };
 const canonical = 'https://example.org/ValueSet/audit';
 const system = 'https://example.org/CodeSystem/audit';
 const response = (valid: boolean) => ({ data: {
@@ -28,6 +25,10 @@ describe('remote validation with a package ValueSet definition', () => {
     vi.clearAllMocks();
     transport.get.mockResolvedValue(response(true));
     transport.post.mockResolvedValue(response(true));
+    setTerminologyHttpTransport(transport as unknown as TerminologyHttpTransport);
+  });
+  afterEach(() => {
+    setTerminologyHttpTransport(undefined);
   });
 
   it('sends the ValueSet version separately from its canonical URL and CodeSystem version', async () => {

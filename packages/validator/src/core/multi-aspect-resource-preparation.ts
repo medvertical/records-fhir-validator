@@ -6,7 +6,7 @@ import {
   prefetchSliceReferenceTargets,
   sliceReferencePrefetchLimits,
 } from '../reference/slice-reference-prefetch.js';
-import type { ValidationIssue, ValidationSettings } from '@records-fhir/validation-types';
+import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import type { ReferenceResolver } from '../validators/slicing-validator.js';
 import { resolveContextQuestionnaire } from './context-questionnaire-resolution.js';
 import { withIssuesSchemaVersion } from './issue-schema-version.js';

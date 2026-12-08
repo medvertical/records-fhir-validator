@@ -1,4 +1,4 @@
-import axios from 'axios';
+import { getTerminologyHttpTransport } from '../validators/terminology-http-transport.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTerminologyApiHost, withTerminologyApiHost, captureTerminologyResultAuthority, restoreTerminologyResultAuthority } from './terminology.js';
 import { TerminologyApiClient } from '../validators/terminology-api-client.js';
@@ -11,7 +11,7 @@ afterEach(() => vi.restoreAllMocks());
 
 describe('shared host terminology operations', () => {
   it('retains parser-issued evidence through transfer without trusting an unverified success', async () => {
-    vi.spyOn(axios, 'get').mockResolvedValue({ data: { resourceType: 'Parameters',
+    vi.spyOn(getTerminologyHttpTransport(), 'get').mockResolvedValue({ data: { resourceType: 'Parameters',
       parameter: [{ name: 'result', valueBoolean: true }] } });
     const api = new TerminologyApiClient({ ...DEFAULT_RESOLUTION_CONFIG, serverUrl: 'https://terminology.example.test' });
     const result = await api.validateCodeInCodeSystem('code', 'urn:test:codes');
@@ -25,7 +25,7 @@ describe('shared host terminology operations', () => {
   });
 
   it('keeps remote expansion caches within the binding package selection', async () => {
-    const get = vi.spyOn(axios, 'get').mockResolvedValue({ data: { resourceType: 'ValueSet',
+    const get = vi.spyOn(getTerminologyHttpTransport(), 'get').mockResolvedValue({ data: { resourceType: 'ValueSet',
       expansion: { contains: [{ code: 'one', system: 'urn:test:codes' }] } } });
     const host = createTerminologyApiHost();
     const api = new TerminologyApiClient({ ...DEFAULT_RESOLUTION_CONFIG, serverUrl: 'https://terminology.example.test' });
@@ -38,7 +38,7 @@ describe('shared host terminology operations', () => {
   });
 
   it('shares remote budgets between clients while preserving organization and settings scope', async () => {
-    const get = vi.spyOn(axios, 'get').mockResolvedValue({ data: { resourceType: 'Parameters',
+    const get = vi.spyOn(getTerminologyHttpTransport(), 'get').mockResolvedValue({ data: { resourceType: 'Parameters',
       parameter: [{ name: 'result', valueBoolean: true }] } });
     const host = createTerminologyApiHost();
     const config = { ...DEFAULT_RESOLUTION_CONFIG, serverUrl: 'https://terminology.example.test',
@@ -65,7 +65,7 @@ describe('shared host terminology operations', () => {
   });
 
   it('deduplicates concurrent identical operations across clients without losing display/version parameters', async () => {
-    const get = vi.spyOn(axios, 'get').mockResolvedValue({ data: { resourceType: 'Parameters',
+    const get = vi.spyOn(getTerminologyHttpTransport(), 'get').mockResolvedValue({ data: { resourceType: 'Parameters',
       parameter: [{ name: 'result', valueBoolean: false }, { name: 'message', valueString: 'Invalid display' }] } });
     const host = createTerminologyApiHost();
     const config = { ...DEFAULT_RESOLUTION_CONFIG, serverUrl: 'https://terminology.example.test',

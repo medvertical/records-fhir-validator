@@ -5,6 +5,13 @@ import {
   getValueAtPath,
   inferType,
 } from './slice-utils.js';
+import {
+  PRIMITIVE_TYPE_CODES,
+  isExtensionOnlyObject,
+  isRecord,
+  matchesComplexDatatypeShape,
+  matchesQuantityTypeShape,
+} from './slice-type-shapes.js';
 
 export function matchResolvedTypeDiscriminator(
   resolvedElement: unknown,
@@ -28,6 +35,17 @@ export function matchResolvedTypeDiscriminator(
     const meta = isRecord(resolvedElement.meta) ? resolvedElement.meta : null;
     const profiles = toProfileArray(meta?.profile);
     if (profiles.some(profile => profileListContains(targetProfiles, profile))) return true;
+
+    const baseTargetTypes = new Set(
+      targetProfiles
+        .map(stripCanonicalVersion)
+        .filter(profile => /^http:\/\/hl7\.org\/fhir\/StructureDefinition\/[A-Z][A-Za-z0-9]*$/.test(profile))
+        .map(profileToResourceType)
+        .filter(Boolean),
+    );
+    if (typeof resolvedElement.resourceType === 'string' && baseTargetTypes.has(resolvedElement.resourceType)) {
+      return true;
+    }
 
     const allowedTargetTypes = new Set(targetProfiles.map(profileToResourceType).filter(Boolean));
     if (
@@ -109,46 +127,15 @@ export function typeCodeMatchesValue(expectedType: string | undefined, inferredT
   }
   if (expectedType === inferredType) return true;
 
-  // A valid Quantity does not need to carry `unit`. Do not infer its type
-  // from the presence of optional children: incomplete or constrained
-  // Quantities still need to match a type-discriminator slice so their
-  // missing/fixed child rules can be reported precisely.
-  if (expectedType === 'Quantity' && isQuantityLike(value)) {
-    return true;
-  }
-  // A choice value carries its type only in the property name the slicing
-  // has already read past; a Quantity-shaped offsetDuration is a Duration.
-  if (QUANTITY_SPECIALIZATIONS.has(expectedType) && isQuantityLike(value)) {
-    return true;
-  }
+  if (matchesQuantityTypeShape(expectedType, value)) return true;
 
   if (isRecord(value) && typeof value.resourceType === 'string') {
     return expectedType === value.resourceType;
   }
 
-  if (expectedType === 'CodeableConcept' && isCodeableConceptLike(value)) {
-    return true;
-  }
-  if (expectedType === 'Coding' && isCodingLike(value)) {
-    return true;
-  }
   // Complex datatypes carry no runtime type marker, so closed value[x]
-  // slicings (e.g. eu-lab Observation.value[x]) must recognise them by shape
-  // or every Ratio/Range/SampledData value fails the whole slicing.
-  if (expectedType === 'Ratio' && isShapedLike(value, RATIO_KEYS, ['numerator', 'denominator'])) {
-    return true;
-  }
-  if (expectedType === 'Range' && isShapedLike(value, RANGE_KEYS, ['low', 'high'])) {
-    return true;
-  }
-  if (expectedType === 'SampledData' && isShapedLike(value, SAMPLED_DATA_KEYS, ['origin', 'period', 'dimensions'])) {
-    return true;
-  }
-  // Identifier is only inferable when both system and value are present, but
-  // real instances (e.g. BALP ihe-otherId) legally carry type+value alone —
-  // without shape matching those fail closed valueIdentifier slicings.
-  if (expectedType === 'Identifier' && isIdentifierLike(value)) return true;
-  if (expectedType === 'Reference' && isReferenceLike(value)) return true;
+  // slicings must recognise them by shape.
+  if (matchesComplexDatatypeShape(expectedType, value)) return true;
 
   if (isExtensionOnlyObject(value) && !PRIMITIVE_TYPE_CODES.has(expectedType)) {
     return true;
@@ -264,85 +251,3 @@ export function profileListContains(profiles: string[], requestedProfile: string
 function profilesMatch(left: string, right: string): boolean {
   return left === right || stripCanonicalVersion(left) === stripCanonicalVersion(right);
 }
-
-const PRIMITIVE_TYPE_CODES = new Set<string>([
-  'string', 'code', 'markdown', 'id', 'uri', 'url', 'canonical', 'oid', 'uuid', 'xhtml',
-  'integer', 'unsignedInt', 'positiveInt', 'integer64',
-  'decimal', 'boolean',
-  'date', 'dateTime', 'instant', 'time',
-  'base64Binary',
-]);
-
-function isExtensionOnlyObject(value: unknown): boolean {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const keys = Object.keys(value);
-  return keys.length > 0 && keys.every(k => k === 'extension' || k === 'id');
-}
-
-function isCodeableConceptLike(value: unknown): boolean {
-  if (!isRecord(value)) return false;
-  const keys = Object.keys(value);
-  if (!keys.every(key => CODEABLE_CONCEPT_KEYS.has(key))) return false;
-  return Array.isArray(value.coding) || typeof value.text === 'string';
-}
-
-function isCodingLike(value: unknown): boolean {
-  if (!isRecord(value)) return false;
-  const keys = Object.keys(value);
-  if (!keys.every(key => CODING_KEYS.has(key))) return false;
-  return ['system', 'version', 'code', 'display', 'userSelected'].some(key => key in value);
-}
-
-function isIdentifierLike(value: unknown): boolean {
-  if (!isRecord(value)) return false;
-  const keys = Object.keys(value);
-  if (!keys.every(key => IDENTIFIER_KEYS.has(key))) return false;
-
-  // Identifier.value is a string; a numeric `value` indicates Quantity-shaped
-  // data that must not satisfy an Identifier slice.
-  if (value.value !== undefined && typeof value.value !== 'string') return false;
-  return ['use', 'type', 'system', 'value', 'period', 'assigner'].some(key => value[key] !== undefined);
-}
-
-const QUANTITY_SPECIALIZATIONS = new Set(['Age', 'Count', 'Distance', 'Duration', 'MoneyQuantity', 'SimpleQuantity']);
-
-function isQuantityLike(value: unknown): boolean {
-  if (!isRecord(value)) return false;
-  const keys = Object.keys(value);
-  if (!keys.every(key => QUANTITY_KEYS.has(key))) return false;
-
-  return typeof value.value === 'number' ||
-    typeof value.comparator === 'string' ||
-    typeof value.unit === 'string' ||
-    typeof value.code === 'string';
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isShapedLike(
-  value: unknown,
-  allowedKeys: Set<string>,
-  identifyingKeys: string[],
-): boolean {
-  if (!isRecord(value)) return false;
-  const keys = Object.keys(value);
-  if (!keys.every(key => allowedKeys.has(key))) return false;
-  return identifyingKeys.some(key => value[key] !== undefined);
-}
-
-function isReferenceLike(value: unknown): boolean {
-  if (!isRecord(value) || !Object.keys(value).every(key => REFERENCE_KEYS.has(key))) return false;
-  return typeof value.reference === 'string' || typeof value.type === 'string'
-    || isRecord(value.identifier) || typeof value.display === 'string';
-}
-
-const REFERENCE_KEYS = new Set(['id', 'extension', 'reference', '_reference', 'type', '_type', 'identifier', 'display', '_display']);
-const CODEABLE_CONCEPT_KEYS = new Set(['id', 'extension', 'coding', 'text']);
-const CODING_KEYS = new Set(['id', 'extension', 'system', 'version', 'code', 'display', 'userSelected']);
-const QUANTITY_KEYS = new Set(['id', 'extension', 'value', 'comparator', 'unit', 'system', 'code']);
-const IDENTIFIER_KEYS = new Set(['id', 'extension', 'use', '_use', 'type', 'system', '_system', 'value', '_value', 'period', 'assigner']);
-const RATIO_KEYS = new Set(['id', 'extension', 'numerator', 'denominator']);
-const RANGE_KEYS = new Set(['id', 'extension', 'low', 'high']);
-const SAMPLED_DATA_KEYS = new Set(['id', 'extension', 'origin', 'period', 'factor', 'lowerLimit', 'upperLimit', 'dimensions', 'data', '_data']);

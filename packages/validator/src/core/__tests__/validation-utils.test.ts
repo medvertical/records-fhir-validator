@@ -1828,13 +1828,20 @@ describe("suppressRedundantBindingWarnings", () => {
     ).toEqual([structuralIssue]);
   });
 
-  it("suppresses non-required binding warnings when the underlying coding is already invalid", () => {
+  it("suppresses preferred/example binding warnings when the underlying coding code is invalid while keeping extensible warnings", () => {
     const invalidCodeIssue = issue({
       aspect: "terminology",
       severity: "error",
       code: "terminology-code-invalid",
       path: "PlanDefinition.type.coding[0].code",
       message: "Unknown code protocol",
+    });
+    const preferredBindingIssue = issue({
+      aspect: "terminology",
+      severity: "warning",
+      code: "terminology-binding-preferred",
+      path: "PlanDefinition.type",
+      message: "Code is not in preferred ValueSet",
     });
     const extensibleBindingIssue = issue({
       aspect: "terminology",
@@ -1847,9 +1854,10 @@ describe("suppressRedundantBindingWarnings", () => {
     expect(
       suppressRedundantBindingWarnings([
         invalidCodeIssue,
+        preferredBindingIssue,
         extensibleBindingIssue,
       ]),
-    ).toEqual([invalidCodeIssue]);
+    ).toEqual([invalidCodeIssue, extensibleBindingIssue]);
   });
 
   it("suppresses non-required binding warnings when the underlying coding system is already invalid", () => {

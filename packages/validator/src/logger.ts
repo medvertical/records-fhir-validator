@@ -22,6 +22,8 @@
  * coupling boundary for logging.
  */
 
+import { getActiveValidatorInstanceDiStore } from './core/validator-instance-di-store.js';
+
 /**
  * Minimal logger contract the engine relies on. Designed to be
  * trivially satisfied by Winston, pino, console, or a noop logger —
@@ -104,20 +106,26 @@ export function setEngineLogger(next: EngineLogger): void {
     activeLogger = next;
 }
 
+/** Return the active instance-scoped logger, or the module-global fallback. */
+export function getEngineLogger(): EngineLogger {
+    return (getActiveValidatorInstanceDiStore()?.logger as EngineLogger | undefined) ?? activeLogger;
+}
+
 /**
  * The shared logger every engine module imports. Delegates to whatever
+ * instance-scoped logger is bound in ALS, or falls back to whatever
  * `setEngineLogger` last installed (or the filtered console default when an
  * embedder hasn't wired anything up). Set RECORDS_FHIR_VALIDATOR_LOG_LEVEL
  * or RECORDS_VALIDATOR_LOG_LEVEL to silent, error, warn, info, or debug to
  * adjust that default console logger.
  *
- * The wrapper is created once and re-reads `activeLogger` on every
+ * The wrapper is created once and re-reads the active logger on every
  * call, so installing a logger after engine modules have already
  * captured `logger` still routes correctly.
  */
 export const logger: EngineLogger = {
-    debug: (message, meta) => activeLogger.debug(message, meta),
-    info: (message, meta) => activeLogger.info(message, meta),
-    warn: (message, meta) => activeLogger.warn(message, meta),
-    error: (message, meta) => activeLogger.error(message, meta),
+    debug: (message, meta) => getEngineLogger().debug(message, meta),
+    info: (message, meta) => getEngineLogger().info(message, meta),
+    warn: (message, meta) => getEngineLogger().warn(message, meta),
+    error: (message, meta) => getEngineLogger().error(message, meta),
 };

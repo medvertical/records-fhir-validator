@@ -1,6 +1,10 @@
 import { resolve } from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
-import { createDefaultCliValidateRequest, validateSingleFile } from './cli-runner.js';
+import {
+  createDefaultCliValidateRequest,
+  resolveCliExecutionContext,
+  validateSingleFile,
+} from './cli-runner.js';
 import type { CliOptions, CliWorkerRequest, CliWorkerResponse } from './cli-types.js';
 import { setEngineLogger } from './logger.js';
 import { withBatchProfileMetadataCache } from './validation-dependency-snapshot.js';
@@ -70,6 +74,7 @@ async function runWorkerLoop(): Promise<void> {
   };
 
   const validateRequest = createDefaultCliValidateRequest(options);
+  const executionContext = resolveCliExecutionContext(options);
 
   await withBatchProfileMetadataCache(async () => {
     while (true) {
@@ -77,7 +82,7 @@ async function runWorkerLoop(): Promise<void> {
       if (!message || message.type === 'shutdown') {
         break;
       }
-      const outcome = await validateSingleFile(message.file, options, validateRequest);
+      const outcome = await validateSingleFile(message.file, options, validateRequest, executionContext);
       postSafe({
         type: 'result',
         index: message.index,

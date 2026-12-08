@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { AxiosResponse } from 'axios';
+import type { TerminologyHttpResponse as AxiosResponse } from '../terminology-http-transport.js';
 import { TerminologyApiClient } from '../terminology-api-client.js';
 import { setTerminologyHttpTransport } from '../terminology-http-transport.js';
 import type { ValueSetPackageLoader } from '../valueset-package-loader.js';

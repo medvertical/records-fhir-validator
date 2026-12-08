@@ -30,6 +30,7 @@ import {
   parseContentReferenceProfile,
   parseFiniteMax,
   stripVersion,
+  validateCrpChildValueConstraints,
   type CrpFhirVersion,
   type JsonRecord,
   type ParsedCrp,
@@ -214,6 +215,11 @@ async function validateNodeAgainstSubtree(
         customMessage: `${childDef.path}: max allowed = ${maxVal}, but found ${count} (from ${profileLabel})`,
         severityOverride: 'error',
       }));
+    }
+
+    for (let idx = 0; idx < items.length; idx++) {
+      const childPath = Array.isArray(rawVal) ? `${instancePath}.${propName}[${idx}]` : `${instancePath}.${propName}`;
+      validateCrpChildValueConstraints(items[idx], childPath, childDef, resourceType, profileLabel, issues);
     }
 
     const localRefTarget = childDef.contentReference?.startsWith('#')

@@ -1,9 +1,11 @@
 /**
+ * @experimental
  * FHIR Schema Boundary
  *
  * Experimental StructureDefinition → FHIRSchema converter and validation graph.
  * This surface is for evidence, dual-path comparison, and representation
- * experiments. It is not the default runtime validation path.
+ * experiments. It carries no semver stability guarantee and is not the default
+ * runtime validation path.
  */
 
 export {

@@ -18,6 +18,8 @@ export const QUESTIONNAIRE_PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType
   ['questionnaire-sdc-', 'invariant'],
   ['questionnaire-enablewhen-', 'business-rule'],
   ['questionnaire-authored-outside-period', 'business-rule'],
+  ['questionnaire-derivation-item-not-found', 'not-found'],
+  ['questionnaire-derivation-', 'business-rule'],
   ['questionnaire-', 'structure'],
   ['qr-missing-', 'structure'],
   ['qr-launch-context-not-found', 'not-found'],
@@ -32,6 +34,13 @@ export const QUESTIONNAIRE_PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType
   // (Java: code=code-invalid, paired with display-mismatch when both apply).
   ['qr-code-not-in-valueset', 'code-invalid'],
   ['qr-code-invalid', 'code-invalid'],
+  ['qr-coding-missing-system', 'code-invalid'],
+  ['qr-answer-valueset-not-found', 'code-invalid'],
+  ['qr-open-choice-string-matches-coding', 'invariant'],
+  ['qr-reference-invalid-url', 'invalid'],
+  ['qr-reference-invalid-type', 'invariant'],
+  ['qr-reference-disallowed-type', 'invariant'],
+  ['qr-uri-invalid-uuid', 'invalid'],
   // Java treats QR answer option mismatches as invariant failures
   // (e.g. "The code http://example.org::c3 is not in the set of
   // permitted values", see choice-answer-option-qr baseline).

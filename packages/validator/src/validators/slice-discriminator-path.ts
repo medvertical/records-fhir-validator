@@ -1,3 +1,5 @@
+import { KNOWN_FHIR_RESOURCE_TYPES } from '../reference/reference-resource-types.js';
+
 /**
  * A discriminator path may traverse a reference: `item.resolve().code` reads
  * the Reference at `item`, resolves it, and evaluates `code` on the target.
@@ -12,12 +14,17 @@ export interface ResolveDiscriminatorStep {
 
 const RESOLVE_CALL = 'resolve()';
 
-/** Translate a choice cast to its SD path or its concrete FHIR JSON property. */
+/** Translate a choice cast to its SD path or its concrete FHIR JSON property; keep Resource type filters intact. */
 export function normalizeChoiceDiscriminatorPath(path: string, representation: 'definition' | 'instance'): string {
   return path.replace(/([A-Za-z][A-Za-z0-9]*)\.ofType\((?:FHIR\.)?([A-Za-z][A-Za-z0-9]*)\)/g,
-    (_match, property: string, type: string) => representation === 'definition'
-      ? `${property}[x]`
-      : `${property}${type[0].toUpperCase()}${type.slice(1)}`);
+    (match, property: string, type: string) => {
+      if (KNOWN_FHIR_RESOURCE_TYPES.has(type) || type === 'Resource' || type === 'DomainResource') {
+        return representation === 'definition' ? property : match;
+      }
+      return representation === 'definition'
+        ? `${property}[x]`
+        : `${property}${type[0].toUpperCase()}${type.slice(1)}`;
+    });
 }
 
 export function splitResolveDiscriminatorPath(path: string): ResolveDiscriminatorStep | null {
@@ -40,6 +47,17 @@ export function normalizeDiscriminatorPath(path: string): string {
 
 export function normalizeChildConstraintPath(path: string): string {
   return normalizeChoiceDiscriminatorPath(path.startsWith('$this.') ? path.slice('$this.'.length) : path, 'definition');
+}
+
+/** Return false when `path` filters a property by a FHIR Resource type excluded by the slice's type specs. */
+export function resourceOfTypeFilterAllowsSlice(
+  path: string,
+  getTypeCodes: (property: string) => string[],
+): boolean {
+  const match = path.match(/(?:^\$this\.)?([A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z][A-Za-z0-9]*)*)\.ofType\((?:FHIR\.)?([A-Za-z][A-Za-z0-9]*)\)/);
+  if (!match || !KNOWN_FHIR_RESOURCE_TYPES.has(match[2])) return true;
+  const codes = getTypeCodes(match[1]);
+  return codes.length === 0 || codes.some(code => code === match[2] || code === 'Resource' || code === 'DomainResource');
 }
 
 export function candidateChildConstraintPaths(childPath: string): string[] {

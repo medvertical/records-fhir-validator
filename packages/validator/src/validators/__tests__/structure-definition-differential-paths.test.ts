@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { StructureDefinitionValidator } from '../structure-definition-validator';
+import { validateSdDifferentialElementOrder } from '../structure-definition-element-path-rules';
+import { mapToHl7IssueType } from '../../core/operation-outcome-issue-mapping';
 
 describe('StructureDefinitionValidator differential path checks', () => {
   const validator = new StructureDefinitionValidator();
@@ -136,5 +138,75 @@ describe('StructureDefinitionValidator differential path checks', () => {
     expect(issues.filter(issue =>
       issue.code === 'sd-pattern-coding-missing-code'
     )).toHaveLength(1);
+  });
+});
+
+describe('validateSdDifferentialElementOrder', () => {
+  const basePatient = {
+    resourceType: 'StructureDefinition',
+    url: 'http://hl7.org/fhir/StructureDefinition/Patient',
+    type: 'Patient',
+    snapshot: {
+      element: [
+        { id: 'Patient', path: 'Patient' },
+        { id: 'Patient.identifier', path: 'Patient.identifier' },
+        { id: 'Patient.active', path: 'Patient.active' },
+        { id: 'Patient.birthDate', path: 'Patient.birthDate' },
+        { id: 'Patient.deceased[x]', path: 'Patient.deceased[x]' },
+      ],
+    },
+  };
+  const sdLoader = {
+    loadProfile: vi.fn(async (url: string) => (url === basePatient.url ? basePatient : null)),
+  } as never;
+
+  it('reports per-element and summary errors when differential elements are out of base order', async () => {
+    const issues = await validateSdDifferentialElementOrder({
+      resourceType: 'StructureDefinition',
+      url: 'http://example.org/other-patient-profile',
+      type: 'Patient',
+      baseDefinition: basePatient.url,
+      derivation: 'constraint',
+      differential: {
+        element: [
+          { id: 'Patient.birthDate', path: 'Patient.birthDate', min: 1 },
+          { id: 'Patient.identifier', path: 'Patient.identifier', min: 1 },
+        ],
+      },
+    } as never, 'R4', sdLoader);
+
+    expect(issues).toHaveLength(2);
+    expect(issues[0]).toMatchObject({
+      code: 'sd-differential-unmatched-element',
+      severity: 'error',
+      path: 'StructureDefinition.differential.element[0]',
+    });
+    expect(issues[1]).toMatchObject({
+      code: 'sd-differential-unmatched-element',
+      severity: 'error',
+      path: 'StructureDefinition',
+    });
+    expect(mapToHl7IssueType(issues[0].code)).toBe('value');
+  });
+
+  it('accepts in-order differentials including nested datatype children and concrete choice paths', async () => {
+    const issues = await validateSdDifferentialElementOrder({
+      resourceType: 'StructureDefinition',
+      url: 'http://example.org/good-patient-profile',
+      type: 'Patient',
+      baseDefinition: basePatient.url,
+      derivation: 'constraint',
+      differential: {
+        element: [
+          { id: 'Patient', path: 'Patient' },
+          { id: 'Patient.identifier', path: 'Patient.identifier', min: 1 },
+          { id: 'Patient.identifier.system', path: 'Patient.identifier.system', min: 1 },
+          { id: 'Patient.birthDate', path: 'Patient.birthDate', min: 1 },
+          { id: 'Patient.deceasedBoolean', path: 'Patient.deceasedBoolean' },
+        ],
+      },
+    } as never, 'R4', sdLoader);
+
+    expect(issues).toHaveLength(0);
   });
 });

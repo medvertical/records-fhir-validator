@@ -11,6 +11,7 @@ import {
   createBundleReferenceResolver,
   type BundleCanonicalResolver,
 } from './multi-aspect-bundle-reference-resolver.js';
+export { BundleReferenceIndexCache };
 import type { FhirResource } from './fhir-resource.js';
 import type { SupportingResourceRegistry } from './supporting-resource-registry.js';
 

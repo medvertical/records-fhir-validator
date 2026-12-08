@@ -6,8 +6,14 @@ import type { ProfileSupplement } from './profile-supplement.js';
 import type { ValidationCanonicalAliases } from './validation-canonical-alias-context.js';
 import type { ValidationPackPolicyConfig } from '../validation-pack/validation-pack-policy.js';
 import type { TerminologyProvider, TerminologyResolutionWithProviderConfig } from '../terminology/terminology-provider.js';
+import type { ValidatorInstanceDiOptions } from './validator-instance-di.js';
+export {
+  createValidatorInstanceDiContext,
+  runWithValidatorInstanceDi,
+  type ValidatorInstanceDiContext,
+} from './validator-instance-di.js';
 
-export interface RecordsValidatorConfig {
+export interface RecordsValidatorConfig extends ValidatorInstanceDiOptions {
   packageCachePath?: string;
   /**
    * Directory holding bundled-profile FHIR packages. When omitted, the
@@ -91,6 +97,11 @@ export function resolveRecordsValidatorConfig(config: RecordsValidatorConfig): R
     validationPackPolicy: config.validationPackPolicy,
     terminologyProvider: config.terminologyProvider,
     terminologyResolution: config.terminologyResolution,
+    profileSource: config.profileSource,
+    customRulesSource: config.customRulesSource,
+    logger: config.logger,
+    terminologyHttpTransport: config.terminologyHttpTransport,
+    terminologyBrokerObserver: config.terminologyBrokerObserver,
     bundledProfilesPath: config.bundledProfilesPath !== undefined
       ? config.bundledProfilesPath
       : process.env.RECORDS_BUNDLED_PROFILES_PATH,

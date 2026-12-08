@@ -1,5 +1,4 @@
-import { isAxiosError } from 'axios';
-import { getTerminologyHttpTransport } from './terminology-http-transport.js';
+import { getTerminologyHttpErrorResponse, getTerminologyHttpTransport } from './terminology-http-transport.js';
 import type { CircuitBreaker } from '../terminology/index.js';
 import { logger } from '../logger.js';
 import {
@@ -56,10 +55,10 @@ function handleCodeSystemValidationError(
   system: string,
   authoritativeSnomedEdition: boolean,
 ): CodeSystemValidationResult {
-  const axiosResponse = isAxiosError(error) ? error.response : undefined;
+  const httpResponse = getTerminologyHttpErrorResponse(error);
 
-  if (axiosResponse && isSemanticOutcomeStatus(axiosResponse.status)) {
-    const result = operationOutcomeToCodeSystemResult(axiosResponse.data, code, system);
+  if (httpResponse && isSemanticOutcomeStatus(httpResponse.status)) {
+    const result = operationOutcomeToCodeSystemResult(httpResponse.data, code, system);
     if (result.reason === 'server-failure') {
       circuitBreaker.recordFailure();
       return result;
@@ -70,7 +69,7 @@ function handleCodeSystemValidationError(
         '[TerminologyApiClient] SNOMED national-extension code could not be verified; failing open',
         {
           ...terminologyTargetMetadata(system, code),
-          status: axiosResponse.status,
+          status: httpResponse.status,
         },
       );
       return buildSnomedNationalExtensionUnverifiedResult(code, system);
@@ -83,7 +82,7 @@ function handleCodeSystemValidationError(
   }
   logger.warn('[TerminologyApiClient] CodeSystem validation failed', {
     ...validationFailureMetadata(error),
-    ...(typeof axiosResponse?.status === 'number' ? { status: axiosResponse.status } : {}),
+    ...(typeof httpResponse?.status === 'number' ? { status: httpResponse.status } : {}),
   });
   return { valid: false, reason: 'server-failure',
     message: 'The terminology server request failed; CodeSystem validation could not be completed.' };
@@ -158,8 +157,8 @@ export async function executeCodeSystemValidateCodeRequest({
       system,
       override?.authoritativeSnomedEdition === true,
     );
-    const axiosResponse = isAxiosError(error) ? error.response : undefined;
-    if (isSemanticOutcomeStatus(axiosResponse?.status) && result.reason !== 'server-failure') {
+    const httpResponse = getTerminologyHttpErrorResponse(error);
+    if (isSemanticOutcomeStatus(httpResponse?.status) && result.reason !== 'server-failure') {
       operationCache.storeCodeSystemValidateCode(cacheKey, result);
     }
     return result;

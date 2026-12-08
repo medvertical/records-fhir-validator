@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import axios from 'axios';
+import { getTerminologyHttpTransport } from '../../../validators/terminology-http-transport.js';
 import { TerminologyExecutor } from '../terminology-executor.js';
 import { ValueSetValidator } from '../../../validators/valueset-validator.js';
 import { ValueSetCache } from '../../../validators/valueset-cache.js';
@@ -34,7 +34,7 @@ let getter: ReturnType<typeof vi.spyOn>;
 beforeAll(async () => { catalog = await mkdtemp(join(tmpdir(), 'records-deep-authority-')); });
 beforeEach(() => {
   vi.spyOn(ValueSetPackageResourceAccess.prototype, 'getPackageDirectories').mockReturnValue([catalog]);
-  getter = vi.spyOn(axios, 'get').mockRejectedValue(new Error('Unexpected request'));
+  getter = vi.spyOn(getTerminologyHttpTransport(), 'get').mockRejectedValue(new Error('Unexpected request'));
 });
 afterEach(() => { vi.restoreAllMocks(); });
 afterAll(async () => { await rm(catalog, { recursive: true, force: true }); });

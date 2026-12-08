@@ -57,6 +57,8 @@ export async function validateUnresolvedHl7Url(
   const [url, version] = value.split('#')[0].split('|');
   if (!url.startsWith(CORE) && !url.startsWith(FHIRPATH) && !url.startsWith(TERMINOLOGY)) return null;
   if (url.startsWith(`${CORE}sid/`) || NAMED_URLS.has(url) || CROSS_VERSION_EXTENSION.test(url)) return null;
+  // Consent.policy.uri references a policy document (often an IG HTML page) rather than a canonical definition.
+  if (/(?:^|\.)policy(?:\[\d+\])?\.uri$/.test(path) && /\.html?$/i.test(url)) return null;
   directories ??= resolveValueSetPackageDirectories();
   if (!await ownerInstalled(url, directories)) return null;
   if (await isPackageDefinedUrl(url, version, directories)) return null;

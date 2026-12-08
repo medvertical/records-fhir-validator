@@ -1,8 +1,30 @@
 import { logger } from './logger.js';
 import { validationFailureMetadata } from './utils/validation-execution-failure.js';
 import { terminologyTargetMetadata } from './utils/sensitive-logging-metadata.js';
+import type { ValueSetCache } from './validators/valueset-cache.js';
+import { versionedCacheKey } from './validators/valueset-package-utils.js';
 
 type ValueSetLoader = (url: string) => Promise<unknown>;
+type FhirVersion = 'R4' | 'R5' | 'R6';
+
+const unresolvedQuestionnaireValueSets = new WeakMap<object, Set<string>>();
+
+export function markQuestionnaireValueSetUnresolved(cache: object, url: string): void {
+  let set = unresolvedQuestionnaireValueSets.get(cache);
+  if (!set) {
+    set = new Set<string>();
+    unresolvedQuestionnaireValueSets.set(cache, set);
+  }
+  set.add(url);
+}
+
+export function isQuestionnaireValueSetUnresolved(cache: object, url: string): boolean {
+  return unresolvedQuestionnaireValueSets.get(cache)?.has(url) ?? false;
+}
+
+export function clearUnresolvedQuestionnaireValueSets(cache: object): void {
+  unresolvedQuestionnaireValueSets.delete(cache);
+}
 
 export function collectQuestionnaireAnswerValueSets(
   questionnaire: unknown,
@@ -28,6 +50,15 @@ export function collectQuestionnaireAnswerValueSets(
       ) {
         urls.add(candidate.answerValueSet);
       }
+      if (Array.isArray(candidate.extension)) {
+        for (const rawExt of candidate.extension) {
+          const ext = asRecord(rawExt);
+          if (ext?.url !== 'http://hl7.org/fhir/StructureDefinition/questionnaire-unitValueSet') continue;
+          const unitVs = typeof ext.valueCanonical === 'string' ? ext.valueCanonical
+            : (typeof ext.valueUri === 'string' ? ext.valueUri : undefined);
+          if (unitVs && unitVs.length > 0) urls.add(unitVs);
+        }
+      }
       pending.push(candidate.item);
     }
   }
@@ -38,6 +69,8 @@ export function collectQuestionnaireAnswerValueSets(
 export async function prewarmQuestionnaireAnswerValueSets(
   questionnaire: unknown,
   loadValueSet: ValueSetLoader,
+  cache?: ValueSetCache,
+  fhirVersion?: FhirVersion,
 ): Promise<void> {
   for (const url of collectQuestionnaireAnswerValueSets(questionnaire)) {
     try {
@@ -51,6 +84,32 @@ export async function prewarmQuestionnaireAnswerValueSets(
         },
       );
     }
+    if (cache && !url.startsWith('#')) {
+      recordPrewarmResolutionStatus(cache, url, fhirVersion);
+    }
+  }
+}
+
+function recordPrewarmResolutionStatus(
+  cache: ValueSetCache,
+  url: string,
+  fhirVersion?: FhirVersion,
+): void {
+  const [baseUrl, requestedVersion] = url.split('|');
+  const resolved = cache.sourceContexts.run(fhirVersion, () => {
+    const scopedKey = versionedCacheKey(baseUrl, requestedVersion || undefined, fhirVersion);
+    return Boolean(
+      cache.getExpandedCodesForMembership(url)?.size
+      || cache.getExpandedCodesForMembership(baseUrl)?.size
+      || cache.getValueSetFile(scopedKey)
+      || cache.getValueSetFile(url)
+      || cache.getValueSetFile(baseUrl),
+    );
+  });
+  if (resolved) {
+    unresolvedQuestionnaireValueSets.get(cache)?.delete(url);
+  } else {
+    markQuestionnaireValueSetUnresolved(cache, url);
   }
 }
 

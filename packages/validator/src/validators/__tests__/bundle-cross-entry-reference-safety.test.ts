@@ -124,3 +124,58 @@ describe('closed bundle anchors', () => {
     }));
   });
 });
+
+describe('open bundle reference policy warnings', () => {
+  it('warns when a relative reference matches an entry by type/id but source fullUrl is non-RESTful', () => {
+    const collectionBundle = {
+      resourceType: 'Bundle',
+      type: 'collection',
+      entry: [
+        {
+          fullUrl: 'urn:uuid:9ce2a97b-5cab-4986-814f-4734016e6084',
+          resource: {
+            resourceType: 'List',
+            id: 'list-1',
+            subject: { reference: 'Patient/example' },
+            source: { reference: 'Practitioner/pract-1' },
+          },
+        },
+        {
+          fullUrl: 'http://hl7.org/fhir/test/Patient/example',
+          resource: {
+            resourceType: 'Patient',
+            id: 'example',
+            generalPractitioner: [{ reference: 'Practitioner/pract-1' }],
+          },
+        },
+        {
+          fullUrl: 'uin:uuid:cd7f9309-2530-4adf-9b94-e44548361e8a',
+          resource: {
+            resourceType: 'Patient',
+            id: 'example1',
+            generalPractitioner: [{ reference: 'Practitioner/pract-1' }],
+          },
+        },
+        {
+          fullUrl: 'urn:uuid:4e5aa5f2-dd58-47b0-83c8-6bea38669e67',
+          resource: {
+            resourceType: 'Practitioner',
+            id: 'pract-1',
+          },
+        },
+      ],
+    };
+
+    const issues = validateBundleCrossEntryReferences(collectionBundle, 'collection');
+    const mismatches = issues.filter(i => i.code === 'bundle-cross-entry-fullurl-mismatch');
+
+    expect(mismatches.map(i => [i.severity, i.path])).toEqual([
+      ['warning', 'Bundle.entry[0].resource.subject'],
+      ['warning', 'Bundle.entry[0].resource.source'],
+      ['warning', 'Bundle.entry[1].resource.generalPractitioner[0]'],
+      ['warning', 'Bundle.entry[2].resource.generalPractitioner[0]'],
+    ]);
+    expect(mismatches[0].message).toContain('is not a RESTful URL');
+    expect(mismatches[3].message).toContain("('uin:uuid:cd7f9309-2530-4adf-9b94-e44548361e8a') is not a RESTful URL");
+  });
+});
