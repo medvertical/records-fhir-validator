@@ -28,8 +28,8 @@ interface DefinitionView {
 }
 const views = new WeakMap<StructureDefinition, DefinitionView>();
 const leases = new WeakMap<StructureDefinition, object>();
-const MAX_RETAINED_BYTES = 16 * 1024 * 1024;
-const MAX_DEFINITIONS = 64;
+const MAX_RETAINED_BYTES = 48 * 1024 * 1024;
+const MAX_DEFINITIONS = 256;
 
 /** Only owned immutable children can avoid another complete metadata traversal. */
 export function preparedProfileDefinitionKey(profile: StructureDefinition): string | undefined {
@@ -136,14 +136,14 @@ export function copyPreparedProfileDefinition(profile: StructureDefinition, basi
     copyProfilePackageProvenance(profile, copy);
     return copy;
   }
-  const { copy, originalRefs, copiedRefs } = copyReferenceDeclarations(profile);
+  const { copy, originalRefs, copiedRefs, replacedElements } = copyReferenceDeclarations(profile);
   copyProfilePackageProvenance(profile, copy);
   for (let i = 0; i < originalRefs.length; i++) {
     copyElementTypeProfileSource(originalRefs[i], copiedRefs[i], copySource);
     copyElementTypeTargetProfileSource(originalRefs[i], copiedRefs[i], copySource);
   }
   copyPreparedProfileRules(profile, copy);
-  shareCompiledProfilePlan(profile, copy);
+  shareCompiledProfilePlan(profile, copy, replacedElements);
   remember(copy, view.bodyHash, view.bytes, copiedRefs);
   if (basis) leases.set(copy, basis);
   return copy;
@@ -250,10 +250,12 @@ function copyReferenceDeclarations(profile: StructureDefinition): {
   copy: StructureDefinition;
   originalRefs: ElementType[];
   copiedRefs: ElementType[];
+  replacedElements: Map<ElementDefinition, ElementDefinition>;
 } {
   const copy = { ...profile };
   const originalRefs: ElementType[] = [];
   const copiedRefs: ElementType[] = [];
+  const replacedElements = new Map<ElementDefinition, ElementDefinition>();
   for (const section of ['snapshot', 'differential'] as const) {
     const sectionElements = profile[section]?.element;
     if (!sectionElements) continue;
@@ -270,14 +272,16 @@ function copyReferenceDeclarations(profile: StructureDefinition): {
         return Object.freeze(typeCopy);
       }) };
       Object.freeze(elementCopy.type);
-      elements[i] = Object.freeze(elementCopy);
+      const frozenElementCopy = Object.freeze(elementCopy);
+      elements[i] = frozenElementCopy;
+      replacedElements.set(element, frozenElementCopy);
     }
     if (elements) {
       Object.freeze(elements);
       copy[section] = Object.freeze({ ...profile[section], element: elements });
     }
   }
-  return { copy, originalRefs, copiedRefs };
+  return { copy, originalRefs, copiedRefs, replacedElements };
 }
 
 function freezeDefinition(value: unknown, visited = new WeakSet<object>()): void {

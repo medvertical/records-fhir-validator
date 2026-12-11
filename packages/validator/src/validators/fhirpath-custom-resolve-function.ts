@@ -87,19 +87,42 @@ export function resolveWithHost(reference: string, resolver: ReferenceResolver):
   return resolved;
 }
 
+interface BundleEntryLookupCache {
+  entries: readonly unknown[];
+  length: number;
+  byFullUrl: Map<string, unknown>;
+  byTypeId: Map<string, unknown>;
+}
+
+const bundleEntryLookupCache = new WeakMap<object, BundleEntryLookupCache>();
+
+function getBundleEntryLookup(bundle: Record<string, unknown>, entries: readonly unknown[]): BundleEntryLookupCache {
+  const cached = bundleEntryLookupCache.get(bundle);
+  if (cached && cached.entries === entries && cached.length === entries.length) return cached;
+  const byFullUrl = new Map<string, unknown>();
+  const byTypeId = new Map<string, unknown>();
+  for (const entry of entries) {
+    if (!isObjectRecord(entry) || !isObjectRecord(entry.resource)) continue;
+    const resource = entry.resource;
+    if (typeof entry.fullUrl === 'string' && !byFullUrl.has(entry.fullUrl)) {
+      byFullUrl.set(entry.fullUrl, resource);
+    }
+    if (typeof resource.resourceType === 'string' && typeof resource.id === 'string') {
+      const key = `${resource.resourceType}/${resource.id}`;
+      if (!byTypeId.has(key)) byTypeId.set(key, resource);
+    }
+  }
+  const built: BundleEntryLookupCache = { entries, length: entries.length, byFullUrl, byTypeId };
+  bundleEntryLookupCache.set(bundle, built);
+  return built;
+}
+
 function bundleEntryResource(bundle: unknown, rawReference: string, normalizedReference: string | null): unknown {
   if (!isObjectRecord(bundle) || !Array.isArray(bundle.entry)) return undefined;
-  for (const entry of bundle.entry) {
-    if (!isObjectRecord(entry) || !isObjectRecord(entry.resource)) continue;
-    if (entry.fullUrl === rawReference) return entry.resource;
-    const resource = entry.resource;
-    if (
-      typeof resource.resourceType === 'string'
-      && typeof resource.id === 'string'
-      && normalizedReference === `${resource.resourceType}/${resource.id}`
-    ) return resource;
-  }
-  return undefined;
+  const lookup = getBundleEntryLookup(bundle, bundle.entry);
+  const byFullUrl = lookup.byFullUrl.get(rawReference);
+  if (byFullUrl !== undefined) return byFullUrl;
+  return normalizedReference ? lookup.byTypeId.get(normalizedReference) : undefined;
 }
 
 function absoluteReferenceStub(rawReference: string, normalizedReference: string | null): unknown {

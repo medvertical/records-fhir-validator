@@ -4,6 +4,7 @@ import { logger } from '../../logger';
 import type { ValidationIssue } from '@records-fhir/validation-types';
 
 const issue = (message: string): ValidationIssue => ({
+  aspect: 'structural',
   severity: 'error',
   code: 'test-code',
   message,

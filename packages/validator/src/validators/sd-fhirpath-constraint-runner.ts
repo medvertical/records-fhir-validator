@@ -71,7 +71,11 @@ export class SDFHIRPathConstraintRunner {
         continue;
       }
 
+      const isSliced = Boolean(matched.element?.sliceName || matched.element?.id?.includes(':'));
       for (const constraint of matched.element.constraint || []) {
+        if (!isSliced && !InvariantRegistry.isSpecialised(constraint.key)) {
+          evaluationScope.evaluatedConstraints?.add(constraint);
+        }
         const constraintIssues = await this.constraintEvaluator.evaluateMatchedConstraint(
           matched,
           constraint,
@@ -82,6 +86,9 @@ export class SDFHIRPathConstraintRunner {
     }
 
     for (const collected of this.constraintCollector.collect(structureDef).rootConstraints) {
+      if (!InvariantRegistry.isSpecialised(collected.constraint.key)) {
+        evaluationScope.evaluatedConstraints?.add(collected.constraint);
+      }
       const constraintIssues = await this.constraintEvaluator.evaluateCollectedConstraint(
         collected,
         evaluationScope,

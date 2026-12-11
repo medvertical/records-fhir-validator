@@ -1,5 +1,8 @@
 /** Stable internal surface for dedupe key, path, terminology, and reference helpers. */
-export { getDetailsRecord, getIssuePath } from './validation-issue-dedupe-common.js';
+import type { ValidationIssue } from '@records-fhir/validation-types';
+import { getDetailsRecord, getIssuePath } from './validation-issue-dedupe-common.js';
+
+export { getDetailsRecord, getIssuePath };
 export {
   getInvalidProfileCanonicalValue,
   getInvalidQuestionnaireCanonicalReferenceKey,
@@ -15,11 +18,6 @@ export {
   normalizeRequiredElementPath,
 } from './validation-issue-dedupe-path-utils.js';
 export {
-  getBundleReferenceIssueKey,
-  getIssueReferenceValue,
-  normalizeBundleRequestPath,
-} from './validation-issue-dedupe-reference-utils.js';
-export {
   compareDisplayMismatchSpecificity,
   compareInvalidUriSpecificity,
   compareTerminologyCodeInvalidSpecificity,
@@ -27,3 +25,25 @@ export {
   getTerminologyCodeInvalidKey,
   getTerminologyDisplayMismatchKey,
 } from './validation-issue-dedupe-terminology-utils.js';
+
+export function getIssueReferenceValue(issue: ValidationIssue): string | null {
+  const reference = getDetailsRecord(issue)?.reference;
+  return typeof reference === 'string' && reference.trim().length > 0
+    ? reference.trim().toLowerCase()
+    : null;
+}
+
+export function getBundleReferenceIssueKey(issue: ValidationIssue): string | null {
+  const reference = getIssueReferenceValue(issue);
+  if (!reference) return null;
+  const entryIndex = (getIssuePath(issue) || issue.path || '').match(/Bundle\.entry\[(\d+)\]/i)?.[1];
+  return entryIndex ? `${entryIndex}:${reference}` : null;
+}
+
+export function normalizeBundleRequestPath(issue: ValidationIssue): string {
+  return getIssuePath(issue)
+    .trim()
+    .toLowerCase()
+    .replace(/^bundle\./, '')
+    .replace(/\.$/, '');
+}

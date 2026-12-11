@@ -3,6 +3,7 @@ import { applyAdvisorRules, convertGematikRules, type AdvisorRule } from '../adv
 import type { ValidationIssue } from '@records-fhir/validation-types';
 
 const issue = (overrides: Partial<ValidationIssue> = {}): ValidationIssue => ({
+  aspect: 'structural',
   severity: 'error',
   code: 'test-code',
   message: 'Test message',

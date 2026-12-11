@@ -2,7 +2,7 @@ import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
 import { gzipSync } from 'zlib';
-import * as tarStream from 'tar-stream';
+import tarStream from 'tar-stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PackageDownloader } from './package-downloader';
 
@@ -542,7 +542,11 @@ function packageDownloaderForArchive(cacheRoot: string, archive: Buffer): Packag
 }
 
 async function createArchive(entries: Array<{ name: string; content: string }>): Promise<Buffer> {
-  const pack = tarStream.pack();
+  interface TarPackStream extends NodeJS.ReadableStream {
+    entry(header: { name: string }, content: string): void;
+    finalize(): void;
+  }
+  const pack = (tarStream as unknown as { pack(): TarPackStream }).pack();
   const chunks: Buffer[] = [];
   const complete = new Promise<Buffer>((resolve, reject) => {
     pack.on('data', (chunk: Buffer) => chunks.push(chunk));

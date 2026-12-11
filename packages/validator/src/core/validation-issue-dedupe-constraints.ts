@@ -3,7 +3,7 @@ import { normalizeChoiceTypePath } from './choice-type-path.js';
 import {
   isIndexedBundleEntryResourcePath,
   normalizeIndexedBundleEntryResourcePath,
-} from './validation-issue-dedupe-bundle-path-utils.js';
+} from './validation-issue-dedupe-common.js';
 
 export function isBundleDuplicateFullUrlIssue(issue: ValidationIssue): boolean {
   return issue.code === 'reference-bundle-duplicate-fullurl' ||

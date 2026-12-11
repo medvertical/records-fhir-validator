@@ -71,6 +71,7 @@ export class VerifiedLocalProfileCache {
   async get(
     key: string,
     onStale?: (packageDirectory: string) => void,
+    options?: { copy?: boolean },
   ): Promise<LocalProfileMatch | null> {
     const entry = this.entries.get(key);
     if (!entry) return null;
@@ -92,12 +93,12 @@ export class VerifiedLocalProfileCache {
         return null;
       }
     }
-    const copy = copyPreparedProfileDefinition(entry.sd);
-    if (!lookupProfilePackageProvenance(copy)) {
-      recordProfilePackageProvenance(copy, entry.packageName, entry.packageDirectory);
+    const sd = options?.copy === false ? entry.sd : copyPreparedProfileDefinition(entry.sd);
+    if (!lookupProfilePackageProvenance(sd)) {
+      recordProfilePackageProvenance(sd, entry.packageName, entry.packageDirectory);
     }
     return {
-      sd: copy,
+      sd,
       packageName: entry.packageName,
       packageDirectory: entry.packageDirectory,
       filename: entry.filename,
@@ -164,9 +165,9 @@ export async function resolveCachedLocalProfile(
   search: () => Promise<LocalProfileMatch | null>,
   onStalePackageDirectory?: (packageDirectory: string) => void,
 ): Promise<StructureDefinition | null> {
-  const resolveMatch = async (): Promise<LocalProfileMatch | null> => {
-    const match = await verifiedCache.runSingleFlight(localKey, async () => {
-      const cached = await verifiedCache.get(localKey, onStalePackageDirectory);
+  const resolveRawMatch = async (): Promise<LocalProfileMatch | null> => {
+    return verifiedCache.runSingleFlight(localKey, async () => {
+      const cached = await verifiedCache.get(localKey, onStalePackageDirectory, { copy: false });
       if (cached) return cached;
       const loaded = await search();
       if (loaded?.sha256) {
@@ -175,17 +176,17 @@ export async function resolveCachedLocalProfile(
       }
       return loaded;
     });
+  };
+
+  if (!isPackageCatalogPreparationActive()) {
+    const match = await resolveRawMatch();
     if (!match) return null;
-    if (!isPreparedProfileDefinition(match.sd)) return match;
+    if (!isPreparedProfileDefinition(match.sd)) return match.sd;
     const copy = copyPreparedProfileDefinition(match.sd);
     if (!lookupProfilePackageProvenance(copy)) {
       recordProfilePackageProvenance(copy, match.packageName, match.packageDirectory);
     }
-    return { ...match, sd: copy };
-  };
-
-  if (!isPackageCatalogPreparationActive()) {
-    return (await resolveMatch())?.sd ?? null;
+    return copy;
   }
 
   const prepKey = `local-cache:${localKey}`;
@@ -193,7 +194,7 @@ export async function resolveCachedLocalProfile(
   const entry = await preparedPackageCatalog(
     prepKey,
     async () => {
-      resolvedMatch = await resolveMatch();
+      resolvedMatch = await resolveRawMatch();
       if (!resolvedMatch?.sha256) return resolvedMatch;
       return {
         ...resolvedMatch,

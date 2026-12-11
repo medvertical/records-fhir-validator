@@ -273,9 +273,21 @@ function findCompositionInBundle(bundle: FhirRecord): FhirRecord | undefined {
   return undefined;
 }
 
+interface CachedDocumentBundleIndex {
+  entries: readonly unknown[];
+  length: number;
+  index: Map<string, FhirRecord>;
+}
+
+const documentBundleIndexCache = new WeakMap<FhirRecord, CachedDocumentBundleIndex>();
+
 function indexBundleEntries(bundle: FhirRecord): Map<string, FhirRecord> {
-  const map = new Map<string, FhirRecord>();
   const entries = Array.isArray(bundle.entry) ? bundle.entry : [];
+  const cached = documentBundleIndexCache.get(bundle);
+  if (cached && cached.entries === entries && cached.length === entries.length) {
+    return cached.index;
+  }
+  const map = new Map<string, FhirRecord>();
   for (const rawEntry of entries) {
     const entry = toRecord(rawEntry);
     const res = toRecord(entry?.resource);
@@ -288,6 +300,7 @@ function indexBundleEntries(bundle: FhirRecord): Map<string, FhirRecord> {
       map.set(`urn:uuid:${res.id}`, res);
     }
   }
+  documentBundleIndexCache.set(bundle, { entries, length: entries.length, index: map });
   return map;
 }
 

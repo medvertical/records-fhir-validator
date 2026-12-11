@@ -43,8 +43,8 @@ export interface CanonicalVersionLookupOptions {
 
 export class CanonicalPinStore {
   private readonly storeManifests = new BoundedLruCache<string, CachedStoreManifests>(16);
-  private readonly canonicalVersions = new BoundedLruCache<string, CachedCanonicalVersions>(128);
-  private readonly scannedCanonicalVersions = new BoundedLruCache<string, CachedCanonicalVersions>(64);
+  private readonly canonicalVersions = new BoundedLruCache<string, CachedCanonicalVersions>(1024);
+  private readonly scannedCanonicalVersions = new BoundedLruCache<string, CachedCanonicalVersions>(1024);
 
   /** Installed package manifests across the given stores, in store order. */
   async listInstalledManifests(storeDirs: readonly string[]): Promise<InstalledPackageManifest[]> {

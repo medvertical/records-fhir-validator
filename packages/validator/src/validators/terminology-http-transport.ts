@@ -136,13 +136,13 @@ async function executeFetchRequest<T>(
   const url = appendQueryParams(rawUrl, config?.params);
   const headers = normalizeHeaders(config?.headers);
   const body = method === 'POST' ? serializeBody(data, headers) : undefined;
-  const redirect: RequestRedirect = config?.maxRedirects === 0 ? 'manual' : 'follow';
+  const redirect: NonNullable<RequestInit['redirect']> = config?.maxRedirects === 0 ? 'manual' : 'follow';
   const signal = buildAbortSignal(config);
 
   const response = await fetch(url, {
     method,
     headers,
-    ...(body !== undefined ? { body: body as BodyInit } : {}),
+    ...(body !== undefined ? { body: body as RequestInit['body'] } : {}),
     redirect,
     ...(signal ? { signal } : {}),
   });

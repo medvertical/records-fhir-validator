@@ -5,6 +5,7 @@ import {
   deriveChoiceTypeFromConcretePath,
   prepareElementContext,
   resolveChoiceTypeCast,
+  typeChoiceContext,
 } from '../sd-fhirpath-choice-utils';
 
 describe('SD FHIRPath choice utilities', () => {
@@ -74,6 +75,19 @@ describe('SD FHIRPath choice utilities', () => {
     const assert = { direction: 'response', responseCode: '200' };
     expect(prepareElementContext(assert, 'response.count()', choiceElementsAt('TestScript.test[0].action[1].assert', 'R4')))
       .toEqual(assert);
+  });
+
+  it('types BackboneElement choice contexts by model definition path for is/as checks', () => {
+    const prediction = { probabilityDecimal: 101.0 };
+    expect(typeChoiceContext(
+      prediction,
+      '(probability.exists() and (probability is decimal)) implies ((probability as decimal) <= 100)',
+      'RiskAssessment.prediction[0]',
+      'R4',
+    )).toEqual({
+      resourceType: 'RiskAssessment.prediction',
+      probabilityDecimal: 101.0,
+    });
   });
 });
 

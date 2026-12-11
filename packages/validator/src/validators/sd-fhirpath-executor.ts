@@ -46,6 +46,8 @@ export interface SDFHIRPathContext {
     /** Conformance to the profiles conformsTo() names, established beforehand. */
     profileConformance?: ProfileConformanceLookup;
     referenceResolver?: ReferenceResolver | null;
+    /** Optional sink populated with every unsliced constraint evaluated by this pass. */
+    evaluatedConstraints?: Set<Constraint>;
 }
 
 export class SDFHIRPathExecutor {
@@ -115,6 +117,7 @@ export class SDFHIRPathExecutor {
             userInvocationTable,
             referenceResolver: context.referenceResolver,
             decimalInput,
+            evaluatedConstraints: context.evaluatedConstraints,
         };
 
         const matchResult = sameRoot && plan && !plan.parents.size
@@ -144,27 +147,49 @@ export class SDFHIRPathExecutor {
     }
 }
 
+const plainValidationInputCache = new WeakMap<object, boolean>();
+
 /** Selective walks assume inert JSON; accessors, proxies, and class instances keep full traversal. */
 function isPlainValidationInput(root: unknown): boolean {
+    if (root === null || typeof root === 'string' || typeof root === 'boolean' || typeof root === 'number') return true;
+    if (typeof root !== 'object' || isProxy(root)) return false;
+    const cached = plainValidationInputCache.get(root);
+    if (cached !== undefined) return cached;
     const queue = [root];
     const seen = new WeakSet<object>();
     while (queue.length > 0) {
         const value = queue.pop();
         if (value === null || typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number') continue;
-        if (typeof value !== 'object' || isProxy(value) || seen.has(value)) return false;
+        if (typeof value !== 'object' || isProxy(value) || seen.has(value)) {
+            plainValidationInputCache.set(root, false);
+            return false;
+        }
         seen.add(value);
         const array = Array.isArray(value);
         const prototype = Object.getPrototypeOf(value);
-        if (array ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null) return false;
+        if (array ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null) {
+            plainValidationInputCache.set(root, false);
+            return false;
+        }
         const keys = Reflect.ownKeys(value);
-        if (array && keys.length !== value.length + 1) return false;
+        if (array && keys.length !== value.length + 1) {
+            plainValidationInputCache.set(root, false);
+            return false;
+        }
         for (const key of keys) {
             if (array && key === 'length') continue;
-            if (typeof key !== 'string' || (array && !/^(0|[1-9]\d*)$/.test(key))) return false;
+            if (typeof key !== 'string' || (array && !/^(0|[1-9]\d*)$/.test(key))) {
+                plainValidationInputCache.set(root, false);
+                return false;
+            }
             const property = Object.getOwnPropertyDescriptor(value, key);
-            if (!property || !property.enumerable || !('value' in property)) return false;
+            if (!property || !property.enumerable || !('value' in property)) {
+                plainValidationInputCache.set(root, false);
+                return false;
+            }
             queue.push(property.value);
         }
     }
+    plainValidationInputCache.set(root, true);
     return true;
 }

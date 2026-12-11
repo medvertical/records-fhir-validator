@@ -2,7 +2,14 @@ import { logger } from '../logger.js';
 import { normalizeLegacySnapshotSliceChildren } from './legacy-snapshot-slice-identity.js';
 import type { Constraint, ElementDefinition, StructureDefinition } from './structure-definition-types.js';
 import { profileCanonicalMetadata } from '../utils/sensitive-logging-metadata.js';
-import { transformedPreparedProfileDefinition } from './prepared-profile-definitions.js';
+import {
+  isPreparedProfileDefinition,
+  preparedProfileBasis,
+  sealPreparedProfileDefinition,
+  transformedPreparedProfileDefinition,
+} from './prepared-profile-definitions.js';
+
+const sanitizedSealedProfiles = new WeakMap<StructureDefinition, StructureDefinition>();
 
 const VITAL_SIGNS_PROFILE = 'http://hl7.org/fhir/StructureDefinition/vitalsigns';
 const R4_VITAL_SIGNS_UNITS_VALUESET = 'http://hl7.org/fhir/ValueSet/ucum-vitals-common|4.0.1';
@@ -22,6 +29,11 @@ function isVitalSignsProfileFamily(sd: StructureDefinition): boolean {
 
 export function sanitizeProfile(sd: StructureDefinition): StructureDefinition {
   if (!sd || !sd.snapshot || !sd.snapshot.element) return sd;
+  const cacheableSealed = isPreparedProfileDefinition(sd) && Object.isFrozen(sd) && preparedProfileBasis(sd) === undefined;
+  if (cacheableSealed) {
+    const cached = sanitizedSealedProfiles.get(sd);
+    if (cached) return cached;
+  }
   const original = sd;
 
   const elements = normalizeLegacySnapshotSliceChildren(sd.snapshot.element, sd.type);
@@ -42,7 +54,12 @@ export function sanitizeProfile(sd: StructureDefinition): StructureDefinition {
     );
   }
 
-  return transformedPreparedProfileDefinition(original, sd);
+  const transformed = transformedPreparedProfileDefinition(original, sd);
+  const result = cacheableSealed && isPreparedProfileDefinition(transformed) && !Object.isFrozen(transformed)
+    ? sealPreparedProfileDefinition(transformed, preparedProfileBasis(transformed))
+    : transformed;
+  if (cacheableSealed) sanitizedSealedProfiles.set(original, result);
+  return result;
 }
 
 function patchedExpression(constraint: Constraint, vitalSigns: boolean): string | undefined {

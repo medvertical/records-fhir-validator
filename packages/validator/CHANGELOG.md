@@ -8,6 +8,30 @@ The companion `@records-fhir/validation-types` and
 `@records-fhir/bundled-profiles` packages share this changelog when they
 ship together; package-only changes are noted under each release.
 
+## [0.15.0] — 2026-12-09
+
+Ships with `@records-fhir/validation-types` 0.5.0 (pre-`1.0` `NodeNext` build migration, `./fhir-schema` prototype removal, hot-path `SDLoader` & FHIRPath performance optimizations, reference-fetcher safety fixes, and settings contract consolidation).
+
+### Added
+
+- Export shared `custom-rule-applicability` normalization & evaluation helpers (`normalizeCustomRuleSelectedRelease`, `isCanonicalSelector`, `evaluateCustomRuleApplicability`) from `@records-fhir/validation-types`.
+
+### Changed
+
+- **Pure `NodeNext` ESM build:** Migrated `@records-fhir/validator` to `NodeNext` / `ES2024` / `types: ["node"]`, removing DOM-global leakage and post-build ESM specifier rewriting.
+- **Hot-path caching & single-pass FHIRPath:** Cached core-package-pinned `StructureDefinition`s under pin-scoped keys, preserved `CompiledProfilePlan` across `copyReferenceDeclarations`, memoized immutable `SDLoader` policy snapshots per `policyRevision`, eliminated duplicate `SDFHIRPathExecutor` + `ConstraintValidationPipeline` passes, memoized `isPlainValidationInput` and Bundle entry lookup indexes in `WeakMap`s, and precompiled `DeepProfileValidator` constraints per plan.
+- **Unified Two-Phase Terminology defaults** (`enabled: true, mode: 'enforce', logMismatches: false`) across standalone OSS defaults and Records platform defaults.
+- **Settings contract consolidation:** Derived TypeScript settings types in `@records-fhir/validation-types` via `z.infer` and mapped retired `'schema'` structural engine values to `'records'`.
+
+### Fixed
+
+- Refused local unversioned fallback for external absolute/canonical URLs and `_history/<vid>` references in `createReferenceResourceFetcher`, normalized cache keys, reused `defaultExtractor` in `parseReference()`, and added a 32 MiB byte ceiling alongside the 5,000-entry cap.
+- Wired `core.sdFHIRPathExecutor` into `ProfileExecutor` and threaded `fhirClient` + session reference fetcher through single-resource `RecordsValidator.validate()`.
+
+### Removed
+
+- **Breaking:** Relocated the frozen `@experimental` `./fhir-schema` prototype out of `@records-fhir/validator` exports ahead of `1.0.0`.
+
 ## [0.14.0] — 2026-12-07
 
 Ships with `@records-fhir/validation-types` 0.4.0 (WP-REC-75 pre-`1.0` public API & embedder SPI sharpening, native `fetch` transports, SARIF/source-location DX, performance & terminology batching, and 41+ HL7 R4/R5 conformance fixes).

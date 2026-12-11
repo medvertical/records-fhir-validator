@@ -14,7 +14,7 @@ import { getEffectiveRuleId } from './validation-issue-dedupe-profile-signals.js
 import {
   hasBundleEntryResourceIdentity,
   isIndexedBundleEntryResourcePath,
-} from './validation-issue-dedupe-bundle-path-utils.js';
+} from './validation-issue-dedupe-common.js';
 
 const SEVERITY_RANK: Record<string, number> = { information: 0, info: 0, warning: 1, error: 2, fatal: 3 };
 

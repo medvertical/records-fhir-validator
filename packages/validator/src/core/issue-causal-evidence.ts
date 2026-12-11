@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { stableStringify, type ValidationIssue } from '@records-fhir/validation-types';
 import type { StructureDefinition } from './structure-definition-types.js';
 import { profileDefinitionSourceKey } from './profile-reference-authority.js';
+import { isPreparedProfileDefinition } from './prepared-profile-definitions.js';
 
 export interface IssueCauseWitness {
   assertionId: string;
@@ -26,8 +27,21 @@ export interface IssueCausalEvidence extends IssueCauseWitness {
 }
 
 const projectedSubjects = new WeakMap<object, string>();
+const frozenProfileDigests = new WeakMap<StructureDefinition, string>();
 const pendingDependencies = new WeakMap<IssueCausalDependency, { issues: ValidationIssue[]; eligible: boolean }>();
 const digest = (value: unknown): string => createHash('sha256').update(stableStringify(value)).digest('hex');
+
+function profileDigest(profile: StructureDefinition): string {
+  if (isPreparedProfileDefinition(profile) && Object.isFrozen(profile)) {
+    let cached = frozenProfileDigests.get(profile);
+    if (!cached) {
+      cached = digest(profile);
+      frozenProfileDigests.set(profile, cached);
+    }
+    return cached;
+  }
+  return digest(profile);
+}
 
 /** A target-profile alternative changes the asserted profile, not the captured source content. */
 export function copyCausalResourceSubject(source: Record<string, unknown>, projected: Record<string, unknown>): void {
@@ -37,7 +51,7 @@ export function copyCausalResourceSubject(source: Record<string, unknown>, proje
 export function issueCausalBasis(resource: unknown, profile: StructureDefinition, fhirVersion: string, settings?: unknown) {
   const subjectSha256 = resource && typeof resource === 'object' ? projectedSubjects.get(resource) ?? digest(resource) : digest(resource);
   return { subjectSha256, basisSha256: digest([fhirVersion, profile.url, profile.version ?? null,
-    profileDefinitionSourceKey(profile) ?? digest(profile), settings ?? null]) };
+    profileDefinitionSourceKey(profile) ?? profileDigest(profile), settings ?? null]) };
 }
 
 /** Fingerprints carry evidence identity only; clinical values never enter the serialized receipt. */

@@ -4,12 +4,10 @@ import {
   getDetailsRecord,
   getIssuePath,
   getIssueResourceType,
-} from './validation-issue-dedupe-common.js';
-import {
   hasBundleEntryResourceIdentity,
   isIndexedBundleEntryResourcePath,
   normalizeIndexedBundleEntryResourcePath,
-} from './validation-issue-dedupe-bundle-path-utils.js';
+} from './validation-issue-dedupe-common.js';
 
 export function getTerminologyDisplayMismatchKey(issue: ValidationIssue): string | null {
   if (issue.code !== 'terminology-display-mismatch') return null;

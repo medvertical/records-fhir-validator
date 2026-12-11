@@ -144,7 +144,7 @@ describe('streaming NDJSON validation', () => {
       const id = (resource as { id?: string }).id ?? '';
       seenIds.push(id);
       return id === 'pat-2'
-        ? [{ severity: 'warning', code: 'demo-warning', message: 'Check patient 2', path: 'Patient.id' }]
+        ? [{ aspect: 'structural' as const, severity: 'warning' as const, code: 'demo-warning', message: 'Check patient 2', path: 'Patient.id' }]
         : [];
     });
 

@@ -186,3 +186,13 @@ export {
   terminologyBindingEvidenceKey, type TerminologyBindingEvidence, type TerminologyBindingEvidenceOrigin,
   type TerminologyBindingOutcome, type TerminologyBindingStrength, type TerminologyEditionEvidenceState,
 } from './terminology-binding-evidence.js';
+export {
+  evaluateCustomRuleApplicability,
+  isCanonicalSelector,
+  isCustomRuleReleaseModelCoherent,
+  normalizeCustomRuleSelectedRelease,
+  type CustomRuleApplicabilityBasis,
+  type CustomRuleApplicabilityReason,
+  type CustomRuleApplicabilityResult,
+  type CustomRuleSelectedRelease,
+} from './custom-rule-applicability.js';

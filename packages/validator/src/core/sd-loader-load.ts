@@ -15,6 +15,7 @@ import type { StructureDefinition } from './structure-definition-types.js';
 import type { ProfileSourcesConfig, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import type { ProfileSourceContext } from '../persistence/index.js';
 import { loadFromLocalCache, needsPreparationBasisRefresh } from './sd-loader-filesystem.js';
+import { isPackageCatalogPreparationActive } from './package-catalog-preparation.js';
 import { loadExampleFolderProfile } from './sd-loader-example-profiles.js';
 import { checkDatabaseCache } from './sd-loader-db-cache.js';
 import { attemptAutoDownload, isPublicProfile, type AutoDownloadState } from './sd-loader-auto-download.js';
@@ -28,6 +29,8 @@ import { sanitizeProfile } from './sd-loader-profile-sanitizer.js';
 import { FHIR_TYPE_TABLE_R4, FHIR_TYPE_TABLE_R5, FHIR_TYPE_TABLE_R6 } from '../input/fhir-type-table.generated.js';
 import { validationFailureMetadata } from '../utils/validation-execution-failure.js';
 import type { PackageProfileIndexCache } from './sd-loader-package-profile-index.js';
+import type { BoundedLruCache } from '../cache/bounded-lru-cache.js';
+import { clearMissingProfile, isRecentlyMissingProfile, recordMissingProfile } from './sd-loader-missing-cache.js';
 import { profileCanonicalMetadata } from '../utils/sensitive-logging-metadata.js';
 import { ProfileReferenceUnavailableError } from './profile-reference-authority.js';
 import {
@@ -61,6 +64,7 @@ export interface LoadProfileContext {
   bypassScopedLookup?: boolean;
   externalProfileCacheKeys?: ReadonlySet<string>;
   autoDownloadState: AutoDownloadState;
+  missingProfileCache?: BoundedLruCache<string, number>;
   packageProfileIndexCache?: PackageProfileIndexCache;
 }
 
@@ -79,10 +83,7 @@ export async function loadProfile(
     // resolution, redirect to the versioned form. This makes runtime
     // resolution deterministic regardless of which packages are loaded.
     if (!urlMatchesRequestedFhirVersion(url, fhirVersion)) {
-      logger.debug('[SDLoader] Skipping FHIR-version-incompatible profile', {
-        ...profileCanonicalMetadata(url),
-        fhirVersion,
-      });
+      logger.debug('[SDLoader] Skipping FHIR-version-incompatible profile', { ...profileCanonicalMetadata(url), fhirVersion });
       return null;
     }
 
@@ -95,32 +96,43 @@ export async function loadProfile(
     // Use version-specific cache key to avoid R4/R5 confusion
     const cacheKey = cacheKeyForProfile(resolvedUrl, fhirVersion);
 
+    if (isRecentlyMissingProfile(ctx, cacheKey)) {
+      logger.debug('[SDLoader] Skipping recently missing profile', profileCanonicalMetadata(url));
+      return null;
+    }
+
     // For a tenant-scoped validation, non-core profiles must be resolved by
     // the embedder before any shared memory/DB/filesystem cache is consulted.
     // A null result intentionally stops here: globally installed but inactive
     // packages are not valid inputs for this organization.
-    const scopedProfile = await resolveScopedProfile(
-      ctx,
-      resolvedUrl,
-      fhirVersion,
-    );
+    const scopedProfile = await resolveScopedProfile(ctx, resolvedUrl, fhirVersion);
     if (scopedProfile !== undefined) {
-      if (!scopedProfile || !matchesRequest(scopedProfile)) return null;
-      const sanitized = sanitizeProfile(scopedProfile);
-      if (policyAllowsCaching(ctx)) {
-        ctx.cache.set(cacheKey, sanitized);
-        ctx.availableProfiles.add(resolvedUrl);
-      }
-      return sanitized;
+      if (!scopedProfile || !matchesRequest(scopedProfile)) { recordMissingProfile(ctx, cacheKey); return null; }
+      return cacheLoadedProfile(ctx, cacheKey, resolvedUrl, scopedProfile);
     }
 
-    // A release pin owns core definitions. A mutable host cache can contain a
-    // differently projected copy of the same version and must not replace it.
+    // A release pin owns core definitions. During prepared validation runs,
+    // cache under a pin-scoped key so repeated core lookups hit memory cache
+    // without colliding with mutable host entries; outside prepared runs,
+    // VerifiedLocalProfileCache serves hits while still detecting disk edits.
     const corePackage = ctx.selectedCorePackageId ?? `hl7.fhir.${fhirVersion.toLowerCase()}.core`;
-    if (ctx.packageVersionPins[corePackage] && lookupUrl.startsWith('http://hl7.org/fhir/StructureDefinition/')) {
+    const corePinVersion = ctx.packageVersionPins[corePackage];
+    if (corePinVersion && lookupUrl.startsWith('http://hl7.org/fhir/StructureDefinition/')) {
+      const corePinCacheKey = `${cacheKey}:core-pin:${corePackage}#${corePinVersion}`;
+      const usePinnedMemCache = policyAllowsCaching(ctx) && isPackageCatalogPreparationActive();
+      const cachedPinned = usePinnedMemCache ? ctx.cache.get(corePinCacheKey) : undefined;
+      if (cachedPinned && matchesRequest(cachedPinned)
+        && (!ctx.refreshHostProfile || ctx.externalProfileCacheKeys?.has(corePinCacheKey))) {
+        return await refreshCachedProfileIfNeeded(ctx, cachedPinned, corePinCacheKey, resolvedUrl, fhirVersion, matchesRequest);
+      }
+      if (cachedPinned && usePinnedMemCache) ctx.cache.delete(corePinCacheKey);
       const fixed = await loadFromLocalCache(resolvedUrl, ctx.packageSources, fhirVersion,
         ctx.packageVersionPins, ctx.packageProfileIndexCache, ctx.selectedCorePackageId);
-      if (fixed && matchesRequest(fixed)) return sanitizeProfile(fixed);
+      if (fixed && matchesRequest(fixed)) {
+        const sanitized = sanitizeProfile(fixed);
+        if (usePinnedMemCache) ctx.cache.set(corePinCacheKey, sanitized);
+        return sanitized;
+      }
       const type = lookupUrl.split('/').at(-1)?.split('|')[0] ?? '';
       if (ctx.profileSourceContext?.terminologySnapshotSha256 && Object.hasOwn(coreTypes[fhirVersion], type)) return null;
     }
@@ -136,11 +148,7 @@ export async function loadProfile(
     // or pack runtime bypasses scoped lookup, local package sources run first so
     // package provenance stays attached, falling back to ProfileSource if absent on disk.
     if (!ctx.bypassScopedLookup) {
-      const dbCachedProfile = await checkDatabaseCache(
-        resolvedUrl,
-        fhirVersion,
-        ctx.profileSourceContext,
-      );
+      const dbCachedProfile = await checkDatabaseCache(resolvedUrl, fhirVersion, ctx.profileSourceContext);
       if (dbCachedProfile && matchesRequest(dbCachedProfile)) {
         const sanitized = sanitizeProfile(dbCachedProfile);
         if (policyAllowsCaching(ctx)) {
@@ -155,15 +163,7 @@ export async function loadProfile(
     const knownLocalProfile = [url, lookupUrl, resolvedUrl].some(canonical => ctx.availableProfiles.has(canonical));
     const publicProfile = isPublicProfile(lookupUrl);
     if (!publicProfile && !knownLocalProfile && !ctx.lazyPackageLookup) {
-      if (!ctx.bypassScopedLookup) return null;
-      const fallbackProfile = await checkDatabaseCache(resolvedUrl, fhirVersion, ctx.profileSourceContext);
-      if (!fallbackProfile || !matchesRequest(fallbackProfile)) return null;
-      const sanitized = sanitizeProfile(fallbackProfile);
-      if (policyAllowsCaching(ctx)) {
-        ctx.cache.set(cacheKey, sanitized);
-        ctx.availableProfiles.add(resolvedUrl);
-      }
-      return sanitized;
+      return loadBypassDatabaseFallback(ctx, resolvedUrl, cacheKey, fhirVersion, matchesRequest);
     }
 
     // A legacy load may resolve failure as null; it cannot own a reference's completeness receipt.
@@ -182,26 +182,12 @@ export async function loadProfile(
 
     if (policyAllowsCaching(ctx)) ctx.profileLoadPromises.set(pendingKey, loadPromise);
     const loaded = await loadPromise;
-    if (loaded && matchesRequest(loaded)) return loaded;
-    if (ctx.bypassScopedLookup) {
-      const fallbackProfile = await checkDatabaseCache(resolvedUrl, fhirVersion, ctx.profileSourceContext);
-      if (fallbackProfile && matchesRequest(fallbackProfile)) {
-        const sanitized = sanitizeProfile(fallbackProfile);
-        if (policyAllowsCaching(ctx)) {
-          ctx.cache.set(cacheKey, sanitized);
-          ctx.availableProfiles.add(resolvedUrl);
-        }
-        return sanitized;
-      }
-    }
-    return null;
+    if (loaded && matchesRequest(loaded)) { clearMissingProfile(ctx, cacheKey); return loaded; }
+    return loadBypassDatabaseFallback(ctx, resolvedUrl, cacheKey, fhirVersion, matchesRequest);
 
   } catch (error: unknown) {
     if (ctx.retainUnavailableFailures && error instanceof ProfileReferenceUnavailableError) throw error;
-    logger.error(
-      '[SDLoader] Profile load failed',
-      validationFailureMetadata(error),
-    );
+    logger.error('[SDLoader] Profile load failed', validationFailureMetadata(error));
     return null;
   }
 }
@@ -302,6 +288,25 @@ async function loadProfileFromKnownSources(
 
   logger.warn('[SDLoader] Profile not found', profileCanonicalMetadata(url));
   logger.debug('[SDLoader] Auto-download was disabled');
+  return null;
+}
+
+function cacheLoadedProfile(ctx: LoadProfileContext, cacheKey: string, resolvedUrl: string, profile: StructureDefinition): StructureDefinition {
+  const sanitized = sanitizeProfile(profile);
+  clearMissingProfile(ctx, cacheKey);
+  if (policyAllowsCaching(ctx)) { ctx.cache.set(cacheKey, sanitized); ctx.availableProfiles.add(resolvedUrl); }
+  return sanitized;
+}
+
+async function loadBypassDatabaseFallback(
+  ctx: LoadProfileContext, resolvedUrl: string, cacheKey: string, fhirVersion: 'R4' | 'R5' | 'R6',
+  matchesRequest: (profile: StructureDefinition) => boolean,
+): Promise<StructureDefinition | null> {
+  if (ctx.bypassScopedLookup) {
+    const fallbackProfile = await checkDatabaseCache(resolvedUrl, fhirVersion, ctx.profileSourceContext);
+    if (fallbackProfile && matchesRequest(fallbackProfile)) return cacheLoadedProfile(ctx, cacheKey, resolvedUrl, fallbackProfile);
+  }
+  recordMissingProfile(ctx, cacheKey);
   return null;
 }
 

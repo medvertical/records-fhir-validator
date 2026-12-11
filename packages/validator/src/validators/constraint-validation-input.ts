@@ -43,6 +43,8 @@ export interface ConstraintValidationOptions {
   focusResource?: FhirResource | null;
   /** Conformance to the profiles conformsTo() names, established beforehand. */
   profileConformance?: ProfileConformanceLookup;
+  /** Constraints already evaluated by SDFHIRPathExecutor for this resource pass. */
+  skipConstraints?: ReadonlySet<Constraint>;
 }
 
 export function isElementWithConstraints(

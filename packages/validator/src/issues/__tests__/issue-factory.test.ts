@@ -102,9 +102,11 @@ describe('validation-issue-factory', () => {
                 details: { customKey: 'customValue' },
             });
 
-            expect(issue.details?.customKey).toBe('customValue');
-            expect(issue.details?.code).toBe('invalid');
-            expect(issue.details?.system).toBe('http://example.org');
+            expect(issue.details).toMatchObject({
+                customKey: 'customValue',
+                code: 'invalid',
+                system: 'http://example.org',
+            });
         });
 
         it('rejects prototype-polluting detail and message parameter keys', () => {
@@ -123,7 +125,7 @@ describe('validation-issue-factory', () => {
                 messageParams: maliciousParams,
             });
 
-            expect(issue.details?.safe).toBe('kept');
+            expect(issue.details).toMatchObject({ safe: 'kept' });
             expect(Object.prototype.hasOwnProperty.call(issue.details, '__proto__')).toBe(false);
             expect(Object.prototype.hasOwnProperty.call(issue.details, 'constructor')).toBe(false);
             expect(Object.prototype.hasOwnProperty.call(issue.details, 'prototype')).toBe(false);
@@ -219,7 +221,7 @@ describe('validation-issue-factory', () => {
             });
 
             expect(issue.resourceType).toBe('MedicationRequest');
-            expect(issue.details?.resourceType).toBe('MedicationRequest');
+            expect(issue.details).toMatchObject({ resourceType: 'MedicationRequest' });
         });
 
         it('infers resource type from lowercase canonical paths', () => {
@@ -230,7 +232,7 @@ describe('validation-issue-factory', () => {
             });
 
             expect(issue.resourceType).toBe('Procedure');
-            expect(issue.details?.resourceType).toBe('Procedure');
+            expect(issue.details).toMatchObject({ resourceType: 'Procedure' });
         });
 
         it('infers R5 resource types from canonical paths', () => {
@@ -246,9 +248,9 @@ describe('validation-issue-factory', () => {
             });
 
             expect(ingredientIssue.resourceType).toBe('Ingredient');
-            expect(ingredientIssue.details?.resourceType).toBe('Ingredient');
+            expect(ingredientIssue.details).toMatchObject({ resourceType: 'Ingredient' });
             expect(requestOrchestrationIssue.resourceType).toBe('RequestOrchestration');
-            expect(requestOrchestrationIssue.details?.resourceType).toBe('RequestOrchestration');
+            expect(requestOrchestrationIssue.details).toMatchObject({ resourceType: 'RequestOrchestration' });
         });
     });
 
@@ -409,8 +411,10 @@ describe('validation-issue-factory', () => {
             });
 
             expect(issue.code).toBe('reference-type-mismatch');
-            expect(issue.details?.actual).toBe('Device');
-            expect(issue.details?.allowed).toBe('Patient, Practitioner');
+            expect(issue.details).toMatchObject({
+                actual: 'Device',
+                allowed: 'Patient, Practitioner',
+            });
         });
     });
 
@@ -424,7 +428,7 @@ describe('validation-issue-factory', () => {
             });
 
             expect(issue.code).toBe('profile-constraint-violation');
-            expect(issue.details?.key).toBe('dom-2');
+            expect(issue.details).toMatchObject({ key: 'dom-2' });
         });
 
         it('allows severity override', () => {

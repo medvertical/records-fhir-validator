@@ -2,6 +2,21 @@ export const MAX_SCOPED_VALIDATOR_INSTANCES = 8;
 export const DEFAULT_SCOPED_PROFILE_CACHE_MAX_ENTRIES = 192;
 export const MAX_SCOPED_PROFILE_CACHE_MAX_ENTRIES = 4_096;
 
+export function resolveMaxScopedValidatorInstances(
+  env: Record<string, string | undefined> = process.env,
+): number {
+  const configured = Number.parseInt(env.VALIDATION_MAX_SCOPED_INSTANCES ?? '', 10);
+  if (Number.isInteger(configured) && configured > 0) {
+    return Math.min(configured, MAX_SCOPED_VALIDATOR_INSTANCES);
+  }
+  const memoryLimitMiB = Number.parseInt(env.MEMORY_LIMIT_MB ?? '', 10);
+  if (Number.isInteger(memoryLimitMiB) && memoryLimitMiB > 0) {
+    if (memoryLimitMiB <= 2_048) return 2;
+    if (memoryLimitMiB <= 4_096) return 4;
+  }
+  return MAX_SCOPED_VALIDATOR_INSTANCES;
+}
+
 export const defaultAllowedPackages = [
   'hl7.fhir.r4.core',
   'hl7.fhir.r4b.core',

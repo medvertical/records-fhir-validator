@@ -62,7 +62,7 @@ export class TerminologyOperationCache {
   private readonly codeSystemValidateCode = new TerminologyTimedLruCache<CodeSystemValidationResult>();
   private readonly subsumes = new TerminologyTimedLruCache<{ outcome: CachedSubsumption; scope: string }>();
   private readonly validateCode = new TerminologyTimedLruCache<RemoteValueSetValidationResult>();
-  private readonly valueSetNotResolvable = new TerminologyTimedLruCache<boolean>();
+  private readonly valueSetNotResolvable = new TerminologyTimedLruCache<boolean>({ ttlMs: 15 * 60 * 1000, maxSize: 5_000 });
 
   getCodeSystemValidateCode(key: string): CodeSystemValidationResult | undefined {
     const scopedKey = this.key(key);

@@ -42,6 +42,8 @@ import { createValidationSourceContext } from './validator-terminology-snapshot-
 import type { LaunchContextMap } from '../validators/questionnaire-sdc-expressions.js';
 import { annotateIssueCausalEvidence, issueCausalBasis } from './issue-causal-evidence.js';
 import type { ValidationPackPolicyConfig } from '../validation-pack/validation-pack-policy.js';
+import type { ReferenceResourceFetcher } from '../reference/reference-fetch-deadline.js';
+import { createReferenceResourceFetcher } from '../reference/reference-resource-fetcher.js';
 
 export interface RecordsSingleResourceValidationInput {
   resource: unknown;
@@ -50,6 +52,7 @@ export interface RecordsSingleResourceValidationInput {
   selectedRelease?: CustomRuleSelectedRelease | null;
   settings?: ValidationSettings;
   fhirClient?: FhirClientLike;
+  referenceResourceFetcher?: ReferenceResourceFetcher;
   referenceResolver?: ReferenceResolver | null;
   bundleCanonicalResolver?: BundleCanonicalResolver | null;
   bundleReferenceIndexCache?: BundleReferenceIndexCache;
@@ -184,6 +187,8 @@ export async function executeRecordsResourceValidation(
         structureDef,
         strictMode: context.strictMode,
         settings,
+        fhirClient,
+        resourceFetcher: input.referenceResourceFetcher ?? createReferenceResourceFetcher(fhirClient),
         profileFallbackIssue,
         codeInferredProfile,
         contextQuestionnaire,

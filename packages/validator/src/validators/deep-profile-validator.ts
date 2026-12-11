@@ -18,6 +18,7 @@ import type {
     StructureDefinition,
     ElementDefinition,
 } from '../core/structure-definition-types.js';
+import { getCompiledProfilePlan, type CompiledProfilePlan } from '../core/compiled-profile-plan.js';
 import { createValidationIssue } from '../issues/index.js';
 import {
     matchesPattern,
@@ -58,6 +59,36 @@ interface PreparedElementConstraints {
     max: number | undefined;
 }
 
+interface CompiledDeepProfileConstraint {
+    elementDef: ElementDefinition;
+    constraints: PreparedElementConstraints;
+}
+
+const compiledDeepProfileConstraints = new WeakMap<CompiledProfilePlan, readonly CompiledDeepProfileConstraint[]>();
+
+function getDeepProfileConstraints(structureDef: StructureDefinition): readonly CompiledDeepProfileConstraint[] {
+    const plan = getCompiledProfilePlan(structureDef);
+    const cached = compiledDeepProfileConstraints.get(plan);
+    if (cached) return cached;
+    const compiled: CompiledDeepProfileConstraint[] = [];
+    for (const elementDef of plan.unslicedElements) {
+        const constraints: PreparedElementConstraints = {
+            fixed: extractFixedConstraint(elementDef),
+            pattern: extractPatternValue(elementDef),
+            min: extractMinValue(elementDef),
+            max: extractMaxValue(elementDef),
+        };
+        if (constraints.fixed?.value === undefined && constraints.pattern === undefined
+            && constraints.min === undefined && constraints.max === undefined
+            && elementDef.binding?.strength !== 'required' && elementDef.maxLength === undefined) {
+            continue;
+        }
+        compiled.push({ elementDef, constraints });
+    }
+    compiledDeepProfileConstraints.set(plan, compiled);
+    return compiled;
+}
+
 // ============================================================================
 // Deep Profile Validator
 // ============================================================================
@@ -81,48 +112,15 @@ export class DeepProfileValidator {
             ...profileCanonicalMetadata(structureDef.url || 'unknown'),
         });
 
-        // Iterate through all elements in the snapshot.
-        // Skip named slice instances: their constraints apply only when the value matches
-        // that specific slice discriminator, not unconditionally to all values at the path.
-        for (const elementDef of elements) {
-            if (!isElementDefinition(elementDef)) continue;
-            if (elementDef.sliceName) continue;
-            if (typeof elementDef.id === 'string' && elementDef.id.includes(':')) continue;
-            const elementIssues = this.validateElement(resource, resourceType, elementDef);
-            issues.push(...elementIssues);
+        // Iterate only precompiled constrained unsliced elements from CompiledProfilePlan.
+        for (const { elementDef, constraints } of getDeepProfileConstraints(structureDef)) {
+            if (elementDef.path === resourceType) continue;
+            for (const target of getValidationTargets(resource, elementDef.path)) {
+                issues.push(...this.validateTarget(target, resourceType, elementDef, constraints));
+            }
         }
 
         return issues;
-    }
-
-    /**
-     * Validate a single element definition against the resource
-     */
-    private validateElement(
-        resource: unknown,
-        resourceType: string,
-        elementDef: ElementDefinition,
-    ): ValidationIssue[] {
-        const path = elementDef.path;
-
-        // Skip root element
-        if (path === resourceType) return [];
-
-        const constraints: PreparedElementConstraints = {
-            fixed: extractFixedConstraint(elementDef),
-            pattern: extractPatternValue(elementDef),
-            min: extractMinValue(elementDef),
-            max: extractMaxValue(elementDef),
-        };
-        // Structural/cardinality checks have their own owner. Unconstrained
-        // snapshot paths cannot produce any of this validator's findings.
-        if (constraints.fixed?.value === undefined && constraints.pattern === undefined
-            && constraints.min === undefined && constraints.max === undefined
-            && elementDef.binding?.strength !== 'required' && elementDef.maxLength === undefined) return [];
-
-        return getValidationTargets(resource, path).flatMap(target =>
-            this.validateTarget(target, resourceType, elementDef, constraints)
-        );
     }
 
     private validateTarget(
@@ -224,14 +222,6 @@ export class DeepProfileValidator {
         return issues;
     }
 
-}
-
-function isElementDefinition(value: unknown): value is ElementDefinition {
-    return isRecord(value) && typeof value.path === 'string' && value.path.length > 0;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 // Singleton

@@ -18,4 +18,5 @@ export interface SDFHIRPathEvaluationScope {
   userInvocationTable: unknown;
   referenceResolver?: ReferenceResolver | null;
   decimalInput?: FhirPathDecimalInput;
+  evaluatedConstraints?: Set<Constraint>;
 }

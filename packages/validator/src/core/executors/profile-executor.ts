@@ -72,7 +72,7 @@ export class ProfileExecutor {
   private extensionValidator: ExtensionValidator;
   private profileSlicingValidation: ProfileSlicingValidation;
   private constraintValidator: ConstraintValidator;
-  private readonly ownSDFHIRPathExecutor = new SDFHIRPathExecutor();
+  private readonly ownSDFHIRPathExecutor: SDFHIRPathExecutor;
 
   constructor(
     extensionValidator: ExtensionValidator,
@@ -82,10 +82,12 @@ export class ProfileExecutor {
     private readonly profileLoader?: Pick<StructureDefinitionLoader, 'loadReferencedProfile'>,
     private readonly supplements: readonly ProfileSupplement[] = [],
     private readonly supportingResources?: SupportingResourceRegistry,
+    defaultSDFHIRPathExecutor?: SDFHIRPathExecutor,
   ) {
     this.extensionValidator = extensionValidator;
     this.profileSlicingValidation = new ProfileSlicingValidation(slicingValidator);
     this.constraintValidator = constraintValidator;
+    this.ownSDFHIRPathExecutor = defaultSDFHIRPathExecutor ?? new SDFHIRPathExecutor();
   }
 
   /**
@@ -95,8 +97,6 @@ export class ProfileExecutor {
     context: ProfileValidationContext
   ): Promise<ValidationIssue[]> {
     const issues: ValidationIssue[] = [];
-    let profileConformance: ProfileConformanceLookup | undefined;
-    let inlinedResourceConstraints: ReadonlySet<Constraint> | undefined;
     let conformanceChecks = 0;
     let conformanceCheckMs = 0;
     const underlyingCheck = context.profileConformance;
@@ -161,21 +161,11 @@ export class ProfileExecutor {
           mustSupportSeverity,
         }));
         finishPhase('conformance');
-
-        // 3. Validate FHIRPath constraints
-        // Using snapshot elements which contain the constraints
-        profileConformance = conformanceCheck
-          ? await precomputeProfileConformance(structureDef.snapshot.element, resource, conformanceCheck,
-            { strictUnknown: structureDef.kind === 'complex-type' })
-          : undefined;
-        inlinedResourceConstraints = await findInlinedResourceConstraints(resource, structureDef, this.profileLoader
-          ? (url, source) => this.profileLoader!.loadReferencedProfile(url, source ?? structureDef, fhirVersion) : undefined);
-        finishPhase('constraints');
-        const constraintIssues = await this.constraintValidator.validate(
-          resource,
-          structureDef.snapshot.element,
-          profileUrl,
-          { strictMode, fhirVersion, bundle: enclosingBundle, profileConformance, referenceResolver, inlinedResourceConstraints },
+        const constraintIssues = await this.validateSnapshotConstraints(
+          effectiveContext,
+          structureDef,
+          conformanceCheck,
+          finishPhase,
         );
         issues.push(...constraintIssues);
         finishPhase('identifiers');
@@ -198,8 +188,10 @@ export class ProfileExecutor {
         structureDef,
         profileUrl,
       }));
-      finishPhase('snapshotFHIRPath');
-      issues.push(...await this.runSnapshotFHIRPathConstraints(effectiveContext, profileConformance, inlinedResourceConstraints));
+      if (!structureDef.snapshot?.element) {
+        finishPhase('snapshotFHIRPath');
+        issues.push(...await this.runSnapshotFHIRPathConstraints(effectiveContext, undefined, undefined));
+      }
       finishPhase('completed');
 
       return issues;
@@ -218,10 +210,51 @@ export class ProfileExecutor {
     }
   }
 
+  private async validateSnapshotConstraints(
+    context: ProfileValidationContext,
+    structureDef: StructureDefinition,
+    conformanceCheck: ProfileConformanceCheck | undefined,
+    finishPhase: (nextPhase: string) => void,
+  ): Promise<ValidationIssue[]> {
+    const { resource, profileUrl, fhirVersion, strictMode, referenceResolver, enclosingBundle } = context;
+    const elements = structureDef.snapshot!.element;
+    const profileConformance = conformanceCheck
+      ? await precomputeProfileConformance(elements, resource, conformanceCheck,
+        { strictUnknown: structureDef.kind === 'complex-type' })
+      : undefined;
+    const inlinedResourceConstraints = await findInlinedResourceConstraints(resource, structureDef, this.profileLoader
+      ? (url, source) => this.profileLoader!.loadReferencedProfile(url, source ?? structureDef, fhirVersion) : undefined);
+    const evaluatedConstraints = new Set<Constraint>();
+    finishPhase('snapshotFHIRPath');
+    const fhirPathIssues = await this.runSnapshotFHIRPathConstraints(
+      context,
+      profileConformance,
+      inlinedResourceConstraints,
+      evaluatedConstraints,
+    );
+    finishPhase('constraints');
+    const constraintIssues = await this.constraintValidator.validate(
+      resource,
+      elements,
+      profileUrl,
+      {
+        strictMode,
+        fhirVersion,
+        bundle: enclosingBundle,
+        profileConformance,
+        referenceResolver,
+        inlinedResourceConstraints,
+        skipConstraints: evaluatedConstraints.size > 0 ? evaluatedConstraints : undefined,
+      },
+    );
+    return [...fhirPathIssues, ...constraintIssues];
+  }
+
   private runSnapshotFHIRPathConstraints(
     context: ProfileValidationContext,
     profileConformance: ProfileConformanceLookup | undefined,
     inlinedResourceConstraints?: ReadonlySet<Constraint>,
+    evaluatedConstraints?: Set<Constraint>,
   ): Promise<ValidationIssue[]> {
     const executor = context.sdFHIRPathExecutor ?? this.ownSDFHIRPathExecutor;
     return executor.execute({
@@ -237,6 +270,7 @@ export class ProfileExecutor {
       profileConformance,
       inlinedResourceConstraints,
       referenceResolver: context.referenceResolver,
+      evaluatedConstraints,
     });
   }
 }

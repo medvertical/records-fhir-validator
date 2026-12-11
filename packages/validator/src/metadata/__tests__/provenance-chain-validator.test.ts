@@ -98,7 +98,7 @@ describe('validateProvenanceChain', () => {
                 },
             ],
         });
-        expect(issues.filter(i => i.code.startsWith('provenance-target'))).toHaveLength(0);
+        expect(issues.filter(i => (i.code ?? '').startsWith('provenance-target'))).toHaveLength(0);
     });
 
     it('requires a valid FHIR instant for recorded', () => {

@@ -21,7 +21,7 @@ import {
   addR6WarningIfNeeded,
   getR6SupportSummary,
 } from './r6-support-warnings';
-import type { ValidationIssue } from '../types/validation-types';
+import type { ValidationIssue } from '@records-fhir/validation-types';
 
 // ============================================================================
 // Test Suite
@@ -124,7 +124,7 @@ describe('R6 Support Warnings (Task 2.10)', () => {
       const warning = createR6Warning('structural', 'general');
 
       expect(warning.timestamp).toBeInstanceOf(Date);
-      expect(warning.timestamp.getTime()).toBeLessThanOrEqual(Date.now());
+      expect((warning.timestamp as Date).getTime()).toBeLessThanOrEqual(Date.now());
     });
   });
 

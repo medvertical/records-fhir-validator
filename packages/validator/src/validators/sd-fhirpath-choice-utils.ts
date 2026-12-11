@@ -224,12 +224,14 @@ function isObjectRecord(value: unknown): value is ObjectRecord {
 }
 
 /**
- * A complex datatype reached as raw JSON (`Questionnaire.useContext[0]`)
- * carries no type for fhirpath.js, so a type test on one of its choices
- * (sdc-uc-1: `value is CodeableConcept`) fails even when the JSON key says
- * `valueCodeableConcept`. Named as a pseudo-resource of its datatype, the
- * model types the choice again. Only a context whose datatype declares that
- * choice is renamed; everything else keeps the plain normalization.
+ * A complex datatype (`Questionnaire.useContext[0]`) or BackboneElement
+ * (`RiskAssessment.prediction[0]`) reached as raw JSON carries no type for
+ * fhirpath.js, so a type test on one of its choices (sdc-uc-1: `value is
+ * CodeableConcept`, ras-2: `probability is decimal`) fails even when the JSON
+ * key carries the concrete type suffix. Named as a pseudo-resource of its
+ * datatype or model definition path, fhirpath.js types the choice again. Only
+ * a context whose datatype or backbone definition path declares that choice is
+ * renamed; everything else keeps the plain normalization.
  */
 export function typeChoiceContext(
     context: unknown,
@@ -244,10 +246,17 @@ export function typeChoiceContext(
             && new RegExp(`\\b${base}\\s+(?:is|as)\\s+[A-Za-z]|\\b${base}\\s*\\.\\s*(?:ofType|is|as)\\s*\\(`).test(expression));
     if (typedBases.length === 0) return context;
     const model = getFhirPathModel(fhirVersion);
-    const datatype = (model.path2Type as Record<string, string | undefined>)[definitionPathOf(path)];
+    const definitionPath = followContentReferences(
+        definitionPathOf(path),
+        model.pathsDefinedElsewhere as Record<string, string | undefined>,
+    );
+    const datatype = (model.path2Type as Record<string, string | undefined>)[definitionPath];
     const choices = model.choiceTypePaths as Record<string, string[] | undefined>;
-    if (!datatype || !typedBases.every(base => choices[`${datatype}.${base}`])) return context;
-    return copyNumberSources(context, { resourceType: datatype, ...context });
+    const modelOwner = [datatype, definitionPath].find(
+        (owner): owner is string => Boolean(owner) && typedBases.every(base => choices[`${owner}.${base}`]),
+    );
+    if (!modelOwner) return context;
+    return copyNumberSources(context, { resourceType: modelOwner, ...context });
 }
 
 /**

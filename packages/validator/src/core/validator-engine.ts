@@ -40,6 +40,7 @@ import type { CustomRuleSelectedRelease } from '../custom-rules/applicability.js
 import type { LaunchContextMap } from '../validators/questionnaire-sdc-expressions.js';
 import { resolveTerminologySourceContext } from './validator-terminology-snapshot-context.js';
 import { withSnapshotProfileChecks } from './snapshot-profile-checks.js';
+import { createReferenceResourceFetcher } from '../reference/reference-resource-fetcher.js';
 
 export type { RecordsValidatorConfig, ValidationContext } from './validator-engine-config.js';
 
@@ -160,6 +161,12 @@ export class RecordsValidator {
 
     if (isFhirResource(input.resource) && input.resource.resourceType === 'Bundle' && !input.bundleReferenceIndexCache) {
       input = { ...input, bundleReferenceIndexCache: new BundleReferenceIndexCache() };
+    }
+    if (input.fhirClient && !input.referenceResourceFetcher) {
+      const referenceResourceFetcher = createReferenceResourceFetcher(input.fhirClient);
+      if (referenceResourceFetcher) {
+        input = { ...input, referenceResourceFetcher };
+      }
     }
 
     const conformance = conformanceSession ?? createSingleResourceConformanceSession(

@@ -5,7 +5,7 @@ import type { StructureDefinition } from './structure-definition-types.js';
 import { logger } from '../logger.js';
 import { recordProfilePackageProvenance } from '../package/canonical-pin-provenance.js';
 import { compareVersions } from '../package-resolver/version-comparator.js';
-import { matchesPackageVersionPin } from './sd-loader-package-version-pin.js';
+import { parsePackageName } from './sd-loader-package-scanner.js';
 import {
   buildLocalProfileCacheKey,
   needsPreparationBasisRefresh,
@@ -333,5 +333,12 @@ async function resolvePackageContentDirectories(source: string, packageName: str
     if ((await fs.stat(nested)).isDirectory()) return [nested];
   } catch { /* fall back to legacy flat package layout */ }
   return [path.join(source, packageName)];
+}
+
+function matchesPackageVersionPin(packageName: string, packageVersionPins: Record<string, string>): boolean {
+  const parsed = parsePackageName(packageName);
+  if (!parsed) return false;
+  const pinnedVersion = packageVersionPins[parsed.baseName];
+  return pinnedVersion === undefined || parsed.version === pinnedVersion;
 }
 

@@ -41,6 +41,13 @@ export function normalizeValidationAspects<T>(aspects: T): T {
     delete normalized[key];
   }
 
+  // Legacy 'schema' structural engine (@asymmetrik/fhir-json-schema-validator)
+  // has been retired; map persisted 'schema' selections to 'records'.
+  const structural = normalized.structural;
+  if (isObjectRecord(structural) && structural.engine === 'schema') {
+    normalized.structural = { ...structural, engine: 'records' };
+  }
+
   return normalized as T;
 }
 

@@ -1,4 +1,11 @@
 import type { ElementDefinition, StructureDefinition } from './structure-definition-types.js';
+import {
+  remapCompiledProfilePlan,
+  type CompiledProfilePlan,
+  type StructuralPlainElementMeta,
+} from './compiled-profile-plan-remap.js';
+
+export type { CompiledProfilePlan, StructuralPlainElementMeta };
 
 const CHOICE_TYPE_SUFFIXES = [
   'String', 'Boolean', 'Integer', 'Decimal', 'DateTime', 'Date', 'Time', 'Instant',
@@ -16,39 +23,6 @@ const PLAIN_FHIR_PATH = /^[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z][A-Za-z0-9]*)+$/;
 const DIGITS_ONLY = /^\d+$/;
 const MAX_DESCENDANT_REFERENCES = 65_536;
 const EMPTY_ELEMENTS: readonly ElementDefinition[] = Object.freeze([]);
-
-export interface StructuralPlainElementMeta {
-  readonly rootType: string;
-  readonly parentPath: string;
-  readonly isOptionalPlain: boolean;
-}
-
-/**
- * Pre-compiled O(1) lookup tables over a StructureDefinition's elements.
- * Cached per StructureDefinition via WeakMap for automatic GC and zero
- * repeated O(N) scans across validations of the same profile.
- */
-export interface CompiledProfilePlan {
-  readonly hasSnapshot: boolean;
-  readonly hasContentReferences: boolean;
-  readonly isFrozen: boolean;
-  readonly idsIndexable: boolean;
-  readonly elements: readonly ElementDefinition[];
-  readonly elementsByPath: ReadonlyMap<string, ElementDefinition>;
-  readonly elementsListByPath: ReadonlyMap<string, readonly ElementDefinition[]>;
-  readonly elementsById: ReadonlyMap<string, ElementDefinition>;
-  readonly directChildrenByParent: ReadonlyMap<string, readonly ElementDefinition[]>;
-  readonly choicePropertyMap: ReadonlyMap<string, ReadonlyMap<string, ElementDefinition>>;
-  readonly slicesByPath: ReadonlyMap<string, readonly ElementDefinition[]>;
-  readonly slicingRoots: ReadonlyMap<string, ElementDefinition>;
-  readonly slicingElements: readonly ElementDefinition[];
-  readonly requiredElements: readonly ElementDefinition[];
-  readonly unslicedElements: readonly ElementDefinition[];
-  readonly structuralMetaByElement: ReadonlyMap<ElementDefinition, StructuralPlainElementMeta>;
-  readonly constrainedPaths: ReadonlySet<string>;
-  getSliceDescendants(slicePrefix: string): readonly ElementDefinition[];
-  getAncestorsById(id: string | undefined): readonly ElementDefinition[];
-}
 
 interface ElementShapeSnapshot { element: ElementDefinition; path: string; id: unknown; sliceName: unknown; }
 
@@ -85,15 +59,21 @@ export function getCompiledProfilePlan(
   return plan;
 }
 
-/** Reuse a compiled plan when a prepared copy shares the exact same frozen element array. */
-export function shareCompiledProfilePlan(source: StructureDefinition, target: StructureDefinition): void {
+/** Reuse a compiled plan when a prepared copy shares the frozen element array or only remaps reference-bearing elements. */
+export function shareCompiledProfilePlan(
+  source: StructureDefinition, target: StructureDefinition,
+  replacedElements?: ReadonlyMap<ElementDefinition, ElementDefinition>,
+): void {
   const existing = planCache.get(source);
   if (!existing || !existing.sourceElements || !Object.isFrozen(existing.sourceElements)) return;
   const targetSelected = selectRawElements(target);
-  if (targetSelected.hasSnapshot !== existing.hasSnapshot || targetSelected.raw !== existing.sourceElements) return;
+  if (targetSelected.hasSnapshot !== existing.hasSnapshot || !targetSelected.raw) return;
+  const sameArray = targetSelected.raw === existing.sourceElements;
+  if (!sameArray && (!replacedElements || targetSelected.raw.length !== existing.sourceLength)) return;
   const frozen = isDefinitionDeeplyFrozen(target, targetSelected.raw, targetSelected.hasSnapshot);
+  const plan = sameArray ? existing.plan : remapCompiledProfilePlan(existing.plan, frozen, replacedElements!);
   planCache.set(target, {
-    plan: existing.plan, hasSnapshot: existing.hasSnapshot, sourceElements: targetSelected.raw,
+    plan, hasSnapshot: existing.hasSnapshot, sourceElements: targetSelected.raw,
     sourceLength: existing.sourceLength, frozen, mutableShape: existing.mutableShape,
   });
 }
@@ -335,10 +315,5 @@ function pushToMapList<K, V>(map: Map<K, V[]>, key: K, value: V): void {
   else map.set(key, [value]);
 }
 
-function isValidElement(value: unknown): value is ElementDefinition {
-  return isObjectRecord(value) && typeof value.path === 'string' && value.path.length > 0;
-}
-
-function isObjectRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
+function isValidElement(value: unknown): value is ElementDefinition { return isObjectRecord(value) && typeof value.path === 'string' && value.path.length > 0; }
+function isObjectRecord(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value); }

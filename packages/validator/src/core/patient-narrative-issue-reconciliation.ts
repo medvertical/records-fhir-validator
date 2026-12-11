@@ -1,6 +1,6 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import type { StructureDefinition } from './structure-definition-types.js';
-import { isIndexedBundleEntryResourcePath } from './validation-issue-dedupe-bundle-path-utils.js';
+import { isIndexedBundleEntryResourcePath } from './validation-issue-dedupe-common.js';
 
 const EXPRESSION = 'text.`div`.exists()';
 const MESSAGE = 'A resource should have narrative for robust management';

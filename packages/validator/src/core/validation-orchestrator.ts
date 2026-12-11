@@ -31,6 +31,8 @@ import type { SingleResourceProfileConformance } from './single-resource-profile
 import type { CustomRuleSelectedRelease } from '../custom-rules/applicability.js';
 import type { TerminologyDisplayReconciler } from './executors/terminology-validation-evidence-port.js';
 import type { LaunchContextMap } from '../validators/questionnaire-sdc-expressions.js';
+import type { FhirClientLike } from './profile-loader-utils.js';
+import type { ReferenceResourceFetcher } from '../reference/reference-fetch-deadline.js';
 
 export interface ValidationOrchestratorContext {
   resource: FhirResource;
@@ -42,6 +44,8 @@ export interface ValidationOrchestratorContext {
   structureDef: StructureDefinition;
   strictMode: boolean;
   settings?: ValidationSettings;
+  fhirClient?: FhirClientLike;
+  resourceFetcher?: ReferenceResourceFetcher;
   referenceResolver?: ReferenceResolver | null;
   enclosingBundle?: Record<string, unknown>;
   launchContext?: LaunchContextMap;
@@ -193,8 +197,10 @@ async function runAllAspectValidationsScoped(
   if (referenceExecutor && isAspectEnabled(context.settings, 'reference')) {
     const referenceIssues = await referenceExecutor.validate({
       resource: context.resource,
+      fhirClient: context.fhirClient,
       fhirVersion: context.fhirVersion,
-      settings: context.settings
+      settings: context.settings,
+      resourceFetcher: context.resourceFetcher,
     });
     issues.push(...referenceIssues);
     if (context.conformance) {

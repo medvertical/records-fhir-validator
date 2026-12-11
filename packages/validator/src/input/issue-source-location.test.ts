@@ -63,7 +63,7 @@ describe('issue source location resolution', () => {
       '</Patient>',
     ].join('\n');
     const parsed = parseFhirXml(xml);
-    const attached = attachSourceLocationsToIssues(
+    const attached = attachSourceLocationsToIssues<{ path: string; severity: string; message: string; sourceLocation?: { line: number; column: number } }>(
       [{ path: 'Patient.birthDate', severity: 'error', message: 'Invalid date' }],
       'Patient',
       parsed.sourceMap,

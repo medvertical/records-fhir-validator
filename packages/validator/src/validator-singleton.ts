@@ -58,7 +58,7 @@ async function createRecordsValidator(scoped = false, config?: RecordsValidatorC
 
 const runtimeRegistry = new ValidatorRuntimeRegistry(
   createRecordsValidator,
-  singletonDefaults.MAX_SCOPED_VALIDATOR_INSTANCES,
+  singletonDefaults.resolveMaxScopedValidatorInstances(),
 );
 
 async function getRecordsValidator(runtimeScopeKey?: string, config?: RecordsValidatorConfig): Promise<RecordsValidator> {

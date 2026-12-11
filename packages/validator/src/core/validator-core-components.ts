@@ -62,7 +62,7 @@ export function createValidatorCoreRuntime(
   const sdFHIRPathExecutor = new SDFHIRPathExecutor(terminologyCache);
   const terminologyResourceValidator = new TerminologyResourceValidator(terminologyCache);
   const elementRulesValidator = new ElementRulesValidator();
-  const snapshotGenerator = new SnapshotGenerator(sdLoader, Math.max(profileCacheMaxEntries, 1024));
+  const snapshotGenerator = new SnapshotGenerator(sdLoader, Math.max(profileCacheMaxEntries, 256));
   registerSharedSnapshotGenerator(sdLoader, snapshotGenerator);
   const extensionValidator = new ExtensionValidator(
     sdLoader,

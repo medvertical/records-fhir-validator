@@ -92,8 +92,10 @@ export class ConstraintValidationPipeline {
         return validationTargets;
       };
 
+      const isSlicedElement = Boolean(element.sliceName || element.id?.includes(':'));
       for (const candidate of element.constraint) {
         if (!isConstraint(candidate) || shouldSkipGenericConstraint(candidate.key)) continue;
+        if (!isSlicedElement && options?.skipConstraints?.has(candidate)) continue;
         const targets = getElementValidationTargets();
         if (targets.length === 0) {
           issues.push(...await this.evaluationEngine.evaluate(

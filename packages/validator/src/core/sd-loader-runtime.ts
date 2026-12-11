@@ -19,6 +19,7 @@ import {
   resolveStructureDefinitionLoaderOptions,
   type StructureDefinitionLoaderOptions,
 } from './sd-loader-options.js';
+import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
 import { PackageProfileIndexCache } from './sd-loader-package-profile-index.js';
 import { ProfileMemoryCache } from './sd-loader-profile-memory-cache.js';
 import { clearProfileLookupCaches, invalidateProfilePolicyCaches } from './sd-loader-policy-cache.js';
@@ -39,6 +40,7 @@ export class StructureDefinitionLoaderRuntime {
   readonly profileLoadPromises = new Map<string, Promise<StructureDefinition | null>>();
   readonly externalProfileCacheKeys = new Set<string>();
   readonly autoDownloadState = new AutoDownloadState();
+  readonly missingProfileCache = new BoundedLruCache<string, number>(2_000);
   readonly packageProfileIndexCache = new PackageProfileIndexCache();
   readonly packageSources: string[];
   readonly packageDownloader: PackageDownloader;
@@ -46,6 +48,15 @@ export class StructureDefinitionLoaderRuntime {
   readonly policy: StructureDefinitionLoaderPolicyState;
 
   private readonly capturedScopes = new WeakMap<object, { policyRevision: number; scope: object }>();
+  private cachedPolicySnapshot?: {
+    revision: number;
+    autoDownload: boolean;
+    allowedPackages: string[];
+    packageVersionPins: Record<string, string>;
+    selectedCorePackageId: string | undefined;
+    profileSourcesConfig: ReturnType<StructureDefinitionLoaderPolicyState['getProfileSourcesConfig']>;
+    resolvePinnedCanonical: (url: string) => string;
+  };
   private profileSourceRevision = getProfileSourceRevision();
   private readonly maxCacheEntries: number;
   private readonly lazyPackageLookup: boolean;
@@ -67,6 +78,7 @@ export class StructureDefinitionLoaderRuntime {
     this.packageSources = resolved.packageSources;
     this.policy = new StructureDefinitionLoaderPolicyState(resolved, (clearReloadableCache, clearLocalIndexes) => {
       this.autoDownloadState.clear();
+      this.missingProfileCache.clear();
       if (clearLocalIndexes) this.packageProfileIndexCache.clear();
       invalidateProfilePolicyCaches({
         cache: this.cache,
@@ -157,9 +169,27 @@ export class StructureDefinitionLoaderRuntime {
 
   clearCache(): void {
     this.policy.invalidate();
+    this.missingProfileCache.clear();
     clearProfileLookupCaches({ cache: this.cache, externalProfileCacheKeys: this.externalProfileCacheKeys,
       profileLoadPromises: this.profileLoadPromises });
     logger.info('[SDLoader] Cache cleared');
+  }
+
+  private getPolicySnapshot(policyRevision: number) {
+    if (this.cachedPolicySnapshot?.revision === policyRevision) {
+      return this.cachedPolicySnapshot;
+    }
+    const snapshot = {
+      revision: policyRevision,
+      autoDownload: this.policy.autoDownloadEnabled,
+      allowedPackages: Object.freeze(this.policy.getAllowedPackages()) as string[],
+      packageVersionPins: Object.freeze(this.policy.getPackageVersionPins()),
+      selectedCorePackageId: this.policy.selectedCorePackage,
+      profileSourcesConfig: Object.freeze(this.policy.getProfileSourcesConfig()),
+      resolvePinnedCanonical: this.policy.capturePinnedCanonicalResolver(),
+    };
+    this.cachedPolicySnapshot = snapshot;
+    return snapshot;
   }
 
   private loadContext(
@@ -169,6 +199,13 @@ export class StructureDefinitionLoaderRuntime {
     this.getDependencyCaptureScope();
     const policyRevision = this.policy.revision;
     const sourceRevision = getBoundProfileSourceRevision();
+    const policySnapshot = this.getPolicySnapshot(policyRevision);
+    const clonedSourceContext = profileSourceContext
+      ? (Object.isFrozen(profileSourceContext) ? profileSourceContext : Object.freeze({ ...profileSourceContext }))
+      : undefined;
+    const clonedResolutionSettings = profileSourceContext?.organizationId !== undefined && profileResolutionSettings
+      ? (Object.isFrozen(profileResolutionSettings) ? profileResolutionSettings : structuredClone(profileResolutionSettings))
+      : undefined;
     return {
       availableProfiles: this.availableProfiles,
       lazyPackageLookup: this.lazyPackageLookup,
@@ -176,20 +213,20 @@ export class StructureDefinitionLoaderRuntime {
       packageSources: this.packageSources,
       cache: this.cache,
       profileLoadPromises: this.profileLoadPromises,
-      autoDownload: this.policy.autoDownloadEnabled,
+      autoDownload: policySnapshot.autoDownload,
       registryClient: this.registryClient,
       packageDownloader: this.packageDownloader,
-      allowedPackages: this.policy.getAllowedPackages(),
-      packageVersionPins: this.policy.getPackageVersionPins(),
-      selectedCorePackageId: this.policy.selectedCorePackage,
-      profileSourcesConfig: this.policy.getProfileSourcesConfig(),
-      profileSourceContext: profileSourceContext && structuredClone(profileSourceContext),
+      allowedPackages: policySnapshot.allowedPackages,
+      packageVersionPins: policySnapshot.packageVersionPins,
+      selectedCorePackageId: policySnapshot.selectedCorePackageId,
+      profileSourcesConfig: policySnapshot.profileSourcesConfig,
+      profileSourceContext: clonedSourceContext,
       // Only tenant profile resolution passes settings to a host source; unscoped package loads never read them.
-      profileResolutionSettings: profileSourceContext?.organizationId !== undefined && profileResolutionSettings
-        ? structuredClone(profileResolutionSettings) : undefined,
-      resolvePinnedCanonical: this.policy.capturePinnedCanonicalResolver(),
+      profileResolutionSettings: clonedResolutionSettings,
+      resolvePinnedCanonical: policySnapshot.resolvePinnedCanonical,
       canCache: () => this.policy.revision === policyRevision && getProfileSourceRevision() === sourceRevision,
       autoDownloadState: this.autoDownloadState,
+      missingProfileCache: this.missingProfileCache,
       packageProfileIndexCache: this.packageProfileIndexCache,
     };
   }

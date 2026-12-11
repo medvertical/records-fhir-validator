@@ -59,6 +59,7 @@ export function createValidatorExecutionComponents(
       core.sdLoader,
       config.profileSupplements,
       supportingResources,
+      core.sdFHIRPathExecutor,
     ),
     terminologyExecutor,
     referenceExecutor: new ReferenceExecutor(),

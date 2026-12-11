@@ -52,7 +52,7 @@ describe('the package a dependency pin chose', () => {
 
     const ranked = await rankedDeclarationsForCanonical([store], 'ValueSet', FORMAT_CODES, undefined, VERSION);
     expect(ranked?.[0]?.declaration.packageName).toBe('de.ihe-d.terminology#3.0.1');
-    await expect(findResourceInPackages<{ title?: string }>(
+    await expect(findResourceInPackages<{ url?: string; version?: string; title?: string }>(
       [store], FORMAT_CODES, ['ValueSet-1.2.276.0.76.11.35.json', 'IHEXDSformatCodeDE.json'], undefined, VERSION,
     )).resolves.toMatchObject({ title: 'current' });
     });

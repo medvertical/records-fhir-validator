@@ -38,7 +38,7 @@ see [the lock-refresh guidance](./SECURITY.md#dependency-checks-for-080--6-octob
 upstream correction permitted by the existing dependency ranges.
 
 ```sh
-npm install @records-fhir/validator@0.14.0 @records-fhir/validation-types@0.4.0
+npm install @records-fhir/validator@0.15.0 @records-fhir/validation-types@0.5.0
 ```
 
 Run the CLI against a JSON, XML, or NDJSON input:
@@ -68,9 +68,9 @@ const issues = await recordsValidator.validateRequest({
 Gate pull requests with the GitHub Action:
 
 ```yaml
-- uses: medvertical/records-fhir-validator@v0.14.0
+- uses: medvertical/records-fhir-validator@v0.15.0
   with:
-    validator-version: '0.14.0'
+    validator-version: '0.15.0'
     paths: resources/**/*.json
     fhir-version: R4
     fail-on: error
@@ -109,7 +109,7 @@ Excluded from the public boundary:
 ## Install
 
 ```sh
-npm install @records-fhir/validator@0.14.0 @records-fhir/validation-types@0.4.0
+npm install @records-fhir/validator@0.15.0 @records-fhir/validation-types@0.5.0
 ```
 
 For local profile validation, supply the exact FHIR Core and implementation-guide
@@ -152,13 +152,13 @@ depending on your trade-off between freshness and stability:
 | Goal | Pin in `uses:` | Notes |
 |---|---|---|
 | Always-latest within current major | `medvertical/records-fhir-validator@v0` | Force-moved on every stable release; never advances onto a prerelease |
-| Exact release (recommended for production CI) | `medvertical/records-fhir-validator@v0.14.0` | Immutable by release policy |
+| Exact release (recommended for production CI) | `medvertical/records-fhir-validator@v0.15.0` | Immutable by release policy |
 | Fixed Action source | `medvertical/records-fhir-validator@<commit-sha>` | Use the full commit SHA |
 
 These references pin only the Action wrapper. It installs the npm validator
 independently; without `validator-version` it selects `latest`, even when the
 Action uses an exact tag or commit SHA. Pair a fixed Action ref with an exact
-`validator-version` such as `'0.14.0'`, without `^` or `~`, as shown above.
+`validator-version` such as `'0.15.0'`, without `^` or `~`, as shown above.
 Update both pins deliberately. Transitive npm dependencies, runner images,
 FHIR packages and terminology sources require separate controls for reproducible
 results.

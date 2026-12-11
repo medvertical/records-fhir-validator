@@ -21,7 +21,15 @@ import {
 } from './tenant-profile-source-resolution.js';
 
 export interface FhirClientLike {
+  getBaseUrl?(): string;
+  baseUrl?: string;
   getResource?(resourceType: string, id: string, options?: { signal?: AbortSignal }): Promise<unknown>;
+  getResourceVersion?(
+    resourceType: string,
+    id: string,
+    versionId: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<unknown>;
   searchResources?(
     resourceType: string,
     params: Record<string, string>,

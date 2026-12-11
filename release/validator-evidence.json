@@ -195,10 +195,10 @@
   },
   "currentRelease": {
     "candidate": {
-      "validator": "0.14.0",
-      "validationTypes": "0.4.0"
+      "validator": "0.15.0",
+      "validationTypes": "0.5.0"
     },
-    "measuredAt": "2026-12-07T11:08:12.840Z",
+    "measuredAt": "2026-12-09T18:33:19.797Z",
     "r4Json": {
       "expectedCount": 530,
       "rawCount": 530,
@@ -217,10 +217,10 @@
       "clean": 441,
       "excluded": 111
     },
-    "inventorySha256": "57bed3edf5033da92f14a1984f610967bda207516a368479ecfac563284d248b",
-    "runtimeSha256": "1da540e886c83f822ac920ae8756930244b85dff04aff232b70a84a3d373bfd4",
-    "r4ReportSha256": "7744f34007f42cfdca78c40894752c1163509bba26a9ee7a5a39a555a5df419d",
-    "miiReportSha256": "f2d894511319faceeb97aa6d8d53055ee266391d420494ed1d14cbe828c724e4",
+    "inventorySha256": "1f25577a7eb2e4af2c3faf525e165ce9137b0744ddedb14d95637635372e4b22",
+    "runtimeSha256": "d0f9652d281bc6db346ff92ac5f16f6bd00f1c261a5026ed4c630af208cb002b",
+    "r4ReportSha256": "16ed74435b28a777197df5443989bf99ad578c4ab72274478a4cbd3f7269a0a5",
+    "miiReportSha256": "7ed709df5ba89b39e2421831358b41198d7ed50653c93e9bce2e7518ba432998",
     "limits": {
       "r4LiveAuthorityReobserved": false,
       "originalMeasurementReused": true

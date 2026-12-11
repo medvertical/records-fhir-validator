@@ -29,6 +29,8 @@ import type { FhirResource } from './fhir-resource.js';
 import type { SingleResourceProfileConformance } from './single-resource-profile-conformance.js';
 import type { CustomRuleSelectedRelease } from '../custom-rules/applicability.js';
 import type { LaunchContextMap } from '../validators/questionnaire-sdc-expressions.js';
+import type { FhirClientLike } from './profile-loader-utils.js';
+import type { ReferenceResourceFetcher } from '../reference/reference-fetch-deadline.js';
 import {
   shouldRunCustomRules,
   shouldValidateBestPractices,
@@ -43,6 +45,8 @@ export interface SingleResourceValidationInput {
   structureDef: StructureDefinition;
   strictMode: boolean;
   settings?: ValidationSettings;
+  fhirClient?: FhirClientLike;
+  resourceFetcher?: ReferenceResourceFetcher;
   profileFallbackIssue?: ValidationIssue | null;
   codeInferredProfile?: CodeInferredProfileMatch | null;
   contextQuestionnaire?: unknown;
@@ -82,6 +86,8 @@ export async function collectSingleResourceValidationIssues(
       structureDef: input.structureDef,
       strictMode: input.strictMode,
       settings: input.settings,
+      fhirClient: input.fhirClient,
+      resourceFetcher: input.resourceFetcher,
       contextQuestionnaire: input.contextQuestionnaire,
       referenceResolver: input.referenceResolver,
       enclosingBundle: input.enclosingBundle,

@@ -236,7 +236,7 @@ describe('validation-pack core semantics', () => {
       { packId: datedPack.id, packVersion: datedPack.version, policy: datedPack.policy, supportedProfiles: datedPack.supportedProfiles },
     );
     expect(unsupported?.code).toBe('validation-pack-unsupported-profile');
-    expect(unsupported?.details?.state).toBe('unsupported');
+    expect(unsupported?.details).toMatchObject({ state: 'unsupported' });
 
     const encodingIssue = checkAcceptedEncoding('json', {
       packId: datedPack.id,
@@ -340,7 +340,7 @@ describe('validation-pack core semantics', () => {
       { packId: pack.id, packVersion: pack.version, policy: pack.policy },
     );
     expect(missingProfile?.code).toBe('validation-pack-profile-required');
-    expect(missingProfile?.details?.state).toBe('incomplete');
+    expect(missingProfile?.details).toMatchObject({ state: 'incomplete' });
 
     const governed = applyValidationPackIssuePolicies([{
       severity: 'error',

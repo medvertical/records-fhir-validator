@@ -310,19 +310,20 @@ export class ReferenceTypeExtractor {
 // Utility Functions
 // ============================================================================
 
+const defaultExtractor = new ReferenceTypeExtractor();
+
 /**
  * Static utility function for quick resource type extraction
  */
 export function extractResourceType(reference: string): string | null {
-  const extractor = new ReferenceTypeExtractor();
-  return extractor.extractResourceType(reference);
+  return defaultExtractor.extractResourceType(reference);
 }
 
 /**
  * Static utility function for parsing references
  */
 export function parseReference(reference: string, options?: ReferenceTypeExtractionOptions): ReferenceParseResult {
-  const extractor = new ReferenceTypeExtractor(options);
+  const extractor = options ? new ReferenceTypeExtractor(options) : defaultExtractor;
   return extractor.parseReference(reference);
 }
 
@@ -345,5 +346,4 @@ export function getKnownResourceTypes(): string[] {
 // Export singleton instance
 // ============================================================================
 
-const defaultExtractor = new ReferenceTypeExtractor();
 export { defaultExtractor as referenceTypeExtractor };

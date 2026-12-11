@@ -167,7 +167,7 @@ describe('Metadata Completeness Checker', () => {
       
       // Should detect missing lastUpdated and versionId
       expect(issues.length).toBeGreaterThan(0);
-      expect(issues.every(i => i.path.startsWith('meta.'))).toBe(true);
+      expect(issues.every(i => (i.path ?? '').startsWith('meta.'))).toBe(true);
     });
 
     it('should not require security labels by default', () => {
@@ -196,9 +196,10 @@ describe('Metadata Completeness Checker', () => {
       expect(issue.aspect).toBe('metadata');
       expect(issue.resourceType).toBe('Patient');
       expect(issue.details).toBeDefined();
-      expect(issue.details?.resourceType).toBe('Patient');
-      expect(issue.details?.fieldPath).toBeDefined();
-      expect(issue.details?.requiredField).toBeDefined();
+      const details = typeof issue.details === 'object' && issue.details !== null ? issue.details : undefined;
+      expect(details?.resourceType).toBe('Patient');
+      expect(details?.fieldPath).toBeDefined();
+      expect(details?.requiredField).toBeDefined();
     });
   });
 });

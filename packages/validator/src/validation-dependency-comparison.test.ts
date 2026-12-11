@@ -5,6 +5,7 @@ import type { StructureDefinitionLoader } from './core/structure-definition-load
 import type { StructureDefinition } from './core/structure-definition-types';
 
 const definition = (min = 0): StructureDefinition => ({ resourceType: 'StructureDefinition',
+  name: 'Identifier', status: 'active', kind: 'complex-type', abstract: false,
   url: 'http://hl7.org/fhir/StructureDefinition/Identifier', version: '4.0.1', type: 'Identifier',
   snapshot: { element: [{ id: 'Identifier.value', path: 'Identifier.value', min }] } });
 
