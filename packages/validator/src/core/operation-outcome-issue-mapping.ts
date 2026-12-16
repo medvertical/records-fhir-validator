@@ -39,6 +39,8 @@ const PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
   // bb-obs-value-is-not-quantity baseline.
   ['structural-type-mismatch', 'structure'],
   ['structural-unknown-element', 'structure'],
+  ['structural-xml-element-out-of-order', 'invalid'],
+  ['structural-xml-element-empty', 'invalid'],
   // Java reports primitive date/dateTime/time/base64 format violations as
   // `invalid` while structural type mismatches remain `structure`.
   ['structural-invalid-format', 'invalid'],
@@ -72,19 +74,29 @@ const PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
   ['structural-contained-id-missing', 'invalid'],
   // A `#id` uri with no matching target — Java emits `invalid`.
   ['structural-internal-uri-unresolved', 'invalid'],
+  ['structural-additional-resource-definition-invalid', 'invalid'],
   ['structural-', 'structure'],
 
   // Profile
   ['constraint-violation-', 'invariant'],
   ['profile-constraint-violation', 'invariant'],
-  ['profile-min-value-duration-violation', 'processing'],
-  ['profile-max-value-duration-violation', 'processing'],
+  ['profile-min-value-duration-violation', 'invalid'],
+  ['profile-max-value-duration-violation', 'invalid'],
   ['profile-min-value-violation', 'invalid'],
   ['profile-max-value-violation', 'invalid'],
+  ['profile-min-length-violation', 'invalid'],
+  ['profile-attachment-max-size', 'structure'],
+  ['profile-slice-fixed-value-mismatch', 'invalid'],
+  ['profile-slice-ambiguous-match', 'invalid'],
+  ['profile-slice-pattern-mismatch', 'value'],
   ['profile-slice-', 'structure'],
-  // Java emits `structure` for unresolvable / non-absolute extension URLs (R4.uuid-extension-base, R4.patient-extension-bad).
+  ['profile-type-profile-choice-unmatched', 'structure'],
+  ['profile-type-profile-choice-multiple', 'structure'],
+  ['profile-type-profile-not-found', 'structure'],
+  // Java emits `structure` for unresolvable extension URLs (R4.uuid-extension-base)
+  // and `invalid` for non-absolute extension URLs (R4.patient-extension-bad-base).
   ['profile-extension-not-found', 'structure'],
-  ['profile-extension-url-not-absolute', 'structure'],
+  ['profile-extension-url-not-absolute', 'invalid'],
   ['profile-extension-url-missing', 'structure'],
   // Versioned extension URL and fixed-URL mismatch match Java's invalid / value codes.
   ['profile-extension-url-version', 'invalid'],
@@ -114,6 +126,7 @@ const PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
   ['reference-path-prefixed', 'value'],
   ['reference-type-mismatch', 'value'],
   ['reference-type-unknown', 'value'],
+  ['reference-aggregation-invalid', 'structure'],
   ['reference-target-', 'structure'],
   ['reference-contained-unresolved', 'structure'],
   ['reference-parameters-unresolved', 'structure'],
@@ -188,6 +201,7 @@ const PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
   // ("The link relationship type … used in search sets is prohibited in this
   // context").
   ['bundle-link-relation-prohibited', 'invalid'],
+  ['bundle-stylesheet-not-found', 'not-found'],
   // Reachability orphan diagnostic — Java emits these as `informational`
   // even though the severity is error.
   ['bundle-entry-not-reachable', 'informational'],
@@ -199,7 +213,8 @@ const PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
   ['bundle-entry-profile-choice-unmatched', 'structure'],
   ['bundle-', 'business-rule'],
 
-  // Invariant (FHIRPath constraints)
+  // Invariant (FHIRPath constraints; BestPracticeValidator and ConstraintViolationIssue emit bare 'dom-6')
+  ['dom-6', 'invariant'],
   ['invariant-', 'invariant'],
 
   // Terminology resource business rules (CodeSystem/ValueSet canonical URLs,
@@ -210,7 +225,6 @@ const PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
   ['opdef-param-max-mismatch', 'unknown'],
   ['opdef-param-', 'invalid'],
   ['measure-report-cohort-missing-score', 'required'],
-  ['ele-1-violation', 'invariant'],
   ...TX_RESOURCE_PREFIX_TO_HL7_ISSUE_TYPE,
 
   // Narrative / XHTML
@@ -224,9 +238,14 @@ const PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
   ['narrative-duplicate-ids', 'business-rule'],
   ['narrative-url-invalid', 'invalid'],
   ['narrative-invalid-nesting', 'structure'],
+  ['narrative-mixed-language-sections', 'business-rule'],
+  ['narrative-language-section', 'business-rule'],
+  ['narrative-source-class-missing', 'business-rule'],
   // textLink diagnostics: Java emits each at its own category (ips-link baseline).
   ['narrative-textlink-htmlid-not-found', 'structure'],
   ['narrative-textlink-target-not-found', 'not-found'],
+  ['narrative-textlink-target-multiple', 'invalid'],
+  ['narrative-textlink-selector-invalid', 'invalid'],
   ['narrative-textlink-uri-no-target', 'invalid'],
   // Companion `txt-1` invariant emitted alongside specific
   // disallowed-element/attribute diagnostics — Java emits this as
@@ -235,6 +254,7 @@ const PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
   // `txt-2` (non-whitespace narrative content) is likewise an invariant
   // failure in the Java reference validator.
   ['narrative-txt2-violation', 'invariant'],
+  ['narrative-missing-div', 'structure'],
   ['narrative-', 'invalid'],
 
   // Year-plausibility lint on date/dateTime/instant primitives — Java
@@ -266,8 +286,13 @@ const PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
   // StructureDefinition business rules
   ['sd-sdf-20-root-slicing', 'invariant'],
   ['sd-root-slicing-invalid', 'invalid'],
+  ['sd-eld-13-duplicate-type-code', 'invariant'],
   ['sd-eld-19-element-name', 'invariant'],
   ['sd-eld-20-element-name', 'invariant'],
+  ['sd-slicing-discriminator-missing-', 'structure'],
+  ['sd-slicing-discriminator-invalid-type', 'code-invalid'],
+  ['sd-slicing-discriminator-pattern-deprecated', 'business-rule'],
+  ['sd-type-profile-incompatible', 'exception'],
   ['sd-extension-url-mismatch', 'invalid'],
   ['sd-extension-fixed-url-override', 'value'],
   ['sd-context-invalid-element', 'invalid'],
@@ -282,6 +307,13 @@ const PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
   ['sd-binding-non-bindable-', 'business-rule'],
   ['sd-slice-must-support', 'invalid'],
   ['sd-base-circular', 'not-found'],
+  ['sd-profile-meaning-when-missing', 'not-found'],
+  ['sd-root-property-', 'invalid'],
+  ['sd-concrete-parent-unknown-child', 'invalid'],
+  ['sd-constraint-key-conflict', 'invalid'],
+  ['sd-constraint-source-invalid', 'invalid'],
+  ['sd-constraint-impose-source-not-found', 'not-found'],
+  ['sd-constraint-impose-source-mismatch', 'invalid'],
 
   ['string-security-html', 'invalid'],
   ['harness-informational', 'informational'],
@@ -305,6 +337,7 @@ export function mapToHl7IssueType(code: string | undefined): Hl7IssueType {
       return hl7Code;
     }
   }
+  if (/^[a-z]{2,4}-\d+[a-z]?-violation$/.test(code)) return 'invariant';
 
   // Fallback based on common patterns
   if (code.includes('error') || code.includes('invalid')) return 'invalid';

@@ -101,6 +101,9 @@ export {
   type ValidationPackPolicyConfig,
 } from '../validation-pack/validation-pack-policy.js';
 export {
+  createOutsideValidityIssue,
+  createPackRoutingRejectionIssue,
+  formatOutsideValidityMessage,
   matchesPackSelector,
   resolveCandidateDependencyLists,
 } from '../validation-pack/validation-pack-routing.js';
@@ -126,3 +129,4 @@ export {
   type CustomRuleSelectedRelease,
 } from '../custom-rules/applicability.js';
 export { rewriteCollectionTypeOperators } from '../validators/fhirpath-as-operator-rewrite.js';
+export { parseFhirJson, parseFhirXml, type ParsedFhirInput } from '../input/index.js';

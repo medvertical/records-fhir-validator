@@ -32,14 +32,22 @@ import {
 } from '../business-rules/element-validation-targets.js';
 import {
     buildRequiredBindingDetails,
+    describeFixedValueMismatches,
     describePatternMismatch,
     extractFixedConstraint,
+    extractMaxSize,
     extractMaxValue,
+    extractMinLength,
     extractMinValue,
     extractPatternValue,
     formatProfileIssueValue,
     hasRequiredBindingValue,
+    validateElementMaxSize,
 } from './deep-profile-constraint-utils.js';
+import {
+    extractRegexConstraint,
+    validateElementStringRegex,
+} from './element-string-constraints.js';
 
 // ============================================================================
 // Types
@@ -57,6 +65,9 @@ interface PreparedElementConstraints {
     pattern: unknown;
     min: number | undefined;
     max: number | undefined;
+    minLength: number | undefined;
+    maxSize: number | undefined;
+    regex: string | undefined;
 }
 
 interface CompiledDeepProfileConstraint {
@@ -77,9 +88,14 @@ function getDeepProfileConstraints(structureDef: StructureDefinition): readonly 
             pattern: extractPatternValue(elementDef),
             min: extractMinValue(elementDef),
             max: extractMaxValue(elementDef),
+            minLength: extractMinLength(elementDef),
+            maxSize: extractMaxSize(elementDef),
+            regex: extractRegexConstraint(elementDef),
         };
         if (constraints.fixed?.value === undefined && constraints.pattern === undefined
             && constraints.min === undefined && constraints.max === undefined
+            && constraints.minLength === undefined && constraints.maxSize === undefined
+            && constraints.regex === undefined
             && elementDef.binding?.strength !== 'required' && elementDef.maxLength === undefined) {
             continue;
         }
@@ -138,13 +154,16 @@ export class DeepProfileValidator {
         const fixedValue = fixedConstraint?.value;
         if (fixedConstraint && fixedValue !== undefined && value !== undefined) {
             if (!valueMatchesFixedConstraint(value, fixedValue, fixedConstraint.key)) {
-                issues.push(createValidationIssue({
-                    code: 'profile-fixed-value-mismatch',
-                    path,
-                    resourceType,
-                    customMessage: `Value must be exactly '${formatProfileIssueValue(fixedValue)}'`,
-                    severityOverride: 'error',
-                }));
+                for (const mismatch of describeFixedValueMismatches(value, fixedValue)) {
+                    const issuePath = mismatch.relativePath ? `${path}.${mismatch.relativePath}` : path;
+                    issues.push(createValidationIssue({
+                        code: 'profile-fixed-value-mismatch',
+                        path: issuePath,
+                        resourceType,
+                        customMessage: `Value must be exactly '${formatProfileIssueValue(mismatch.expectedValue)}'`,
+                        severityOverride: 'error',
+                    }));
+                }
             }
         }
 
@@ -180,7 +199,18 @@ export class DeepProfileValidator {
             }
         }
 
-        // 4. Check max length constraints
+        // 4. Check min/max length constraints
+        if (constraints.minLength !== undefined && typeof value === 'string') {
+            if (value.length < constraints.minLength) {
+                issues.push(createValidationIssue({
+                    code: 'profile-min-length-violation',
+                    path,
+                    resourceType,
+                    customMessage: `Value '${value}' is shorter than permitted minimum length of ${constraints.minLength}`,
+                    severityOverride: 'error',
+                }));
+            }
+        }
         if (elementDef.maxLength !== undefined && typeof value === 'string') {
             if (value.length > elementDef.maxLength) {
                 issues.push(createValidationIssue({
@@ -191,6 +221,12 @@ export class DeepProfileValidator {
                     severityOverride: 'error',
                 }));
             }
+        }
+        const maxSizeIssue = validateElementMaxSize(value, elementDef, path, resourceType, undefined, constraints.maxSize);
+        if (maxSizeIssue) issues.push(maxSizeIssue);
+        if (constraints.regex !== undefined && typeof value === 'string') {
+            const regexIssue = validateElementStringRegex(value, constraints.regex, path, resourceType);
+            if (regexIssue) issues.push(regexIssue);
         }
 
         // 5. Check minValue/maxValue for numerical types

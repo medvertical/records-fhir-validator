@@ -64,6 +64,10 @@ const REFERENCE_PATTERNS = {
     // segments and accepts it. It only resolves where the service base ends in
     // that path, which is worth a warning, not an error.
     pathPrefixed: /^\/?(?:[^/\s?#:]+\/)+?([A-Z][a-zA-Z]+)\/[A-Za-z0-9\-.]{1,64}(?:\/_history\/[A-Za-z0-9\-.]{1,64})?$/,
+
+    // Missing resourceType segment before `_history/version` (e.g. `XXX/_history/1`):
+    // flagged as a structural syntax warning by the HL7 reference validator.
+    suspectHistory: /^[A-Za-z0-9\-._]+\/_history\/[A-Za-z0-9\-._]+$/,
 };
 
 // ============================================================================
@@ -130,6 +134,15 @@ export class ReferenceFormatValidator {
                 resourceType,
                 customMessage: `Reference '${ref}' puts a path before ${pathPrefixedType}/[id]; a relative reference resolves against the service base, so this one only resolves where that base ends in the same path.`,
                 details: { reference: ref, referencedResourceType: pathPrefixedType },
+            }));
+        } else if (!isValid && REFERENCE_PATTERNS.suspectHistory.test(ref)) {
+            issues.push(createValidationIssue({
+                code: 'reference-syntax-suspicious',
+                severityOverride: 'warning',
+                path: `${path}.reference`,
+                resourceType,
+                customMessage: `The syntax of the reference '${ref}' looks incorrect, and it should be checked`,
+                details: { reference: ref },
             }));
         } else if (!isValid) {
             const isNonCanonicalUuidUrn = ref.toLowerCase().startsWith('urn:uuid:') && REFERENCE_PATTERNS.urnGeneral.test(ref);

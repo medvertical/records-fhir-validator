@@ -36,6 +36,7 @@ import { withoutSupersededSliceMinimums } from './bundle-document-context.js';
 import type { SingleResourceConformanceInput, SingleResourceProfileConformance } from './single-resource-profile-conformance.js';
 import type { SnapshotGenerator } from './snapshot-generator.js';
 import type { StructureDefinitionLoader } from './structure-definition-loader.js';
+import { collectUnresolvedDeclaredProfileWarnings } from './multi-aspect-embedded-profiles.js';
 import { createValidationErrorIssue, dedupeResourceTreeIssues } from './validation-utils.js';
 import type { CustomRuleSelectedRelease } from '../custom-rules/applicability.js';
 import { createValidationSourceContext } from './validator-terminology-snapshot-context.js';
@@ -44,6 +45,7 @@ import { annotateIssueCausalEvidence, issueCausalBasis } from './issue-causal-ev
 import type { ValidationPackPolicyConfig } from '../validation-pack/validation-pack-policy.js';
 import type { ReferenceResourceFetcher } from '../reference/reference-fetch-deadline.js';
 import { createReferenceResourceFetcher } from '../reference/reference-resource-fetcher.js';
+import type { BundleValidationRule } from './bundle-validation-rules.js';
 
 export interface RecordsSingleResourceValidationInput {
   resource: unknown;
@@ -59,6 +61,7 @@ export interface RecordsSingleResourceValidationInput {
   enclosingBundle?: Record<string, unknown>;
   containingResource?: Record<string, unknown>;
   launchContext?: LaunchContextMap;
+  bundleRules?: ReadonlyArray<BundleValidationRule>;
   organizationId?: number;
   serverId?: number;
 }
@@ -214,8 +217,7 @@ export async function executeRecordsResourceValidation(
     ),
   );
   return finalizeSingleResourceIssues({
-    resource,
-    declaredProfileUrl,
+    resource, declaredProfileUrl, explicitProfileUrl: profileUrl,
     fhirVersion,
     structureDef,
     settings,
@@ -229,6 +231,7 @@ export async function executeRecordsResourceValidation(
 async function finalizeSingleResourceIssues(params: {
   resource: FhirResource;
   declaredProfileUrl: string;
+  explicitProfileUrl?: string;
   fhirVersion: 'R4' | 'R5' | 'R6';
   structureDef: StructureDefinition;
   settings: RecordsSingleResourceValidationInput['settings'];
@@ -240,6 +243,7 @@ async function finalizeSingleResourceIssues(params: {
   const {
     resource,
     declaredProfileUrl,
+    explicitProfileUrl,
     fhirVersion,
     structureDef,
     settings,
@@ -249,6 +253,11 @@ async function finalizeSingleResourceIssues(params: {
   } = params;
   let issues = params.issues;
   if (profileLoadIssue) issues.push(profileLoadIssue);
+  if (explicitProfileUrl) {
+    issues.push(...await collectUnresolvedDeclaredProfileWarnings({
+      resource, explicitProfileUrl, fhirVersion, sdLoader: context.sdLoader,
+    }));
+  }
   issues.push(...await context.validateContainedResourcesIfNeeded(resource));
   issues.push(...await context.validateParametersResourcesIfNeeded(resource, structureDef));
   issues.push(...await collectMandatedProfileIssues(

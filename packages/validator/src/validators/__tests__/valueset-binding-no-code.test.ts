@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { bindingWithoutCodeIssues } from '../valueset-binding-no-code-rules';
 import { ValueSetValidator } from '../valueset-validator';
 
 const IDENTIFIER_TYPE = 'http://hl7.org/fhir/ValueSet/identifier-type';
@@ -47,6 +48,18 @@ describe('a bound CodeableConcept without a coding', () => {
       expect.objectContaining({
         code: 'terminology-binding-extensible-no-code', severity: 'warning', path: 'Coverage.identifier[0].type',
       }),
+    ]);
+  });
+
+  it('skips empty objects that already violate ele-1 rather than cascading extensible-no-code (Fix #68)', () => {
+    const vs = 'http://hl7.org/fhir/ValueSet/endpoint-connection-type';
+    expect(bindingWithoutCodeIssues({}, { strength: 'extensible', valueSet: vs }, 'Endpoint.connectionType', vs, undefined)).toEqual([]);
+    expect(bindingWithoutCodeIssues({ text: 'hl7-fhir-rest' }, { strength: 'extensible', valueSet: vs }, 'Endpoint.connectionType', vs, undefined)).toEqual([
+      expect.objectContaining({ code: 'terminology-binding-extensible-no-code', severity: 'warning', path: 'Endpoint.connectionType' }),
+    ]);
+    expect(bindingWithoutCodeIssues({ coding: [{ display: 'REST' }] }, { strength: 'extensible', valueSet: vs }, 'Endpoint.connectionType', vs, undefined)).toEqual([
+      expect.objectContaining({ code: 'terminology-coding-missing-system', severity: 'warning', path: 'Endpoint.connectionType.coding[0]' }),
+      expect.objectContaining({ code: 'terminology-binding-extensible-no-code', severity: 'warning', path: 'Endpoint.connectionType' }),
     ]);
   });
 });

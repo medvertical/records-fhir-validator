@@ -216,7 +216,7 @@ describe('ValueSetCodeSystemOperations', () => {
       'example-code',
       'http://loinc.org',
       undefined,
-      { url: 'https://r5.example/fhir', auth: undefined },
+      { url: 'https://r5.example/fhir', auth: undefined, isGenericRoute: true },
     );
   });
 

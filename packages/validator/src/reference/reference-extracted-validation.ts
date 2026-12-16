@@ -23,11 +23,13 @@ export function validateExtractedReferences(
   extractedRefs: ExtractedReference[],
   resourceType: string,
   constraintValidator: ReferenceTypeConstraintValidator,
+  options?: { allowConditionalReferences?: boolean },
 ): ValidationIssue[] {
   return extractedRefs.flatMap(({ path, reference }) => {
     const formatResult = validateReferenceFormat(reference, {
       path: `${path}.reference`,
       resourceType,
+      allowConditionalReferences: options?.allowConditionalReferences,
     });
     if (!formatResult.isValid || !formatResult.resourceType) {
       return annotateReferenceFormatIssues(formatResult.issues, path, reference, resourceType);

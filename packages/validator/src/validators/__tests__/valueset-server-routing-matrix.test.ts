@@ -204,7 +204,7 @@ describe('terminology server routing matrix', () => {
       'R5',
     );
 
-    expect(override).toEqual({ url: 'https://r5.example/fhir', auth: undefined });
+    expect(override).toEqual({ url: 'https://r5.example/fhir', auth: undefined, isGenericRoute: true });
     expect(hasTerminologyServer(config, override, 'R5')).toBe(true);
     expect(hasTerminologyServer(config, undefined, 'R5')).toBe(true);
   });

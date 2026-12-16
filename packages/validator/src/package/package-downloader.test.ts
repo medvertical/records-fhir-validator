@@ -44,6 +44,7 @@ describe('PackageDownloader local cache resolution', () => {
       success: true,
       packageId: 'hl7.fhir.eu.eps.r4',
       version: '1.0.0-xtehr',
+      alreadyInstalled: true,
     });
     expect(result.path).toContain('hl7.fhir.eu.eps.r4#1.0.0-xtehr');
   });
@@ -65,6 +66,7 @@ describe('PackageDownloader local cache resolution', () => {
       success: true,
       packageId: 'hl7.fhir.eu.eps.r4',
       version: '1.0.0-xtehr',
+      alreadyInstalled: true,
     });
   });
 
@@ -507,7 +509,7 @@ describe('PackageDownloader local cache resolution', () => {
     const downloader = packageDownloaderForArchive(cacheRoot, archive);
 
     await expect(downloader.downloadAndInstall('hl7.fhir.test', '1.0.0'))
-      .resolves.toMatchObject({ success: true });
+      .resolves.toMatchObject({ success: true, alreadyInstalled: false });
   });
 
   it('rejects archive traversal entries and leaves the parent directory untouched', async () => {

@@ -85,6 +85,35 @@ describe('CodeSystem reconciliation stays within the selected edition', () => {
       .toContainEqual(expect.objectContaining({ code: 'terminology-display-mismatch',
         details: expect.objectContaining({ codeSystemVersion: current, resolvedCodeSystemVersion: current }) }));
   });
+
+  it('does not pin server-specific snapshot versions across fallback servers for unversioned non-SNOMED systems', async () => {
+    const rxnorm = 'http://www.nlm.nih.gov/research/umls/rxnorm';
+    const rxConfig = {
+      strategy: 'server-first' as const,
+      serverUrl: primary,
+      servers: [
+        { id: 'termbox', url: primary, enabled: true, fhirVersions: ['R4' as const], capabilities: { notableSystems: [rxnorm], supportsValidateCode: true } },
+        { id: 'tx', url: fallback, enabled: true, fhirVersions: ['R4' as const] },
+      ],
+    };
+    get.mockResolvedValueOnce({ data: response('code', '12072026') })
+      .mockResolvedValueOnce({ data: response('positive', '11022026') });
+
+    const result = await validateCodeInCodeSystemWithFallbacks({
+      apiClient: new TerminologyApiClient(rxConfig),
+      code: '70618',
+      system: rxnorm,
+      display: 'Penicillin',
+      fhirVersion: 'R4',
+      primaryOverride: { url: primary, isGenericRoute: true },
+      resolutionConfig: rxConfig,
+    });
+
+    expect(result).toMatchObject({ valid: true, codeSystemVersion: '11022026' });
+    expect(get).toHaveBeenNthCalledWith(2, fallback + '/CodeSystem/$validate-code', expect.objectContaining({
+      params: expect.not.objectContaining({ version: '12072026' }),
+    }));
+  });
 });
 
 describe('reported CodeSystem version is usable evidence', () => {

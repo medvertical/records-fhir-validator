@@ -4,6 +4,8 @@ import type { ElementDefinition } from '../core/structure-definition-types.js';
 import { isDeepStrictEqual } from 'util';
 import { validateElementValueBounds } from './element-rule-value-bounds.js';
 import { constraintTypeMatchesElement } from './element-constraint-type.js';
+import { describeFixedValueMismatches, validateElementMaxSize } from './deep-profile-constraint-utils.js';
+import { extractRegexConstraint, validateElementStringRegex } from './element-string-constraints.js';
 
 interface PatternMismatch {
   message: string;
@@ -54,13 +56,20 @@ export class ElementRulesValidator {
     for (const fixedKey of fixedKeys) {
       const expected = elementDef[fixedKey];
       if (!this.matchesFixedValue(value, expected)) {
-        issues.push(createValidationIssue({
-          code: 'profile-fixed-value-mismatch',
-          path,
-          resourceType: 'Unknown',
-          profile: profileUrl,
-          messageParams: { path, expected: formatValue(expected), actual: formatValue(value) },
-        }));
+        for (const mismatch of describeFixedValueMismatches(value, expected)) {
+          const issuePath = mismatch.relativePath ? `${path}.${mismatch.relativePath}` : path;
+          issues.push(createValidationIssue({
+            code: 'profile-fixed-value-mismatch',
+            path: issuePath,
+            resourceType: 'Unknown',
+            profile: profileUrl,
+            messageParams: {
+              path: issuePath,
+              expected: formatValue(mismatch.expectedValue),
+              actual: formatValue(mismatch.actualValue),
+            },
+          }));
+        }
       }
     }
 
@@ -116,9 +125,17 @@ export class ElementRulesValidator {
           messageParams: { path, maxLength: elementDef.maxLength, actualLength: value.length },
         }));
       }
+
+      const regex = extractRegexConstraint(elementDef);
+      if (regex !== undefined) {
+        const regexIssue = validateElementStringRegex(value, regex, path, path.split('.')[0] || 'Unknown', profileUrl);
+        if (regexIssue) issues.push(regexIssue);
+      }
     }
 
     issues.push(...validateElementValueBounds(value, elementDef, path, profileUrl));
+    const maxSizeIssue = validateElementMaxSize(value, elementDef, path, path.split('.')[0] || 'Unknown', profileUrl);
+    if (maxSizeIssue) issues.push(maxSizeIssue);
 
     return issues;
   }

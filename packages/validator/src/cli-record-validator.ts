@@ -7,15 +7,27 @@ import { inferCodeBasedProfiles } from './core/code-inferred-profiles.js';
 import { getPrimaryDeclaredProfile } from './core/declared-profile-utils.js';
 import type { recordsValidator } from './index.js';
 import type { FhirInputDiagnostic } from './input/fhir-input-types.js';
+import { getResourceRawFormat } from './input/raw-format.js';
 import { attachSourceLocationsToIssues, type IssueSourceMap } from './input/issue-source-location.js';
 import { profileCanonicalMetadata } from './utils/sensitive-logging-metadata.js';
-import { evaluateSupportedProfilePolicy } from './validation-pack/validation-pack-routing.js';
+import {
+  applyValidationPackIssuePolicies,
+  checkAcceptedEncoding,
+} from './validation-pack/validation-pack-policy.js';
+import {
+  evaluateSupportedProfilePolicy,
+  formatOutsideValidityMessage,
+  resolveCandidateDependencyLists,
+} from './validation-pack/validation-pack-routing.js';
 import type { CompiledValidationPack } from './validation-pack/compiled-validation-pack-schema.js';
 import { extractCompliesWithClaims, type ComplianceStatus } from './validators/complies-with-result.js';
 
 export interface CliRecordExecutionContext {
   advisorRules?: AdvisorRule[];
   compiledPack?: CompiledValidationPack;
+  packageViewDir?: string;
+  /** True when `cli-pack-executor` already executed pack policy governance inside the engine. */
+  packExecutorHandledPolicy?: boolean;
 }
 
 export type CliValidateRequest = typeof recordsValidator.validateRequest;
@@ -66,44 +78,17 @@ export async function validateResourceRecord(
       ...(requestedProfileUrl ? { profileUrl: requestedProfileUrl } : {}),
       fhirVersion: options.fhirVersion,
     });
-    const packPolicyIssue = executionContext?.compiledPack
-      ? evaluateSupportedProfilePolicy(resource, profileUrl, {
-        packId: executionContext.compiledPack.id,
-        packVersion: executionContext.compiledPack.version,
-        policy: executionContext.compiledPack.policy,
-        supportedProfiles: executionContext.compiledPack.supportedProfiles,
-      })
-      : null;
-
-    const rawIssueList: CliValidationIssue[] = [
-      ...(packPolicyIssue ? [packPolicyIssue as unknown as CliValidationIssue] : []),
-      ...inputDiagnostics.map((diagnostic) => ({
-        severity: 'error',
-        code: diagnostic.code === 'xml-text-not-allowed'
-          ? 'structural-xml-text-not-allowed'
-          : diagnostic.code === 'xml-attribute-empty'
-            ? 'structural-xml-attribute-empty'
-            : 'structural-xml-attribute-undefined',
-        message: diagnostic.message,
-        path: diagnostic.path,
-        ...(diagnostic.location ? { sourceLocation: { line: diagnostic.location.line, column: diagnostic.location.column } } : {}),
-      } as unknown as CliValidationIssue)),
-      ...(Array.isArray(issues) ? issues.map(issue => {
-        const details = issue.details;
-        if (typeof details !== 'object' || details === null || !('complianceStatus' in details)
-          || !('profileRef' in details) || typeof details.profileRef !== 'string') return issue;
-        const claimedCanonical = claims.get(details.profileRef);
-        if (!claimedCanonical) return issue;
-        const status = details.complianceStatus;
-        if (status === 'fail' || status === 'unresolved' || status === 'unknown' || status === 'pass') {
-          assessments.set(claimedCanonical, status);
-        }
-        return { ...issue, claimedCanonical };
-      }) : []),
-    ];
-    const governedIssues: CliValidationIssue[] = executionContext?.advisorRules?.length
-      ? applyAdvisorRules(rawIssueList as unknown as ValidationIssue[], executionContext.advisorRules).resultIssues as unknown as CliValidationIssue[]
-      : rawIssueList;
+    const packPolicy = applyPackPolicyOnIssues({
+      resource,
+      profileUrl,
+      options,
+      executionContext,
+      inputDiagnostics,
+      issues,
+      claims,
+      assessments,
+    });
+    const governedIssues = packPolicy;
     const issueList = attachSourceLocationsToIssues(
       governedIssues,
       resource.resourceType,
@@ -144,4 +129,94 @@ export async function validateResourceRecord(
       issues: 0,
     };
   }
+}
+
+function applyPackPolicyOnIssues(params: {
+  resource: FhirResourceLike;
+  profileUrl: string;
+  options: CliOptions;
+  executionContext?: CliRecordExecutionContext;
+  inputDiagnostics: FhirInputDiagnostic[];
+  issues: unknown;
+  claims: Map<string, string>;
+  assessments: Map<string, ComplianceStatus>;
+}): CliValidationIssue[] {
+  const { resource, profileUrl, options, executionContext, inputDiagnostics, issues, claims, assessments } = params;
+  const pack = executionContext?.compiledPack;
+  const applyLocalPackPolicy = Boolean(pack && !executionContext?.packExecutorHandledPolicy);
+  const packPolicyConfig = pack ? {
+    packId: pack.id,
+    packVersion: pack.version,
+    fhirVersion: pack.fhirVersion,
+    policy: pack.policy,
+    supportedProfiles: pack.supportedProfiles,
+    dependencyListTransforms: pack.dependencyLists.flatMap(dep => dep.messageTransforms),
+  } : undefined;
+
+  const encodingIssue = applyLocalPackPolicy
+    ? checkAcceptedEncoding(getResourceRawFormat(resource), packPolicyConfig, resource.resourceType)
+    : null;
+  const packPolicyIssue = applyLocalPackPolicy
+    ? evaluateSupportedProfilePolicy(resource, profileUrl, packPolicyConfig)
+    : null;
+  const dateResolution = applyLocalPackPolicy && pack && options.validationDate
+    ? resolveCandidateDependencyLists(pack, resource, { validationDateOverride: options.validationDate })
+    : null;
+  const outsideValidityIssue = dateResolution?.status === 'outside-validity' && pack ? {
+    severity: 'error',
+    aspect: 'profile',
+    code: 'validation-pack-outside-validity',
+    path: `${resource.resourceType}.meta.profile`,
+    message: formatOutsideValidityMessage(pack, dateResolution.businessDate),
+  } : null;
+
+  const xmlEmptyPaths = new Set(
+    inputDiagnostics.filter(d => d.code === 'xml-element-empty' && d.path).map(d => d.path),
+  );
+  const filteredIssues = Array.isArray(issues) && xmlEmptyPaths.size > 0
+    ? issues.filter(i => !(i.code === 'structural-empty-object' && i.path && xmlEmptyPaths.has(i.path)))
+    : issues;
+  const rawIssueList: CliValidationIssue[] = [
+    ...(encodingIssue ? [encodingIssue as unknown as CliValidationIssue] : []),
+    ...(packPolicyIssue ? [packPolicyIssue as unknown as CliValidationIssue] : []),
+    ...(outsideValidityIssue ? [outsideValidityIssue as unknown as CliValidationIssue] : []),
+    ...inputDiagnostics.map((diagnostic) => ({
+      severity: 'error',
+      code: diagnostic.code === 'xml-text-not-allowed'
+        ? 'structural-xml-text-not-allowed'
+        : diagnostic.code === 'xml-attribute-empty'
+          ? 'structural-xml-attribute-empty'
+          : diagnostic.code === 'xml-element-undefined'
+            ? 'structural-unknown-element'
+            : diagnostic.code === 'xml-element-out-of-order'
+              ? 'structural-xml-element-out-of-order'
+              : diagnostic.code === 'xml-element-empty'
+                ? 'structural-xml-element-empty'
+                : 'structural-xml-attribute-undefined',
+      message: diagnostic.message,
+      path: diagnostic.path,
+      ...(diagnostic.location ? { sourceLocation: { line: diagnostic.location.line, column: diagnostic.location.column } } : {}),
+    } as unknown as CliValidationIssue)),
+    ...(Array.isArray(filteredIssues) ? filteredIssues.map(issue => {
+      const details = issue.details;
+      if (typeof details !== 'object' || details === null || !('complianceStatus' in details)
+        || !('profileRef' in details) || typeof details.profileRef !== 'string') return issue;
+      const claimedCanonical = claims.get(details.profileRef);
+      if (!claimedCanonical) return issue;
+      const status = details.complianceStatus;
+      if (status === 'fail' || status === 'unresolved' || status === 'unknown' || status === 'pass') {
+        assessments.set(claimedCanonical, status);
+      }
+      return { ...issue, claimedCanonical };
+    }) : []),
+  ];
+  const packGovernedIssues: CliValidationIssue[] = applyLocalPackPolicy && packPolicyConfig
+    ? applyValidationPackIssuePolicies(
+      rawIssueList as unknown as ValidationIssue[],
+      packPolicyConfig,
+    ).resultIssues as unknown as CliValidationIssue[]
+    : rawIssueList;
+  return executionContext?.advisorRules?.length
+    ? applyAdvisorRules(packGovernedIssues as unknown as ValidationIssue[], executionContext.advisorRules).resultIssues as unknown as CliValidationIssue[]
+    : packGovernedIssues;
 }

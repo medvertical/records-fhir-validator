@@ -100,6 +100,22 @@ export class PackageCanonicalIndex {
     return built.byCanonical.get(`${resourceType}|${bareCanonical(canonical)}`) ?? [];
   }
 
+  /**
+   * All declarations explicitly recorded in the index for `canonical`, even when
+   * unrelated sibling packages are opaque. Callers checking positive existence
+   * can trust these entries without discarding them due to an opaque neighbor.
+   */
+  async knownDeclarationsFor(
+    rootDirectories: readonly string[],
+    resourceType: string,
+    canonical: string,
+  ): Promise<readonly CanonicalDeclaration[] | null> {
+    if (!INDEXED_RESOURCE_TYPES.has(resourceType)) return null;
+    const built = await this.ensure(rootDirectories);
+    if (!built) return null;
+    return built.byCanonical.get(`${resourceType}|${bareCanonical(canonical)}`) ?? [];
+  }
+
   clear(): void {
     this.current = null;
   }

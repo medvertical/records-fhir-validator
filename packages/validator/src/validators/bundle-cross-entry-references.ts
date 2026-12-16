@@ -14,6 +14,10 @@ import {
     type BundleReferenceIndexes,
     type ResolvedReference,
 } from './bundle-cross-entry-reference-resolution.js';
+import {
+    createAmbiguousTypeIdWarnings,
+    createVersionedTypeIdWarnings,
+} from './bundle-cross-entry-type-id-warnings.js';
 
 interface ReferenceContext {
     entries: unknown[];
@@ -136,7 +140,17 @@ function createClosedBundleReferenceIssues(context: ReferenceContext): Validatio
     const issuePath = getReferenceIssuePath(context);
 
     if (context.resolved.hasTypeIdMatch && context.ref.includes('/_history/')) {
-        issues.push(...createVersionedTypeIdWarnings(context, issuePath));
+        const matches = findEntryFullUrlsByLogicalRef(context.entries, context.unversioned);
+        const fullTarget = composeFullTarget(context.ref, context.sourceFullUrl);
+        issues.push(...createVersionedTypeIdWarnings({
+            matches,
+            matchCount: context.resolved.matchCount || 0,
+            ref: context.ref,
+            unversioned: context.unversioned,
+            sourceFullUrl: context.sourceFullUrl,
+            fullTarget,
+            issuePath,
+        }));
     } else if (
         context.resolved.hasTypeIdMatch
         && !context.resolved.multipleMatches
@@ -174,40 +188,6 @@ function createClosedBundleReferenceIssues(context: ReferenceContext): Validatio
     return issues;
 }
 
-function createVersionedTypeIdWarnings(context: ReferenceContext, issuePath: string): ValidationIssue[] {
-    const issues: ValidationIssue[] = [];
-    const matches = findEntryFullUrlsByLogicalRef(context.entries, context.unversioned);
-    const fullTarget = composeFullTarget(context.ref, context.sourceFullUrl);
-
-    issues.push(createValidationIssue({
-        code: 'required',
-        path: issuePath,
-        resourceType: 'Bundle',
-        customMessage:
-            `The bundle contains no match for ${fullTarget} ` +
-            'by the rules of Bundle reference resolution, but it has multiple resources ' +
-            `that match ${context.ref} by resource type and id`,
-        severityOverride: 'warning',
-    }));
-
-    const matchCount = Math.max(matches.length, context.resolved.matchCount || 0);
-    for (let matchIndex = 0; matchIndex < matchCount; matchIndex++) {
-        const matchedFullUrl = matches[matchIndex] || composeFullTarget(context.unversioned, context.sourceFullUrl);
-        issues.push(createValidationIssue({
-            code: 'required',
-            path: issuePath,
-            resourceType: 'Bundle',
-            customMessage:
-                `Entry ${matchIndex + 1} matches the reference ${context.ref} by type and id ` +
-                `but its fullUrl ${matchedFullUrl} does not match the full target URL ` +
-                `${fullTarget} by Bundle resolution rules`,
-            severityOverride: 'warning',
-        }));
-    }
-
-    return issues;
-}
-
 function createOpenBundleReferenceIssues(
     context: ReferenceContext,
     _indexes: BundleReferenceIndexes,
@@ -235,6 +215,16 @@ function createOpenBundleReferenceIssues(
     const issuePath = getReferenceIssuePath(context);
     const matches = findEntryIndexesByLogicalRef(context.entries, context.unversioned);
     const nonRestfulSource = isRelativeReference(context.ref) && !deriveBundleBaseUrl(context.sourceFullUrl);
+
+    if (matches.length > 1 && isRelativeReference(context.ref) && !nonRestfulSource) {
+        return createAmbiguousTypeIdWarnings({
+            entries: context.entries,
+            matches,
+            ref: context.ref,
+            issuePath,
+            fullTarget: composeFullTarget(context.ref, context.sourceFullUrl),
+        });
+    }
 
     return matches.map((matchedEntryIndex) => {
         const entry = context.entries[matchedEntryIndex];

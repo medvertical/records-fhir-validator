@@ -15,6 +15,7 @@ import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/index.js';
 import { extractAnchorTargets, validateNarrativeImageSources, validateNarrativeTextLinks } from './narrative-fragment-targets.js';
 import { validateNarrativeDiv } from './narrative-xhtml-rules.js';
+import { validateNarrativeMixedLanguageSections } from './narrative-control-rules.js';
 
 // ============================================================================
 // Narrative Validator
@@ -53,6 +54,7 @@ export class NarrativeValidator {
             issues.push(...validateNarrativeDiv(div, basePath, resourceType));
             issues.push(...validateLocalNarrativeHyperlinks(div, `${basePath}.div`, resourceType));
             issues.push(...validateNarrativeImageSources(div, resource, `${basePath}.div`, resourceType));
+            issues.push(...validateNarrativeMixedLanguageSections(div, `${basePath}.div`, resourceType));
 
             // Language tag check: if the resource has .language, the div
             // should have matching lang AND xml:lang attributes (FHIR rule,

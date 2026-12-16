@@ -93,16 +93,7 @@ export function validateUcumAtPath(
 
       if (result.valid) {
         if (ucumCodeHasAnnotation(q.code)) {
-          issues.push(createTerminologyIssue({
-            severity: 'information',
-            code: 'terminology-ucum-annotation',
-            message: `UCUM code '${q.code}' at ${finalPath} contains a human-readable annotation. UCUM annotations are ignored semantically, so validation should not depend on them`,
-            path: finalPath,
-            details: {
-              code: q.code,
-              system: UCUM_SYSTEM_URL,
-            },
-          }));
+          issues.push(createUcumAnnotationIssue(q.code, finalPath));
         }
         continue;
       }
@@ -182,6 +173,16 @@ export function buildInvalidUcumIssueDetails(
       ? `Replace UCUM code '${code}' with '${suggestion.code}'. Keep the human-readable unit label separate from Quantity.code if needed.`
       : `Replace UCUM code '${code}' with a valid UCUM expression for ${UCUM_SYSTEM_URL}.`,
   };
+}
+
+export function createUcumAnnotationIssue(code: string, path: string): ValidationIssue {
+  return createTerminologyIssue({
+    severity: 'information',
+    code: 'terminology-ucum-annotation',
+    message: `UCUM code '${code}' at ${path} contains a human-readable annotation. UCUM annotations are ignored semantically, so validation should not depend on them`,
+    path,
+    details: { code, system: UCUM_SYSTEM_URL, bestPractice: true },
+  });
 }
 
 export function buildInvalidUcumMessage(

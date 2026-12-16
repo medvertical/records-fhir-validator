@@ -65,6 +65,8 @@ export interface TerminologyServerOverride {
     auth?: TerminologyApiAuthConfig;
     /** The selected server explicitly declares the requested SNOMED edition. */
     authoritativeSnomedEdition?: boolean;
+    /** True when routed by generic capability or release fallback rather than preferredSystems/edition. */
+    isGenericRoute?: boolean;
 }
 
 export type TerminologyUsageContext = {
@@ -227,6 +229,7 @@ export const EXTERNAL_CODE_SYSTEMS = new Set([
     'http://loinc.org',
     'http://snomed.info/sct',
     'http://www.nlm.nih.gov/research/umls/rxnorm',
+    'http://hl7.org/fhir/sid/cvx',
     'http://standardterms.edqm.eu',
     'http://www.cms.gov/Medicare/Coding/HCPCSReleaseCodeSets',
 ]);

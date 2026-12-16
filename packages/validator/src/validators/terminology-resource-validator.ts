@@ -37,8 +37,10 @@ import {
 } from './conceptmap-resource-validator.js';
 import { validateValueSetComposeFilters } from './valueset-compose-filter-validator.js';
 import { validateValueSetExpansion } from './valueset-expansion-validator.js';
+import { getCachedCodeSystem } from './terminology-resource-utils.js';
 import { ValueSetCache } from './valueset-cache.js';
-import type { CodeSystem } from './valueset-types.js';
+import { versionedCacheKey } from './valueset-package-utils.js';
+import type { CodeSystem, ValueSet } from './valueset-types.js';
 
 // ============================================================================
 // Constants
@@ -81,7 +83,7 @@ export class TerminologyResourceValidator {
       case 'CodeSystem':
         return validateCodeSystemResource(resourceRecord, fhirVersion, this.cache);
       case 'ValueSet':
-        return this.validateValueSet(resourceRecord);
+        return this.validateValueSet(resourceRecord, fhirVersion);
       case 'ConceptMap':
         return validateConceptMapResource(resourceRecord, this.cache, codeSystems, options);
       default:
@@ -93,7 +95,10 @@ export class TerminologyResourceValidator {
   // ValueSet
   // ==========================================================================
 
-  private validateValueSet(vs: Record<string, unknown>): ValidationIssue[] {
+  private validateValueSet(
+    vs: Record<string, unknown>,
+    fhirVersion: 'R4' | 'R5' | 'R6',
+  ): ValidationIssue[] {
     const issues: ValidationIssue[] = [];
 
     // NOTE: Top-level URL absoluteness and urn:uuid validity are already
@@ -110,16 +115,19 @@ export class TerminologyResourceValidator {
       }
     }
 
-    // --- compose.include.system must be absolute + filter checks ---
+    // --- compose.include / compose.exclude system & filter checks ---
     const compose = asRecord(vs.compose);
-    if (Array.isArray(compose?.include)) {
-      for (let i = 0; i < compose.include.length; i++) {
-        const include = compose.include[i];
-        const system = asRecord(include)?.system;
-        if (typeof system === 'string' && system.startsWith('#')) {
+    for (const part of ['include', 'exclude'] as const) {
+      const entries = compose?.[part];
+      if (!Array.isArray(entries)) continue;
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        const entryPath = `ValueSet.compose.${part}[${i}]`;
+        const system = asRecord(entry)?.system;
+        if (part === 'include' && typeof system === 'string' && system.startsWith('#')) {
           issues.push(createValidationIssue({
             code: 'tx-valueset-compose-system-fragment',
-            path: `ValueSet.compose.include[${i}]`,
+            path: entryPath,
             resourceType: 'ValueSet',
             customMessage:
               `URI values in ValueSet.compose.include.system must be absolute. ` +
@@ -127,24 +135,12 @@ export class TerminologyResourceValidator {
               `and reference it using the http://hl7.org/fhir/StructureDefinition/valueset-system extension`,
             severityOverride: 'error',
           }));
+        } else if (typeof system === 'string' && !system.startsWith('#')) {
+          const wrongVsIssue = validateComposeSystemNotValueSet(entry, entryPath, fhirVersion, this.cache);
+          if (wrongVsIssue) issues.push(wrongVsIssue);
         }
 
-        issues.push(...validateValueSetComposeFilters(
-          include,
-          `ValueSet.compose.include[${i}]`,
-          this.cache,
-        ));
-      }
-    }
-
-    // --- compose.exclude[] filters get the same treatment ---
-    if (Array.isArray(compose?.exclude)) {
-      for (let i = 0; i < compose.exclude.length; i++) {
-        issues.push(...validateValueSetComposeFilters(
-          compose.exclude[i],
-          `ValueSet.compose.exclude[${i}]`,
-          this.cache,
-        ));
+        issues.push(...validateValueSetComposeFilters(entry, entryPath, this.cache));
       }
     }
 
@@ -155,6 +151,51 @@ export class TerminologyResourceValidator {
 
     return issues;
   }
+}
+
+function validateComposeSystemNotValueSet(
+  entry: unknown,
+  path: string,
+  fhirVersion: 'R4' | 'R5' | 'R6',
+  cache: ValueSetCache,
+): ValidationIssue | null {
+  const record = asRecord(entry);
+  const rawSystem = typeof record?.system === 'string' ? record.system : '';
+  const [baseSystem, pipedVersion] = rawSystem.split('|');
+  if (!baseSystem) return null;
+  const requestedVersion = (typeof record?.version === 'string' && record.version)
+    ? record.version
+    : pipedVersion || undefined;
+  const cacheKey = requestedVersion ? `${baseSystem}|${requestedVersion}` : baseSystem;
+  if (getCachedCodeSystem(cacheKey, cache) ?? getCachedCodeSystem(baseSystem, cache)) {
+    return null;
+  }
+
+  const resolvedVs: ValueSet | null | undefined =
+    (requestedVersion ? cache.getValueSetFile(versionedCacheKey(baseSystem, requestedVersion, fhirVersion)) : undefined)
+    ?? cache.getValueSetFile(versionedCacheKey(baseSystem, undefined, fhirVersion))
+    ?? cache.getValueSetFile(rawSystem)
+    ?? cache.getValueSetFile(baseSystem);
+  if (!resolvedVs || resolvedVs.resourceType !== 'ValueSet') return null;
+
+  const firstInclude = resolvedVs.compose?.include?.[0];
+  const refSystem = typeof firstInclude?.system === 'string' && firstInclude.system ? firstInclude.system : undefined;
+  const refVersion = typeof firstInclude?.version === 'string' && firstInclude.version ? firstInclude.version : undefined;
+  const referencedSystem = refSystem && refVersion ? `${refSystem}|${refVersion}` : refSystem;
+
+  return createValidationIssue({
+    code: 'tx-valueset-compose-system-is-valueset',
+    path,
+    resourceType: 'ValueSet',
+    customMessage: referencedSystem
+      ? `The system '${baseSystem}' is actually a value set, which itself refers to the system '${referencedSystem}' so that may be what is intended here`
+      : `The system '${baseSystem}' is actually a value set, not a code system`,
+    severityOverride: 'error',
+    details: {
+      system: baseSystem,
+      ...(referencedSystem ? { referencedSystem } : {}),
+    },
+  });
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {

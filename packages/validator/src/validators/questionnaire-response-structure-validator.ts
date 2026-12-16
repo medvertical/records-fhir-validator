@@ -1,17 +1,21 @@
 import { createValidationIssue } from '../issues/index.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { validateQuestionnaireAnswerTypes } from './questionnaire-answer-validator.js';
-import { isQuestionnaireItemEnabled } from './questionnaire-enable-when.js';
+import {
+  buildQuestionnaireAnswerMap,
+  buildScopedQuestionnaireAnswerMap,
+  flattenQuestionnaireScopeChain,
+  isQuestionnaireItemEnabled,
+  validateScopedGroupRequiredItems,
+} from './questionnaire-enable-when.js';
 import type {
-  AnswerOption,
-  EnableWhen,
-  QuestionnaireExtension,
   QuestionnaireItem,
   QuestionnaireResponseAnswer,
   QuestionnaireResponseItem,
 } from './questionnaire-types.js';
 import type { ValueSetCache } from './valueset-cache.js';
 import { visitQuestionnaireResponseItems } from './questionnaire-response-traversal.js';
+import { normalizeQuestionnaireItem } from './questionnaire-item-normalization.js';
 
 export function buildQuestionnaireItemMap(
   items: unknown[],
@@ -55,9 +59,15 @@ export function validateQuestionnaireResponseItems(
   questionMap: Map<string, QuestionnaireItem>,
   basePath: string,
   cache: ValueSetCache,
+  rootAnswerMap?: Map<string, QuestionnaireResponseAnswer[]>,
 ): ValidationIssue[] {
+  const effectiveRootMap = rootAnswerMap ?? (() => {
+    const map = new Map<string, QuestionnaireResponseAnswer[]>();
+    buildQuestionnaireAnswerMap(items, map);
+    return map;
+  })();
   const issues: ValidationIssue[] = [];
-  visitQuestionnaireResponseItems(items, basePath, (item, path) => {
+  visitQuestionnaireResponseItems(items, basePath, (item, path, scope) => {
     if (!item.linkId) return false;
 
     const question = questionMap.get(item.linkId);
@@ -105,7 +115,31 @@ export function validateQuestionnaireResponseItems(
       }));
     }
 
-    validateRequiredResponseItem(item, question, path, issues);
+    const enabled = question.enableWhen?.length
+      ? isQuestionnaireItemEnabled(
+          question,
+          buildScopedQuestionnaireAnswerMap(flattenQuestionnaireScopeChain(scope, items), effectiveRootMap),
+        )
+      : true;
+    if (!enabled && Array.isArray(item.answer) && item.answer.length > 0) {
+      issues.push(createValidationIssue({
+        code: 'qr-enablewhen-not-enabled',
+        path,
+        resourceType: 'QuestionnaireResponse',
+        customMessage: `Item has answer, even though it is not enabled (item id = '${question.linkId}')`,
+        severityOverride: 'error',
+      }));
+    }
+
+    if (enabled) {
+      validateRequiredResponseItem(item, question, path, issues);
+      if (question.type === 'group' && Array.isArray(question.item) && question.item.length > 0) {
+        issues.push(...validateScopedGroupRequiredItems(
+          Array.isArray(item.item) ? item.item : [], question.item, path,
+          scope, items, effectiveRootMap, normalizeQuestionnaireItem,
+        ));
+      }
+    }
 
     if (!question.repeats && Array.isArray(item.answer) && item.answer.length > 1) {
       issues.push(createValidationIssue({
@@ -127,121 +161,6 @@ export function validateQuestionnaireResponseItems(
     }
   });
   return issues;
-}
-
-function normalizeQuestionnaireItem(item: Record<string, unknown>): QuestionnaireItem | undefined {
-  if (typeof item.linkId !== 'string' || !isQuestionnaireItemType(item.type)) return undefined;
-
-  const answerOptions = Array.isArray(item.answerOption)
-    ? item.answerOption.map(normalizeAnswerOption)
-    : undefined;
-  const enableWhen = Array.isArray(item.enableWhen)
-    ? item.enableWhen.flatMap(entry => {
-        const normalized = normalizeEnableWhen(entry);
-        return normalized ? [normalized] : [];
-      })
-    : undefined;
-  const extensions = Array.isArray(item.extension)
-    ? item.extension.flatMap(entry => {
-        const normalized = normalizeQuestionnaireExtension(entry);
-        return normalized ? [normalized] : [];
-      })
-    : undefined;
-
-  return {
-    linkId: item.linkId,
-    type: item.type,
-    ...(typeof item.text === 'string' ? { text: item.text } : {}),
-    ...(typeof item.required === 'boolean' ? { required: item.required } : {}),
-    ...(typeof item.repeats === 'boolean' ? { repeats: item.repeats } : {}),
-    ...(typeof item.readOnly === 'boolean' ? { readOnly: item.readOnly } : {}),
-    ...(typeof item.maxLength === 'number' ? { maxLength: item.maxLength } : {}),
-    ...(answerOptions ? { answerOption: answerOptions } : {}),
-    ...(typeof item.answerValueSet === 'string' ? { answerValueSet: item.answerValueSet } : {}),
-    ...(enableWhen ? { enableWhen } : {}),
-    ...(item.enableBehavior === 'all' || item.enableBehavior === 'any'
-      ? { enableBehavior: item.enableBehavior }
-      : {}),
-    ...(extensions ? { extension: extensions } : {}),
-    ...(Array.isArray(item.item) ? { item: item.item } : {}),
-  };
-}
-
-const QUESTIONNAIRE_ITEM_TYPES: ReadonlySet<string> = new Set([
-  'group', 'display', 'boolean', 'decimal', 'integer', 'date', 'dateTime',
-  'time', 'string', 'text', 'url', 'choice', 'open-choice', 'attachment',
-  'reference', 'quantity',
-]);
-
-function isQuestionnaireItemType(value: unknown): value is QuestionnaireItem['type'] {
-  return typeof value === 'string' && QUESTIONNAIRE_ITEM_TYPES.has(value);
-}
-
-function normalizeAnswerOption(value: unknown): AnswerOption {
-  const option = asRecord(value);
-  if (!option) return {};
-  const coding = asRecord(option.valueCoding);
-  const reference = asRecord(option.valueReference);
-  const extensions = Array.isArray(option.extension)
-    ? option.extension.flatMap(entry => {
-        const extension = asRecord(entry);
-        return extension && typeof extension.url === 'string'
-          ? [{ url: extension.url, ...(typeof extension.valueBoolean === 'boolean' ? { valueBoolean: extension.valueBoolean } : {}) }]
-          : [];
-      })
-    : undefined;
-  return {
-    ...(typeof option.valueInteger === 'number' ? { valueInteger: option.valueInteger } : {}),
-    ...(typeof option.valueDate === 'string' ? { valueDate: option.valueDate } : {}),
-    ...(typeof option.valueTime === 'string' ? { valueTime: option.valueTime } : {}),
-    ...(typeof option.valueString === 'string' ? { valueString: option.valueString } : {}),
-    ...(coding && typeof coding.code === 'string' ? { valueCoding: {
-      code: coding.code,
-      ...(typeof coding.system === 'string' ? { system: coding.system } : {}),
-      ...(typeof coding.display === 'string' ? { display: coding.display } : {}),
-    } } : {}),
-    ...(reference && typeof reference.reference === 'string' ? { valueReference: { reference: reference.reference } } : {}),
-    ...(extensions ? { extension: extensions } : {}),
-  };
-}
-
-function normalizeEnableWhen(value: unknown): EnableWhen | undefined {
-  const condition = asRecord(value);
-  if (!condition || typeof condition.question !== 'string' || !isEnableWhenOperator(condition.operator)) {
-    return undefined;
-  }
-  const coding = asRecord(condition.answerCoding);
-  const quantity = asRecord(condition.answerQuantity);
-  const reference = asRecord(condition.answerReference);
-  return {
-    question: condition.question, operator: condition.operator,
-    ...(typeof condition.answerBoolean === 'boolean' ? { answerBoolean: condition.answerBoolean } : {}),
-    ...(typeof condition.answerDecimal === 'number' ? { answerDecimal: condition.answerDecimal } : {}),
-    ...(typeof condition.answerInteger === 'number' ? { answerInteger: condition.answerInteger } : {}),
-    ...(typeof condition.answerDate === 'string' ? { answerDate: condition.answerDate } : {}),
-    ...(typeof condition.answerDateTime === 'string' ? { answerDateTime: condition.answerDateTime } : {}),
-    ...(typeof condition.answerTime === 'string' ? { answerTime: condition.answerTime } : {}),
-    ...(typeof condition.answerString === 'string' ? { answerString: condition.answerString } : {}),
-    ...(coding && typeof coding.code === 'string' ? { answerCoding: { code: coding.code, ...(typeof coding.system === 'string' ? { system: coding.system } : {}) } } : {}),
-    ...(quantity && typeof quantity.value === 'number' ? { answerQuantity: { value: quantity.value, ...(typeof quantity.unit === 'string' ? { unit: quantity.unit } : {}) } } : {}),
-    ...(reference && typeof reference.reference === 'string' ? { answerReference: { reference: reference.reference } } : {}),
-  };
-}
-
-function isEnableWhenOperator(value: unknown): value is EnableWhen['operator'] {
-  return value === 'exists' || value === '=' || value === '!=' || value === '>'
-    || value === '<' || value === '>=' || value === '<=';
-}
-
-function normalizeQuestionnaireExtension(value: unknown): QuestionnaireExtension | undefined {
-  const source = asRecord(value);
-  if (!source) return undefined;
-  const extension: QuestionnaireExtension = {};
-  for (const [key, entry] of Object.entries(source)) {
-    if (key !== 'url') extension[key] = entry;
-  }
-  if (typeof source.url === 'string') extension.url = source.url;
-  return extension;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -288,7 +207,7 @@ function checkRequiredHierarchy(
     if (question.required && !isPresent && question.type !== 'display' && isQuestionnaireItemEnabled(question, answerMap)) {
       pushRequiredItemIssue(question, issues);
     }
-    if (Array.isArray(question.item) && (question.type !== 'group' || isPresent || question.required)) {
+    if (Array.isArray(question.item) && (question.type !== 'group' || (!isPresent && question.required))) {
       for (let i = question.item.length - 1; i >= 0; i--) stack.push(question.item[i]);
     }
   }

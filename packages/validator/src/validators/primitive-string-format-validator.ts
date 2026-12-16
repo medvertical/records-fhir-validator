@@ -6,6 +6,7 @@ import {
   isWhitespaceOnlyString,
 } from './string-character-rules.js';
 import { createMarkdownEmbeddedHtmlIssue } from './markdown-embedded-html-rules.js';
+import { validateIdPrimitiveFormat } from './primitive-identifier-format-rules.js';
 
 const INVALID_FORMAT_VALUE_PREVIEW_LIMIT = 120;
 
@@ -76,6 +77,8 @@ export function validatePrimitiveStringFormat(
           value,
           'code',
         );
+    case 'id':
+      return validateIdPrimitiveFormat(value, path, profileUrl);
     case 'string':
       return createStringMaxLengthIssue(value, path, profileUrl)
         ?? createStringWhitespacePaddingIssue(value, path, profileUrl);

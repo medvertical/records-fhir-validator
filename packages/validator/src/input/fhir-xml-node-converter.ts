@@ -3,12 +3,10 @@ import type { FhirInputDiagnostic, FhirInputLocation, ParsedFhirInput } from './
 import { primitiveValue } from './fhir-xml-primitive-value.js';
 import { numberSource, recordNumberSource } from './number-source.js';
 import {
-  PRIMITIVE_TYPE_NAMES,
-  createSchemaCursor,
-  cursorVersion,
-  resolveChild,
-  type SchemaCursor,
+  PRIMITIVE_TYPE_NAMES, createSchemaCursor, createXmlChildOrderTracker,
+  cursorVersion, isComplexXmlType, resolveChild, type SchemaCursor,
 } from './fhir-xml-schema-cursor.js';
+import { collectSerialisationDiagnostics } from './fhir-xml-serialisation-diagnostics.js';
 
 export const FHIR_XML_NAMESPACE = 'http://hl7.org/fhir';
 export const XHTML_XML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
@@ -65,9 +63,6 @@ export function createXmlNode(tag: SaxesTagNS, location: FhirInputLocation): Xml
   };
 }
 
-/** Attributes FHIR XML defines on an ordinary element. */
-const ALLOWED_ATTRIBUTES = new Set(['value', 'id', 'url']);
-
 export function convertFhirXmlRoot(
   root: XmlNode,
   sourceMap: ParsedFhirInput['sourceMap'],
@@ -104,7 +99,7 @@ function convertNode(
     // thing twice. `rootResource` covers the resource element itself, which
     // has no parent to have been resolved from.
     const known = rootResource || declaredType !== undefined;
-    collectSerialisationDiagnostics(node, path, declaredType, collectInto, known);
+    collectSerialisationDiagnostics(node, path, declaredType ?? cursor?.type, collectInto, known);
   }
   if (node.uri === XHTML_XML_NAMESPACE && node.local === 'div') {
     return { value: serializeXml(node) };
@@ -132,6 +127,15 @@ function convertNode(
       : undefined;
     for (const child of node.children) {
       const resolved = resolveChild(elementCursor, child.local);
+      if (elementCursor && !resolved) {
+        collectInto?.push({
+          code: 'xml-element-undefined',
+          path,
+          message: `Undefined element '${child.local}' at ${path}`,
+          location: child.location,
+        });
+        continue;
+      }
       const childConverted = convertNode(
         child, `${path}._${child.local}`, sourceMap, false, node.local,
         resolved?.next, resolved?.type, collectInto,
@@ -144,7 +148,7 @@ function convertNode(
     return sidecar;
   };
 
-  if (rawValue !== undefined) {
+  if (rawValue !== undefined && !isComplexXmlType(declaredType ?? cursor?.type)) {
     const converted: ConvertedNode = {
       value: primitiveValue(parentLocal, node.local, rawValue, declaredType),
     };
@@ -169,18 +173,44 @@ function convertNode(
     return { value: undefined, primitiveSidecar: buildSidecar() };
   }
 
+  return convertComplexElement(node, path, sourceMap, rootResource, cursor, id, url, collectInto);
+}
+
+function convertComplexElement(
+  node: XmlNode,
+  path: string,
+  sourceMap: ParsedFhirInput['sourceMap'],
+  rootResource: boolean,
+  cursor: SchemaCursor | undefined,
+  id: string | undefined,
+  url: string | undefined,
+  collectInto: FhirInputDiagnostic[] | undefined,
+): ConvertedNode {
   const output: Record<string, unknown> = {};
   if (rootResource) output.resourceType = node.local;
   if (id) output.id = id;
   if (url) output.url = url;
+  const orderTracker = createXmlChildOrderTracker();
   for (const child of node.children) {
     const resolved = resolveChild(cursor, child.local);
+    if (!rootResource && cursor && cursor.path === '' && !resolved && child.uri === FHIR_XML_NAMESPACE && collectInto) {
+      collectInto.push({
+        code: 'xml-element-undefined', path,
+        message: `Undefined element '${child.local}' at ${path}`, location: child.location,
+      });
+      continue;
+    }
     const forceArray = resolved ? resolved.isArray : isRepeatingElement(node.local, child.local);
     const existing = output[child.local];
     const index = Array.isArray(existing) ? existing.length : existing === undefined ? 0 : 1;
     const array = forceArray || existing !== undefined;
+    const childElementPath = childPath(path, child.local, index, array);
+    const outOfOrder = collectInto && child.uri === FHIR_XML_NAMESPACE ? orderTracker.check(child.local, resolved?.order) : undefined;
+    if (outOfOrder && collectInto) {
+      collectInto.push({ code: 'xml-element-out-of-order', path: childElementPath, message: outOfOrder, location: child.location });
+    }
     const converted = convertNode(
-      child, childPath(path, child.local, index, array), sourceMap, false, node.local,
+      child, childElementPath, sourceMap, false, node.local,
       resolved?.next, resolved?.type, collectInto,
     );
     // An absent primitive value keeps its slot in a repeating element, because
@@ -210,7 +240,6 @@ function convertNode(
   }
   return { value: output };
 }
-
 
 function setProperty(output: Record<string, unknown>, name: string, value: unknown, forceArray: boolean): number {
   if (UNSAFE_PROPERTY_NAMES.has(name)) throw new Error(`FHIR XML contains unsafe element name: ${name}`);
@@ -246,83 +275,19 @@ function setPrimitiveSidecar(
   output[sidecarName] = values;
 }
 
-function collectSerialisationDiagnostics(
-  node: XmlNode,
-  path: string,
-  declaredType: string | undefined,
-  diagnostics: FhirInputDiagnostic[],
-  known: boolean,
-): void {
-  // Only a leaf element. Text interleaved with child elements means the
-  // element is being used as markup — a narrative whose namespace is wrong,
-  // say — and that defect is reported on its own terms rather than as stray
-  // text.
-  if (known && node.children.length === 0) {
-    for (const item of node.content) {
-      if (typeof item !== 'string' || item.trim().length === 0) continue;
-      diagnostics.push({
-        code: 'xml-text-not-allowed',
-        path,
-        message: `Text should not be present ('${item.trim()}')`,
-        location: node.location,
-      });
-      break;
-    }
-  }
-  for (const attribute of node.attributes) {
-    if (attribute.uri !== '') continue;
-    if (ALLOWED_ATTRIBUTES.has(attribute.local)) {
-      // An attribute written as `url=""` carries no value. The conversion
-      // drops it, so afterwards it is indistinguishable from an attribute
-      // that was never written at all.
-      if (attribute.value.length === 0) {
-        diagnostics.push({
-          code: 'xml-attribute-empty',
-          path,
-          message: 'value cannot be empty',
-          location: node.location,
-        });
-      }
-      continue;
-    }
-    diagnostics.push({
-      code: 'xml-attribute-undefined',
-      path,
-      message: `Undefined attribute '@${attribute.local}' on ${node.local}`
-        + (declaredType ? ` for type ${declaredType}` : ''),
-      location: node.location,
-    });
-  }
-}
-
 function attribute(node: XmlNode, local: string): string | undefined {
   return node.attributes.find((candidate) => candidate.local === local && candidate.uri === '')?.value;
 }
-
 function isRepeatingElement(parent: string, child: string): boolean {
   return COMMON_REPEATING_ELEMENTS.has(child) || REPEATING_PARENT_CHILD.has(`${parent}.${child}`);
 }
-
 function childPath(parentPath: string, name: string, index: number, array: boolean): string {
   return `${parentPath}.${name}${array ? `[${index}]` : ''}`;
 }
-
 function serializeXml(node: XmlNode): string {
-  const attributes = node.attributes
-    .map((item) => ` ${item.name}="${escapeAttribute(item.value)}"`)
-    .join('');
-  const content = node.content
-    .map((item) => typeof item === 'string' ? escapeText(item) : serializeXml(item))
-    .join('');
-  return content
-    ? `<${node.name}${attributes}>${content}</${node.name}>`
-    : `<${node.name}${attributes}/>`;
+  const attributes = node.attributes.map((item) => ` ${item.name}="${escapeAttribute(item.value)}"`).join('');
+  const content = node.content.map((item) => typeof item === 'string' ? escapeText(item) : serializeXml(item)).join('');
+  return content ? `<${node.name}${attributes}>${content}</${node.name}>` : `<${node.name}${attributes}/>`;
 }
-
-function escapeText(value: string): string {
-  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
-
-function escapeAttribute(value: string): string {
-  return escapeText(value).replace(/"/g, '&quot;');
-}
+function escapeText(value: string): string { return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+function escapeAttribute(value: string): string { return escapeText(value).replace(/"/g, '&quot;'); }

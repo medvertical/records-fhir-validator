@@ -145,4 +145,59 @@ describe('validateParametersReferenceIssues', () => {
     });
     expect(issues.filter(i => i.code === 'reference-parameters-unresolved')).toEqual([]);
   });
+
+  describe('Parameters carried as a batch/transaction Bundle entry', () => {
+    const operationParameters = {
+      resourceType: 'Parameters',
+      id: 'op-in',
+      parameter: [{
+        name: 'entry',
+        resource: {
+          resourceType: 'MedicationRequest',
+          id: 'mr-1',
+          medicationReference: { reference: 'Medication/server-held' },
+          basedOn: [{ reference: 'urn:uuid:3b1b7c7e-5f8a-4b38-9d8e-0f0a7f3d1c11' }],
+        },
+      }],
+    };
+    const bundleOf = (type: string) => ({
+      resourceType: 'Bundle',
+      type,
+      entry: [{ fullUrl: 'urn:uuid:a', resource: operationParameters, request: { method: 'POST', url: '$op' } }],
+    });
+
+    const refOf = (details: unknown) =>
+      typeof details === 'object' && details !== null ? (details as Record<string, unknown>).reference : undefined;
+
+    it.each(['batch', 'transaction', 'batch-response', 'transaction-response'])(
+      'lets relative references resolve server-side inside a %s Bundle but still requires URN targets',
+      async type => {
+        const issues = await new ReferenceExecutor().validate({
+          resource: operationParameters,
+          enclosingBundle: bundleOf(type),
+        });
+        const unresolved = issues.filter(i => i.code === 'reference-parameters-unresolved');
+        expect(unresolved.map(i => refOf(i.details))).toEqual(['urn:uuid:3b1b7c7e-5f8a-4b38-9d8e-0f0a7f3d1c11']);
+      },
+    );
+
+    it.each(['collection', 'document', 'message'])(
+      'keeps flagging unresolved relative references inside a %s Bundle',
+      async type => {
+        const issues = await new ReferenceExecutor().validate({
+          resource: operationParameters,
+          enclosingBundle: bundleOf(type),
+        });
+        expect(issues.filter(i => i.code === 'reference-parameters-unresolved').map(i => refOf(i.details)))
+          .toEqual(expect.arrayContaining(['Medication/server-held']));
+      },
+    );
+
+    it('keeps flagging unresolved relative references for a standalone Parameters', async () => {
+      const issues = await validateParametersReferenceIssues(
+        operationParameters, 'Parameters', extractReferences(operationParameters, 'Parameters'),
+      );
+      expect(issues.map(i => refOf(i.details))).toEqual(expect.arrayContaining(['Medication/server-held']));
+    });
+  });
 });

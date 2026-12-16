@@ -230,7 +230,7 @@ export async function loadExtensionTargetDefinition(
   const declaration = extractExtensionDefinitions(source).byUrl.get(normalizeExtensionUrlForMatching(url));
   const profile = await loadExtensionProfile(loader, declaration?.profileUrl ?? url,
     declaration?.profileUrl ? source : null, family);
-  if (!profile || profile.snapshot?.element?.length || !profile.differential?.element?.length) return profile;
+  if (!profile || profile.snapshot?.element?.length || (!profile.differential?.element?.length && !profile.baseDefinition)) return profile;
   const element = await generator.generateSnapshot(profile, { fhirVersion: family, cacheResults: false });
   const materialized = { ...profile, snapshot: { element } };
   copyProfilePackageProvenance(profile, materialized);

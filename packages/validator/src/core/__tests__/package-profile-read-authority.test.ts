@@ -36,7 +36,9 @@ async function fixture(indexed = true) {
   const folder = join(root, 'example.targets#1.0.0', 'package'); const foreign = join(root, 'foreign');
   await fs.mkdir(folder, { recursive: true }); await fs.mkdir(foreign);
   await fs.writeFile(join(folder, 'package.json'), JSON.stringify({ name: 'example.targets', version: '1.0.0', fhirVersions: ['4.0.1'] }));
+  const priorTime = new Date(Date.now() - 2_000);
   await fs.writeFile(join(folder, 'A.json'), JSON.stringify(definition()));
+  await fs.utimes(join(folder, 'A.json'), priorTime, priorTime);
   await fs.writeFile(join(foreign, 'A.json'), JSON.stringify(definition(canonical, 0)));
   if (indexed) await fs.writeFile(join(folder, '.index.json'), indexBody());
   return { root, folder, foreign, file: join(folder, 'A.json') };

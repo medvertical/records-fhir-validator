@@ -114,4 +114,62 @@ describe('validateCodingHygiene', () => {
 
     expect(validateCodingHygiene(resource, [])).toEqual([]);
   });
+
+  it('flags Coding.system values carrying an appended |version suffix (#30)', () => {
+    const issues = validateCodingHygiene({
+      resourceType: 'Observation',
+      code: {
+        coding: [{ system: 'http://loinc.org|2.83', code: '8867-4' }],
+      },
+    }, []);
+
+    expect(issues).toContainEqual(expect.objectContaining({
+      code: 'terminology-code-invalid',
+      severity: 'error',
+      path: 'Observation.code.coding[0].system',
+      details: expect.objectContaining({
+        reason: 'system-contains-version',
+        suggestedSystem: 'http://loinc.org',
+        suggestedVersion: '2.83',
+      }),
+    }));
+  });
+
+  it('flags ValueSet URLs misplaced in Coding.system (#30)', () => {
+    const issues = validateCodingHygiene({
+      resourceType: 'Observation',
+      category: [{
+        coding: [{ system: 'http://hl7.org/fhir/ValueSet/observation-category', code: 'vital-signs' }],
+      }],
+    }, []);
+
+    expect(issues).toContainEqual(expect.objectContaining({
+      code: 'terminology-coding-system-valueset',
+      severity: 'error',
+      path: 'Observation.category[0].coding[0].system',
+      details: expect.objectContaining({
+        reason: 'system-is-valueset-url',
+        valueSetUrl: 'http://hl7.org/fhir/ValueSet/observation-category',
+      }),
+    }));
+  });
+
+  it('warns when canonical http:// CodeSystems use https:// in Coding.system (#30)', () => {
+    const issues = validateCodingHygiene({
+      resourceType: 'Observation',
+      code: {
+        coding: [{ system: 'https://loinc.org', code: '8867-4' }],
+      },
+    }, []);
+
+    expect(issues).toContainEqual(expect.objectContaining({
+      code: 'terminology-code-invalid',
+      severity: 'warning',
+      path: 'Observation.code.coding[0].system',
+      details: expect.objectContaining({
+        reason: 'system-scheme-https',
+        suggestedSystem: 'http://loinc.org',
+      }),
+    }));
+  });
 });

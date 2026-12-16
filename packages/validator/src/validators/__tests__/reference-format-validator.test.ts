@@ -351,5 +351,16 @@ describe('ReferenceFormatValidator', () => {
         it('accepts any absolute URI the reference validator accepts', () => {
             expect(validator.validateReferenceString('resource:0', 'Bundle.entry[1].resource.patient', 'Bundle')).toEqual([]);
         });
+
+        it('flags missing-type _history relative references such as XXX/_history/1 as suspicious syntax warnings', () => {
+            expect(validator.validateReferenceString('XXX/_history/1', 'List.entry[0].item', 'List')).toEqual([
+                expect.objectContaining({
+                    code: 'reference-syntax-suspicious',
+                    severity: 'warning',
+                    path: 'List.entry[0].item.reference',
+                    message: "The syntax of the reference 'XXX/_history/1' looks incorrect, and it should be checked",
+                }),
+            ]);
+        });
     });
 });

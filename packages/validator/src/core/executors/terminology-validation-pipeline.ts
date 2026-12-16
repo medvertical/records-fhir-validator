@@ -17,6 +17,7 @@ import { TerminologyElementPlanCache } from './terminology-element-plan-cache.js
 import { validateTerminologyElement } from './terminology-element-validator.js';
 import { appendTerminologyFailure } from './terminology-executor-helpers.js';
 import { createTerminologyGlobalRules } from './terminology-global-rule-plan.js';
+import { filterStructureContainedDisplayIssues } from '../../validators/valueset-contained-resolver.js';
 import { TerminologySlicePlanCache } from './terminology-slice-plan-cache.js';
 import type { TerminologyValidationPort } from './terminology-validation-port.js';
 
@@ -147,6 +148,8 @@ export class TerminologyValidationPipeline {
       fhirVersion,
       sourceContext,
       supportingResources: this.supportingResources,
+      valueSetCache: this.valueSetCache,
+      codeSystemReferenceLookupCache: this.codeSystemReferenceLookupCache,
     });
     for (const rule of globalRules) {
       try {
@@ -163,6 +166,11 @@ export class TerminologyValidationPipeline {
       }
     }
     context.onDisplayEvidence?.(createResourceDisplayReconciler(valueSetValidator, resource, fhirVersion));
-    return issues;
+    const displayLanguage = (resource as { language?: unknown })?.language;
+    return filterStructureContainedDisplayIssues(
+      issues,
+      structureDef,
+      typeof displayLanguage === 'string' && displayLanguage ? displayLanguage : undefined,
+    );
   }
 }

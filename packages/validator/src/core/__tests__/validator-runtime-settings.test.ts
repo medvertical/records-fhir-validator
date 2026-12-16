@@ -235,4 +235,24 @@ describe('applyProfileLoadingSettings', () => {
 
     expect(loader.setAutoDownload).not.toHaveBeenCalled();
   });
+
+  it('preserves constructor basePackageVersionPins when applyProfileLoadingSettings merges settings pins', () => {
+    const loader = {
+      isAutoDownloadEnabled: vi.fn(() => true),
+      setAutoDownload: vi.fn(),
+      setProfileSourcesConfig: vi.fn(),
+      setAllowedPackages: vi.fn(),
+      setPackageVersionPins: vi.fn(),
+    } as unknown as StructureDefinitionLoader;
+
+    applyProfileLoadingSettings(
+      loader,
+      { packageDownload: { pinnedVersions: { 'de.basisprofil.r4': '1.5.4' } } } as ValidationSettings,
+      { 'de.gematik.erezept-workflow.r4': '1.6.4', 'de.basisprofil.r4': '1.5.0' },
+    );
+    expect(loader.setPackageVersionPins).toHaveBeenCalledWith({
+      'de.gematik.erezept-workflow.r4': '1.6.4',
+      'de.basisprofil.r4': '1.5.4',
+    });
+  });
 });

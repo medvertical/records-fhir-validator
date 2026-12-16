@@ -30,7 +30,7 @@ const SNOMED_NAMED_FILTER_PROPS = new Set([
   'parent', 'child', 'normalForm', 'normalFormTerse',
 ]);
 
-/** Preload CodeSystems referenced by ValueSet.compose filters into the cache. */
+/** Preload CodeSystems (and check whether a compose system URL is actually a ValueSet) into the cache. */
 export async function loadValueSetFilterCodeSystems(
   resource: unknown,
   fhirVersion: FhirVersion,
@@ -50,34 +50,53 @@ export async function loadValueSetFilterCodeSystems(
     ...(Array.isArray(compose.include) ? compose.include : []),
     ...(Array.isArray(compose.exclude) ? compose.exclude : []),
   ];
-  for (const entry of entries) {
-    if (!isObjectRecord(entry) || !Array.isArray(entry.filter) || entry.filter.length === 0) continue;
-    const rawSystem = typeof entry.system === 'string' ? entry.system : '';
-    const [system, pipedVersion] = rawSystem.split('|');
-    const requestedVersion = (typeof entry.version === 'string' && entry.version) ? entry.version : pipedVersion || undefined;
-    if (system && !isTxOnlySystem(system)) {
-      const cacheKey = requestedVersion ? `${system}|${requestedVersion}` : system;
-      if (!getCachedCodeSystem(cacheKey, cache)) {
-        const cs = await loader.loadCodeSystem(system, fhirVersion.slice(1), requestedVersion).catch(() => null);
-        if (cs && (!requestedVersion || cs.version === requestedVersion)) {
-          cache.setCodeSystem(cacheKey, cs);
-          if (!getCachedCodeSystem(system, cache)) cache.setCodeSystem(system, cs);
+  await cache.sourceContexts.run(fhirVersion, async () => {
+    for (const entry of entries) {
+      if (!isObjectRecord(entry)) continue;
+      await preloadEntrySystem(entry, fhirVersion, cache, loader);
+      if (!Array.isArray(entry.filter) || entry.filter.length === 0) continue;
+      for (const filter of entry.filter) {
+        if (!isObjectRecord(filter) || filter.op !== '=' || typeof filter.value !== 'string') continue;
+        const parsed = parseSystemVersionCode(filter.value);
+        if (!parsed || isTxOnlySystem(parsed.system)) continue;
+        const subKey = parsed.version ? `${parsed.system}|${parsed.version}` : parsed.system;
+        if (getCachedCodeSystem(subKey, cache)) continue;
+        const subCs = await loader.loadCodeSystem(parsed.system, fhirVersion.slice(1), parsed.version).catch(() => null);
+        if (subCs && (!parsed.version || subCs.version === parsed.version)) {
+          cache.setCodeSystem(subKey, subCs);
+          if (!getCachedCodeSystem(parsed.system, cache)) cache.setCodeSystem(parsed.system, subCs);
         }
       }
     }
-    for (const filter of entry.filter) {
-      if (!isObjectRecord(filter) || filter.op !== '=' || typeof filter.value !== 'string') continue;
-      const parsed = parseSystemVersionCode(filter.value);
-      if (!parsed || isTxOnlySystem(parsed.system)) continue;
-      const subKey = parsed.version ? `${parsed.system}|${parsed.version}` : parsed.system;
-      if (getCachedCodeSystem(subKey, cache)) continue;
-      const subCs = await loader.loadCodeSystem(parsed.system, fhirVersion.slice(1), parsed.version).catch(() => null);
-      if (subCs && (!parsed.version || subCs.version === parsed.version)) {
-        cache.setCodeSystem(subKey, subCs);
-        if (!getCachedCodeSystem(parsed.system, cache)) cache.setCodeSystem(parsed.system, subCs);
-      }
+  });
+}
+
+async function preloadEntrySystem(
+  entry: ObjectRecord,
+  fhirVersion: FhirVersion,
+  cache: ValueSetCache,
+  loader: ValueSetPackageLoader,
+): Promise<void> {
+  const rawSystem = typeof entry.system === 'string' ? entry.system : '';
+  const [system, pipedVersion] = rawSystem.split('|');
+  const requestedVersion = (typeof entry.version === 'string' && entry.version) ? entry.version : pipedVersion || undefined;
+  if (!system || system.startsWith('#') || isTxOnlySystem(system)) return;
+
+  const cacheKey = requestedVersion ? `${system}|${requestedVersion}` : system;
+  let cs = getCachedCodeSystem(cacheKey, cache) ?? getCachedCodeSystem(system, cache);
+  if (!cs) {
+    const loaded = await loader.loadCodeSystem(system, fhirVersion.slice(1), requestedVersion).catch(() => null);
+    if (loaded && (!requestedVersion || loaded.version === requestedVersion)) {
+      cache.setCodeSystem(cacheKey, loaded);
+      if (!getCachedCodeSystem(system, cache)) cache.setCodeSystem(system, loaded);
+      cs = loaded;
     }
   }
+  if (cs) return;
+
+  const versionedUrl = requestedVersion ? `${system}|${requestedVersion}` : system;
+  await loader.loadValueSetResource(versionedUrl, fhirVersion).catch(() => null)
+    ?? (requestedVersion ? await loader.loadValueSetResource(system, fhirVersion).catch(() => null) : null);
 }
 
 /**

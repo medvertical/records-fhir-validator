@@ -10,10 +10,17 @@ import type { MultiAspectDeps } from './multi-aspect-dependencies.js';
 import type { AspectResult, ValidateOneFn } from './multi-aspect-types.js';
 import { isExcludedByModulePolicy } from './semantic-aspect-plan.js';
 import { profileResourceTypeApplicability } from './profile-resource-type.js';
+import { resolveNormalizedContainedProfile } from '../validators/structure-definition-target-profile-rules.js';
 import { logger } from '../logger.js';
 import { getFhirPathModel } from './fhirpath-context.js';
 import { KNOWN_FHIR_RESOURCE_TYPES } from '../reference/reference-resource-types.js';
 import { ProfileConformanceReuse } from './profile-conformance-reuse.js';
+import {
+  conformanceRootCauses,
+  createConformanceFailureEvidence,
+  profileConformanceCycleKey,
+  type ProfileConformanceCycleTracker,
+} from './profile-conformance-cycle.js';
 import type { SupportingResourceRegistry } from './supporting-resource-registry.js';
 import type { ValueSetValidator } from '../validators/valueset-validator.js';
 import {
@@ -65,6 +72,7 @@ interface ProfileConformanceScope {
   enclosingBundle?: Record<string, unknown>;
   containingResource?: Record<string, unknown>;
   reuse?: ProfileConformanceReuse;
+  cycleTracker?: ProfileConformanceCycleTracker;
   settings?: unknown;
   throwIfStopped?: () => void;
   supportingResources?: SupportingResourceRegistry;
@@ -95,9 +103,13 @@ export function createProfileConformanceCheck(scope: ProfileConformanceScope): P
   const check: ProfileConformanceCheck = async (resource, profileUrl, referencingProfile = scope.referencingProfile) => {
     const requestedProfile = profileUrl;
     failures.delete(resource, requestedProfile, referencingProfile);
-    let profile: StructureDefinition | null;
+    let profile: StructureDefinition | null = resolveNormalizedContainedProfile(
+      profileUrl, referencingProfile, scope.referencingProfile,
+    );
+    const isContainedProfile = profile !== null;
+    if (profile?.url) profileUrl = profile.url;
     const loadStartedAt = performance.now();
-    try {
+    if (!isContainedProfile) try {
       if (referencingProfile && scope.sdLoader.loadReferencedProfile) {
         profile = await scope.sdLoader.loadReferencedProfile(profileUrl, referencingProfile, scope.fhirVersion);
       } else {
@@ -160,16 +172,16 @@ export function createProfileConformanceCheck(scope: ProfileConformanceScope): P
     }
 
     return evaluateProfileConformance(scope, resource, profileUrl, profile, sourceKey,
-      issues => failures.record(resource, requestedProfile, referencingProfile, issues));
+      issues => failures.record(resource, requestedProfile, referencingProfile, issues), isContainedProfile);
   };
   if (scope.sdLoader.getProfileResolutionContext?.()?.terminologySnapshotSha256) check.isApplicableTo = async (resourceType, profileUrl) => {
     try {
       const parent = scope.referencingProfile;
-      const profile = parent && scope.sdLoader.loadReferencedProfile
+      const profile = resolveNormalizedContainedProfile(profileUrl, parent) ?? (parent && scope.sdLoader.loadReferencedProfile
         ? await scope.sdLoader.loadReferencedProfile(profileUrl, parent, scope.fhirVersion)
         : await scope.sdLoader.loadProfile(parent
           ? await scope.sdLoader.referencedProfileUrl?.(profileUrl, parent, scope.fhirVersion) ?? profileUrl
-          : profileUrl, scope.fhirVersion);
+          : profileUrl, scope.fhirVersion));
       return profile ? profileResourceTypeApplicability(profile, resourceType, scope.fhirVersion) : undefined;
     } catch {
       // The actual conformance check owns incomplete/error receipts and snapshot failures.
@@ -187,6 +199,7 @@ async function evaluateProfileConformance(
   profile: StructureDefinition,
   sourceKey: string | undefined,
   recordFailures: (issues: ValidationIssue[]) => void,
+  allowInline?: boolean,
 ): Promise<boolean | undefined> {
   const terminologySnapshotSha256 = scope.sdLoader.getProfileResolutionContext?.()?.terminologySnapshotSha256;
   const effectiveContainingResource = isBundleEntryResource(scope.enclosingBundle, resource)
@@ -216,11 +229,19 @@ async function evaluateProfileConformance(
       return settled.completed;
     }
   }
+  const cycleKey = scope.cycleTracker ? profileConformanceCycleKey(resource, profileUrl) : undefined;
+  if (cycleKey && scope.cycleTracker?.active.has(cycleKey)) {
+    scope.cycleTracker.hits++;
+    return true;
+  }
+  const cycleHitsBefore = scope.cycleTracker?.hits ?? 0;
+  const addedCycleKey = Boolean(cycleKey && scope.cycleTracker && !scope.cycleTracker.active.has(cycleKey));
+  if (addedCycleKey && cycleKey) scope.cycleTracker!.active.add(cycleKey);
   const evaluate = () => withSelectedProfileDefinition(profile, scope.fhirVersion, () => scope.validateOne(
     resource, profileUrl, scope.fhirVersion,
     scope.recursionDepth + 1, scope.enclosingBundle,
     false, effectiveContainingResource, true,
-  ), sourceKey);
+  ), sourceKey, allowInline ? { allowInline: true } : undefined);
   let result: Awaited<ReturnType<ValidateOneFn>>;
   let remember: ((verdict: boolean, failureIssues: ValidationIssue[]) => void) | undefined;
   let finish: (() => void) | undefined;
@@ -273,13 +294,15 @@ async function evaluateProfileConformance(
       return provedFailures.length > 0 ? false : undefined;
     }
     const verdict = !result.aspects.some(aspect => aspect.issues.some(isBlockingError));
-    if (remember && !result.aspects.some(aspect =>
+    const cycleHitInside = (scope.cycleTracker?.hits ?? 0) > cycleHitsBefore;
+    if (remember && !cycleHitInside && !result.aspects.some(aspect =>
       aspect.issues.some(isNonBlockingTerminology)
       || conformanceEvidenceIssues(aspect).some(isNonBlockingTerminology))) {
       remember(verdict, provedFailures);
     }
     return verdict;
   } finally {
+    if (addedCycleKey && cycleKey) scope.cycleTracker?.active.delete(cycleKey);
     finish?.();
   }
 }
@@ -292,26 +315,6 @@ function conformanceEvidenceIssues(aspect: AspectResult): ValidationIssue[] {
   return aspect.evidenceIssues
     ? aspect.evidenceIssues.filter(issue => !isExcludedByModulePolicy(issue))
     : aspect.issues;
-}
-
-function createConformanceFailureEvidence() {
-  const failures = new WeakMap<object, Map<string, Map<object | undefined, ValidationIssue[]>>>();
-  return {
-    read: (resource: object, profile: string, source?: object) => failures.get(resource)?.get(profile)?.get(source),
-    delete: (resource: object, profile: string, source?: object) => failures.get(resource)?.get(profile)?.delete(source),
-    record(resource: object, profile: string, source: object | undefined, issues: ValidationIssue[]) {
-      const profiles = failures.get(resource) ?? new Map();
-      const sources = profiles.get(profile) ?? new Map();
-      sources.set(source, issues); profiles.set(profile, sources); failures.set(resource, profiles);
-    },
-  };
-}
-
-function conformanceRootCauses(issue: ValidationIssue): string[] {
-  if (!issue.details || typeof issue.details !== 'object') return issue.code ? [issue.code] : [];
-  const nested = issue.details?.rootCauses ?? issue.details?.causes;
-  return Array.isArray(nested) ? nested.filter((cause): cause is string => typeof cause === 'string').slice(0, 32)
-    : issue.code ? [issue.code] : [];
 }
 
 /** Preferred/example bindings cannot disprove conformance, even when their terminology is offline. */

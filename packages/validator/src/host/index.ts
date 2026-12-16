@@ -81,4 +81,12 @@ export {
   recordNumberSource,
   type SerializedNumberSource,
 } from '../input/number-source.js';
+export {
+  applyResourceRawFormat,
+  copyResourceRawFormat,
+  extractResourceRawFormat,
+  getResourceRawFormat,
+  recordResourceRawFormat,
+  type ResourceRawFormat,
+} from '../input/raw-format.js';
 export { parseJsonWithNumberSources } from '../input/fhir-json-input.js';

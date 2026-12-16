@@ -225,5 +225,83 @@ describe('selectSliceScopedValues with fixed values inside a nested slice', () =
 
     expect(selection).toEqual({ hasMatchingSliceElements: true, values: [coding], paths: ['Observation.code.coding[0]'] });
   });
+
+  it('matches nested-slice fixed values when they sit on the parent discriminator path', () => {
+    const bp = {
+      resourceType: 'StructureDefinition',
+      snapshot: {
+        element: [
+          {
+            id: 'Observation.component',
+            path: 'Observation.component',
+            slicing: {
+              discriminator: [
+                { type: 'value', path: 'code.coding.code' },
+                { type: 'value', path: 'code.coding.system' },
+              ],
+              rules: 'open',
+            },
+          },
+          { id: 'Observation.component:SystolicBP', path: 'Observation.component', sliceName: 'SystolicBP' },
+          { id: 'Observation.component:SystolicBP.code.coding:SBPCode', path: 'Observation.component.code.coding', sliceName: 'SBPCode' },
+          { id: 'Observation.component:SystolicBP.code.coding:SBPCode.system', path: 'Observation.component.code.coding.system', fixedUri: 'http://loinc.org' },
+          { id: 'Observation.component:SystolicBP.code.coding:SBPCode.code', path: 'Observation.component.code.coding.code', fixedCode: '8480-6' },
+          {
+            id: 'Observation.component:SystolicBP.value[x]',
+            path: 'Observation.component.value[x]',
+            type: [{ code: 'Quantity' }],
+            binding: { strength: 'extensible', valueSet: 'http://hl7.org/fhir/ValueSet/ucum-vitals-common|4.0.1' },
+          },
+          { id: 'Observation.component:SystolicBP.value[x].code', path: 'Observation.component.value[x].code', fixedCode: 'mm[Hg]' },
+          { id: 'Observation.component:DiastolicBP', path: 'Observation.component', sliceName: 'DiastolicBP' },
+          { id: 'Observation.component:DiastolicBP.code.coding:DBPCode', path: 'Observation.component.code.coding', sliceName: 'DBPCode' },
+          { id: 'Observation.component:DiastolicBP.code.coding:DBPCode.system', path: 'Observation.component.code.coding.system', fixedUri: 'http://loinc.org' },
+          { id: 'Observation.component:DiastolicBP.code.coding:DBPCode.code', path: 'Observation.component.code.coding.code', fixedCode: '8462-4' },
+          {
+            id: 'Observation.component:DiastolicBP.value[x]',
+            path: 'Observation.component.value[x]',
+            type: [{ code: 'Quantity' }],
+            binding: { strength: 'extensible', valueSet: 'http://hl7.org/fhir/ValueSet/ucum-vitals-common|4.0.1' },
+          },
+          { id: 'Observation.component:DiastolicBP.value[x].code', path: 'Observation.component.value[x].code', fixedCode: 'mm[Hg]' },
+        ],
+      },
+    } as StructureDefinition;
+    const systolicValue = { value: 107, system: 'http://unitsofmeasure.org', code: 'mm[Hg]{hg}' };
+    const diastolicValue = { value: 60, system: 'http://unitsofmeasure.org', code: 'fmm[Hg]' };
+    const bpObs = {
+      resourceType: 'Observation',
+      component: [
+        { code: { coding: [{ system: 'http://loinc.org', code: '8480-6' }] }, valueQuantity: systolicValue },
+        { code: { coding: [{ system: 'http://loinc.org', code: '8462-4' }] }, valueQuantity: diastolicValue },
+      ],
+    };
+    const cache = new TerminologySlicePlanCache();
+    const sbpSelection = selectSliceScopedValues(
+      bpObs,
+      bp.snapshot!.element[5],
+      bp,
+      (_r, p) => (p === 'Observation.component' ? bpObs.component : undefined),
+      cache,
+    );
+    expect(sbpSelection).toEqual({
+      hasMatchingSliceElements: true,
+      values: [systolicValue],
+      paths: ['Observation.component[0].valueQuantity'],
+    });
+
+    const dbpSelection = selectSliceScopedValues(
+      bpObs,
+      bp.snapshot!.element[11],
+      bp,
+      (_r, p) => (p === 'Observation.component' ? bpObs.component : undefined),
+      cache,
+    );
+    expect(dbpSelection).toEqual({
+      hasMatchingSliceElements: true,
+      values: [diastolicValue],
+      paths: ['Observation.component[1].valueQuantity'],
+    });
+  });
 });
 

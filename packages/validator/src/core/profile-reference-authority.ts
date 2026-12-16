@@ -60,11 +60,11 @@ const selectedDefinition = new AsyncLocalStorage<{ profile: StructureDefinition;
 
 /** Recursive conformance retains the already-read package definition instead of selecting globally again. */
 export function withSelectedProfileDefinition<T>(profile: StructureDefinition, family: 'R4' | 'R5' | 'R6', run: () => T,
-  sourceKey?: string): T {
+  sourceKey?: string, options?: { allowInline?: boolean }): T {
   const origin = lookupProfilePackageProvenance(profile);
-  if (!origin) return selectedDefinition.exit(run);
+  if (!origin && !options?.allowInline) return selectedDefinition.exit(run);
   const key = sourceKey ?? profileDefinitionSourceKey(profile)
-    ?? createHash('sha256').update(JSON.stringify([origin, lookupProfilePackageDirectory(profile), profile])).digest('hex');
+    ?? createHash('sha256').update(JSON.stringify([origin ?? null, lookupProfilePackageDirectory(profile) ?? null, profile])).digest('hex');
   const copied = isPreparedProfileDefinition(profile)
     ? sealPreparedProfileDefinition(profile)
     : cloneSelectedDefinition(profile);

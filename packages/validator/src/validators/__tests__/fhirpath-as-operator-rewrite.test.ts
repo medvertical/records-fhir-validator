@@ -39,6 +39,13 @@ describe('rewriteCollectionTypeOperators — as', () => {
     const expr = "class.where(code = 'AMB').exists()";
     expect(rewriteCollectionTypeOperators(expr)).toBe(expr);
   });
+
+  it('leaves capitalized System primitive type names untouched while rewriting lowercase FHIR primitives and complex types', () => {
+    expect(rewriteCollectionTypeOperators('value as String and flag as Boolean and count as Integer and born as Date'))
+      .toBe('value as String and flag as Boolean and count as Integer and born as Date');
+    expect(rewriteCollectionTypeOperators('value as string and weight as Quantity and ($this as dateTime).exists()'))
+      .toBe('value.ofType(string) and weight.ofType(Quantity) and ($this.ofType(dateTime)).exists()');
+  });
 });
 
 describe('rewriteCollectionTypeOperators — is', () => {

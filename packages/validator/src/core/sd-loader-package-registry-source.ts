@@ -31,7 +31,9 @@ export async function tryPackageRegistrySource(
     throw new Error('Profile package download failed');
   }
 
-  notifyPreparedPackageInstalled();
+  if (!downloadResult.alreadyInstalled) {
+    notifyPreparedPackageInstalled();
+  }
   const profile = await withoutPackageCatalogPreparation(() => loadFromLocalCache(
     url,
     context.packageSources,

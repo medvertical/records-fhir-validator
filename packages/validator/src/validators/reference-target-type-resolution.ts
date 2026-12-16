@@ -92,7 +92,8 @@ export async function prepareTargetProfileTypes(
         reads.push((async () => {
           let kind: string | null = null;
           try {
-            const profile = await loadReferencedProfile(canonical, snapshotTargetProfileSource(type, structureDef), fhirVersion);
+            const contained = canonical.startsWith('#') ? resolveContainedStructureDefinition(canonical, structureDef) : null;
+            const profile = contained ?? await loadReferencedProfile(canonical, snapshotTargetProfileSource(type, structureDef), fhirVersion);
             if (profile?.kind === 'resource' && typeof profile.type === 'string' && profile.type.length > 0
               && profile.type !== 'Resource' && profile.type !== 'DomainResource') kind = profile.type;
           } catch { /* Unavailable kind stays unknown; profile conformance runs only when selected. */ }
@@ -177,12 +178,37 @@ export function resolveContainedTargetType(
 export function isProfiledCanonical(canonical: string): boolean {
   const base = canonicalBase(canonical);
   if (UNRESTRICTED_TARGET_CANONICALS.has(base)) return false;
+  if (base.startsWith('#') && base.length > 1) return true;
   const last = base.match(/\/([^/]+)$/)?.[1];
   return last !== undefined && !KNOWN_RESOURCE_TYPES.has(last);
 }
 
 export function isUnrestrictedCanonical(canonical: string): boolean {
   return UNRESTRICTED_TARGET_CANONICALS.has(canonicalBase(canonical));
+}
+
+/**
+ * Resolves an internal `#id` StructureDefinition fragment from a profile's `contained` array.
+ */
+export function resolveContainedStructureDefinition(
+  url: string,
+  source: unknown,
+): StructureDefinition | null {
+  if (!url.startsWith('#') || url.length <= 1 || !isRecord(source)) return null;
+  const contained = Array.isArray(source.contained) ? source.contained : null;
+  if (!contained) return null;
+  const targetId = canonicalBase(url).slice(1);
+  for (const item of contained) {
+    if (
+      isRecord(item)
+      && item.resourceType === 'StructureDefinition'
+      && typeof item.id === 'string'
+      && item.id === targetId
+    ) {
+      return item as unknown as StructureDefinition;
+    }
+  }
+  return null;
 }
 
 export function canonicalBase(canonical: string): string {

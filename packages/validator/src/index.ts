@@ -55,6 +55,17 @@ export type {
 export { BestPracticeValidator } from './validators/best-practice-validator.js';
 export { validateBestPractices } from './validators/best-practice-validator.js';
 export type { BestPracticeSettings, BestPracticeValidationContext } from './validators/best-practice-validator.js';
+export {
+  analyzeProfileArt10Compatibility,
+  extractElementObligations,
+  validateInstanceObligations,
+} from './validators/obligation-instance-validator.js';
+export type {
+  Art10ClosedSlicingFinding,
+  Art10CompatibilitySummary,
+  ObligationActorMode,
+  ParsedElementObligation,
+} from './validators/obligation-instance-validator.js';
 /**
  * @deprecated Internal validator class on the root `.` export; scheduled for removal in `1.0.0`.
  * Use `RecordsValidator` / `validateResource` / `validateBatch` (via `recordsValidator`) instead.

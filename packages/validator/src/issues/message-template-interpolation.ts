@@ -2,38 +2,44 @@ export function interpolateMessageTemplate(
   template: string,
   params: Record<string, unknown>,
 ): string {
-  let result = template;
+  const supplied = new Map<string, string>();
   for (const [key, value] of Object.entries(params)) {
-    result = result.split(`{${key}}`).join(String(value ?? ''));
+    supplied.set(`{${key}}`, String(value ?? ''));
   }
-  return stripUnfilledPlaceholders(result);
+  const cleanedTemplate = stripUnfilledTemplatePlaceholders(template, supplied);
+  if (supplied.size === 0) return cleanedTemplate;
+
+  const pattern = new RegExp([...supplied.keys()].map(escapeRegExp).join('|'), 'g');
+  return cleanedTemplate.replace(pattern, match => supplied.get(match) ?? match);
 }
 
 /**
- * Drop placeholders no caller supplied.
- *
- * A template renders with whatever the call site passed; anything it did not
- * pass stayed in the output verbatim, so readers saw "Structural validation
- * failed: {error}" and "Element {element} has too few values". That is never a
- * useful message, and it hides the finding behind template syntax — twice
- * during the XML parity work it disguised the actual defect.
- *
- * A missing detail should shorten the message, not corrupt it. The detail
- * clause that carried the placeholder is dropped whole, because half a clause
- * ("expected at least , found") reads worse than none.
+ * Drop placeholders no caller supplied before substituting parameter values, so
+ * braces inside parameter values (e.g. UCUM annotations like `mm[Hg]{hg}`) are
+ * never misread as template syntax or truncated.
  */
-function stripUnfilledPlaceholders(message: string): string {
-  if (!PLACEHOLDER.test(message)) return message;
+function stripUnfilledTemplatePlaceholders(
+  template: string,
+  supplied: ReadonlyMap<string, string>,
+): string {
+  const masked = template.replace(PLACEHOLDER_GLOBAL, match =>
+    supplied.has(match) ? '_'.repeat(match.length) : match);
+  if (!PLACEHOLDER.test(masked)) return template;
 
-  const withoutDetailClause = message.replace(DETAIL_CLAUSE_WITH_PLACEHOLDER, '');
+  const clauseMatch = DETAIL_CLAUSE_WITH_PLACEHOLDER.exec(masked);
+  const withoutDetailClause = clauseMatch ? template.slice(0, clauseMatch.index) : template;
   const cleaned = withoutDetailClause
-    .replace(PLACEHOLDER_GLOBAL, '')
+    .replace(PLACEHOLDER_GLOBAL, match => supplied.has(match) ? match : '')
     .replace(/\s{2,}/gu, ' ')
     .replace(/\s+([,.;:])/gu, '$1')
     .replace(/[\s,;:-]+$/u, '')
     .trim();
 
-  return cleaned.length > 0 ? cleaned : message;
+  return cleaned.length > 0 ? cleaned : template;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 /** A trailing detail clause, introduced by ":" or " - ", that still holds a placeholder. */

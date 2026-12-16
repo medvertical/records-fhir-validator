@@ -1,4 +1,5 @@
 import { resolveCodeSystemVersion, snapshotTerminologyConfig } from './terminology-config-snapshot.js';
+import { isVerifiedCodeSystemResult } from './code-system-validation-evidence.js';
 import { isImportedNamedCodeRejection } from './imported-terminology-inventory.js';
 import type { FhirVersion } from './valueset-expansion-cache-key.js';
 import type { ValueSetCache } from './valueset-cache.js';
@@ -122,13 +123,30 @@ export class ValueSetCodeSystemOperations {
       selectedVersion,
       displayLanguage,
     );
-    if (localResult) {
-      if (isImportedNamedCodeRejection(localResult, code, system, fhirVersion, selectedVersion)) return localResult;
+    const frozenSnapshot = Boolean(this.dependencies.cache.sourceContexts.context()?.terminologySnapshotSha256);
+    const external = isExternalCodeSystem(system);
+    const verifiedLocal = Boolean(localResult && (
+      isImportedNamedCodeRejection(localResult, code, system, fhirVersion, selectedVersion)
+      || isVerifiedCodeSystemResult(localResult)
+    ));
+    const acceptLocalBeforeServer = Boolean(localResult && (
+      frozenSnapshot
+      || verifiedLocal
+      || (localResult.valid && (
+        !external
+        || (resolutionConfig.strategy !== 'server-first' && localResult.reason !== 'display-unverified')
+      ))
+    ));
+    if (localResult && acceptLocalBeforeServer) {
+      return localResult;
+    }
+    if (localResult && (!external || !canDelegateCodeValidation(resolutionConfig))) {
+      if (localResult.valid) return localResult;
       return buildUnverifiableCodeSystemResult(
         code, system, localResult, resolutionConfig, selectedVersion, fhirVersion,
       ) ?? localResult;
     }
-    if (this.dependencies.cache.sourceContexts.context()?.terminologySnapshotSha256) return {
+    if (!localResult && frozenSnapshot) return {
       valid: true,
       reason: 'snapshot-unavailable',
       message: 'The selected terminology snapshot has no complete authority for this CodeSystem; membership remains unverified.',
@@ -136,7 +154,7 @@ export class ValueSetCodeSystemOperations {
     const delegateVersionedMissing = Boolean(selectedVersion)
       && canDelegateCodeValidation(resolutionConfig)
       && hasTerminologyServer(resolutionConfig, undefined, fhirVersion);
-    if (!delegateVersionedMissing && !isExternalCodeSystem(system) && !(resolutionConfig.servers ?? []).some(server =>
+    if (!localResult && !delegateVersionedMissing && !isExternalCodeSystem(system) && !(resolutionConfig.servers ?? []).some(server =>
       isTerminologyServerEligible(server, fhirVersion) && server.preferredSystems?.includes(system))) return { valid: true };
     if (!canDelegateCodeValidation(resolutionConfig)) return {
       valid: true,
@@ -149,6 +167,11 @@ export class ValueSetCodeSystemOperations {
       isSnomedEditionRouteMissing(system, selectedVersion, primaryOverride)
       || !hasTerminologyServer(resolutionConfig, primaryOverride, fhirVersion)
     ) {
+      if (localResult) {
+        return buildUnverifiableCodeSystemResult(
+          code, system, localResult, resolutionConfig, selectedVersion, fhirVersion,
+        ) ?? localResult;
+      }
       return buildUnverifiableCodeSystemResult(
         code,
         system,
@@ -174,6 +197,11 @@ export class ValueSetCodeSystemOperations {
       resolutionConfig,
       system,
     });
+    if (localResult && result.reason === 'server-failure') {
+      return buildUnverifiableCodeSystemResult(
+        code, system, localResult, resolutionConfig, selectedVersion, fhirVersion,
+      ) ?? localResult;
+    }
     return buildUnverifiableCodeSystemResult(
       code, system, result, resolutionConfig, selectedVersion, fhirVersion,
     ) ?? result;

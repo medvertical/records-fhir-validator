@@ -12,10 +12,12 @@ interface XhtmlElement {
 }
 
 const PARAGRAPHS = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'pre', 'address', 'span', 'caption', 'dd', 'dt']);
+const INLINE_ONLY_PARAGRAPHS = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'pre', 'address', 'span', 'caption', 'dt']);
 const PHRASES = new Set(['a', 'b', 'em', 'i', 'strong', 'small', 'big', 'sub', 'sup', 'code', 'tt', 'dfn', 'q', 'var',
   'abbr', 'acronym', 'cite', 'bdo', 'kbd', 'samp']);
 const EMPTY = new Set(['br', 'img', 'hr', 'area']);
 const BLOCKS = new Set(['div', 'pre', 'table', 'ul', 'ol']);
+const INLINE_FORBIDDEN_BLOCKS = new Set([...BLOCKS, 'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'dl', 'hr', 'address']);
 const PARENTS: Record<string, string[]> = {
   tr: ['table', 'thead', 'tfoot', 'tbody'], tbody: ['table'], thead: ['table'], tfoot: ['table'], caption: ['table'],
   colgroup: ['table'], col: ['colgroup', 'table'], th: ['tr', 'thead', 'tfoot'], td: ['tr', 'thead', 'tfoot'],
@@ -36,7 +38,10 @@ function checkChildren(parent: XhtmlElement, path: string): string[] {
   return parent.children.flatMap(element => {
     const elementPath = `${path}/${element.name}`;
     const found: string[] = [];
-    if (PARAGRAPHS.has(element.name) || PHRASES.has(element.name)) {
+    if (INLINE_ONLY_PARAGRAPHS.has(element.name) || PHRASES.has(element.name)) {
+      const blocks = descendants(element, element.name, INLINE_FORBIDDEN_BLOCKS);
+      if (blocks.length > 0) found.push(`Found block structures inside a paragraph/text element ${element.name} at ${elementPath}: ${blocks.join(',')}`);
+    } else if (PARAGRAPHS.has(element.name)) {
       const blocks = descendants(element, element.name, BLOCKS);
       if (blocks.length > 0) found.push(`Found block structures inside a paragraph/text element ${element.name} at ${elementPath}: ${blocks.join(',')}`);
     }

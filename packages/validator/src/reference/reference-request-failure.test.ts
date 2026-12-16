@@ -27,4 +27,15 @@ describe('reference request failure classification', () => {
       metadata: { errorType: 'non-error' },
     });
   });
+
+  it('extracts bounded HTTP status without leaking exception text', () => {
+    const failure = classifyReferenceRequestFailure(Object.assign(
+      new Error('Request failed for https://secret.example/Patient/123'),
+      { code: 'ERR_BAD_REQUEST', response: { status: 404 } },
+    ));
+    expect(failure).toEqual({
+      message: 'Reference target request failed',
+      metadata: { errorType: 'error', errorCode: 'ERR_BAD_REQUEST', status: 404 },
+    });
+  });
 });

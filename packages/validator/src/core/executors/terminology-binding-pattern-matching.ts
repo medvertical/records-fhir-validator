@@ -50,3 +50,68 @@ export function getPatternOrFixedValue(elementDef: ElementDefinition): unknown {
   }
   return undefined;
 }
+
+export function getValueAtRelativePath(value: unknown, path: string): unknown {
+  if (!path || path === '$this') return value;
+  if (!value || typeof value !== 'object') return undefined;
+
+  let current: unknown = value;
+  for (const part of path.split('.')) {
+    if (!current || typeof current !== 'object') return undefined;
+    const object = current as Record<string, unknown>;
+    if (part.includes('[x]')) {
+      const choicePrefix = part.replace('[x]', '');
+      current = Object.entries(object).find(([key]) =>
+        key.startsWith(choicePrefix) &&
+        key.length > choicePrefix.length &&
+        key.charAt(choicePrefix.length) === key.charAt(choicePrefix.length).toUpperCase()
+      )?.[1];
+    } else {
+      current = object[part];
+    }
+  }
+  return current;
+}
+
+export function elementMatchesSliceChildConstraints(
+  value: unknown,
+  elementDef: ElementDefinition,
+  constraints: readonly ElementDefinition[],
+): boolean {
+  if (constraints.length === 0 || !elementDef.id) return false;
+
+  const prefix = `${elementDef.id}.`;
+  const direct: ElementDefinition[] = [];
+  const byNestedSlice = new Map<string, { arrayRelPath: string; leafConstraints: Array<{ relPath: string; expected: unknown }> }>();
+
+  for (const constraint of constraints) {
+    const relativeId = constraint.id!.substring(prefix.length);
+    const colonAt = relativeId.lastIndexOf(':');
+    if (colonAt < 0) {
+      direct.push(constraint);
+      continue;
+    }
+    const dotAfterSlice = relativeId.indexOf('.', colonAt);
+    const nestedSliceId = dotAfterSlice < 0 ? relativeId : relativeId.slice(0, dotAfterSlice);
+    const arrayRelPath = nestedSliceId.split('.').map(seg => seg.split(':')[0]).join('.');
+    const leafRelPath = dotAfterSlice < 0 ? '' : relativeId.slice(dotAfterSlice + 1).split('.').map(seg => seg.split(':')[0]).join('.');
+    const bucket = byNestedSlice.get(nestedSliceId) ?? { arrayRelPath, leafConstraints: [] };
+    bucket.leafConstraints.push({ relPath: leafRelPath, expected: getPatternOrFixedValue(constraint) });
+    byNestedSlice.set(nestedSliceId, bucket);
+  }
+
+  const directOk = direct.every(constraint => {
+    const relativePath = constraint.id!.substring(prefix.length);
+    return matchesPattern(getValueAtRelativePath(value, relativePath), getPatternOrFixedValue(constraint));
+  });
+  if (!directOk) return false;
+
+  for (const { arrayRelPath, leafConstraints } of byNestedSlice.values()) {
+    const raw = getValueAtRelativePath(value, arrayRelPath);
+    const items = Array.isArray(raw) ? raw : raw !== undefined ? [raw] : [];
+    const matched = items.some(item => leafConstraints.every(({ relPath, expected }) =>
+      matchesPattern(relPath ? getValueAtRelativePath(item, relPath) : item, expected)));
+    if (!matched) return false;
+  }
+  return true;
+}

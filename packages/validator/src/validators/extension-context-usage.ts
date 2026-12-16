@@ -6,6 +6,7 @@ import {
   type ExtensionVersionRestriction,
   type NormalizedExtensionContext,
 } from './extension-context-matching.js';
+import { evaluateFhirPathContextExpression } from './extension-context-fhirpath.js';
 import { evaluateExtensionContextInvariants } from './extension-context-invariant.js';
 import { isAbsoluteExtensionUrl } from './extension-structure-rules.js';
 import { unsupportedCrossVersionRelease } from './extension-xver-urls.js';
@@ -66,11 +67,27 @@ export async function validateExtensionContextUsage(
   const contexts = declared ?? (crossVersion ? [crossVersion.context] : null);
   if (!contexts || contexts.length === 0) return [];
 
-  const logicalPaths = input.site.attachment === 'element' && contexts.some(context => context.type === 'element')
-    ? await input.resolveLogicalPaths?.(input.site) ?? null
+  const wantsElementPaths = contexts.some(context => context.type === 'element');
+  const logicalPaths = wantsElementPaths
+    ? input.site.attachment === 'element'
+      ? await input.resolveLogicalPaths?.(input.site) ?? null
+      : input.site.attachment === 'nested-extension'
+        ? ['Extension', 'Element', input.site.elementPath]
+        : null
     : null;
   const site = logicalPaths ? { ...input.site, logicalPaths } : input.site;
-  const verdict = checkExtensionContextUsage(contexts, site);
+  const engineVersion = input.fhirVersion === 'R4B' ? 'R4' : input.fhirVersion;
+  const verdict = checkExtensionContextUsage(
+    contexts,
+    site,
+    expression => evaluateFhirPathContextExpression({
+      expression,
+      resource: input.resource,
+      rootResource: input.rootResource,
+      parentElement: input.parentElement,
+      fhirVersion: engineVersion,
+    }),
+  );
   if (verdict === 'violation') {
     return [createValidationIssue({
       code: 'profile-extension-context-wrong',
@@ -95,7 +112,6 @@ export async function validateExtensionContextUsage(
   if (input.getContextInvariants && input.extension && input.parentElement !== undefined) {
     const invariants = await input.getContextInvariants(input.url, input.fhirVersion);
     if (invariants && invariants.length > 0) {
-      const engineVersion = input.fhirVersion === 'R4B' ? 'R4' : input.fhirVersion;
       return evaluateExtensionContextInvariants({
         url: input.url,
         path: input.path,

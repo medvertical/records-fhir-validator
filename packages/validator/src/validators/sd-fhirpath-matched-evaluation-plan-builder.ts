@@ -42,6 +42,7 @@ function resolveMatchedTypeLiteralContext(
       resourceType: scopedResource?.resourceType ?? scope.resourceType,
       rootResourceType:
         outerRoot?.resourceType ?? scopedResource?.resourceType ?? scope.resourceType,
+      fhirVersion: scope.fhirVersion,
     };
   }
 

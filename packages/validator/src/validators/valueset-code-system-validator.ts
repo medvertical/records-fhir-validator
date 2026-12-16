@@ -122,7 +122,7 @@ async function validateCodeMembershipWithFallbackServers({
 }): Promise<CodeSystemValidationResult> {
   if (!shouldTryCodeMembershipFallback(primaryResult, primaryOverride)) return primaryResult;
 
-  let selectedVersion = codeSystemVersion ?? verifiedVersion(primaryResult);
+  let selectedVersion = codeSystemVersion ?? verifiedVersionForFallback(system, primaryResult);
   const fallbackServers = listFallbackTerminologyServers(
     resolutionConfig, primaryOverride, system, selectedVersion, fhirVersion,
   );
@@ -137,7 +137,7 @@ async function validateCodeMembershipWithFallbackServers({
     const fallbackResult = await callCodeSystemValidator(
       apiClient, code, system, display, selectedServer, selectedVersion, displayLanguage,
     );
-    selectedVersion ??= verifiedVersion(fallbackResult);
+    selectedVersion ??= verifiedVersionForFallback(system, fallbackResult);
     if (isConfirmedAcceptance(fallbackResult)) return fallbackResult;
     if (isDisplayMismatchResult(fallbackResult)) displayMismatch ??= fallbackResult;
     if (isVerifiedCodeSystemResult(fallbackResult) && fallbackResult.reason === 'code-unknown'
@@ -154,9 +154,10 @@ function shouldTryCodeMembershipFallback(
   if (result.valid) return false;
   if (result.reason === 'system-unresolvable' || result.reason === 'server-failure') return true;
 
-  // A preferred server is the configured authority for that CodeSystem. For a
-  // generic default server, "unknown code" may only mean missing coverage.
-  return result.reason === 'code-unknown' && !primaryOverride;
+  // A preferred or edition-matched server is the configured authority for that
+  // CodeSystem. For a generic default or capability-matched server, "unknown
+  // code" may only mean missing coverage (e.g. archived RxNorm concepts).
+  return result.reason === 'code-unknown' && (!primaryOverride || primaryOverride.isGenericRoute === true);
 }
 
 function isEquivalentDisplayMismatch(
@@ -200,7 +201,7 @@ async function validateDisplayMismatchWithFallbackServers({
   resolutionConfig: TerminologyResolutionConfig;
   system: string;
 }): Promise<CodeSystemValidationResult> {
-  const selectedVersion = codeSystemVersion ?? verifiedVersion(primaryResult);
+  const selectedVersion = codeSystemVersion ?? verifiedVersionForFallback(system, primaryResult);
   const fallbackServers = listFallbackTerminologyServers(
     resolutionConfig, primaryOverride, system, selectedVersion, fhirVersion,
   );
@@ -248,7 +249,7 @@ async function validateInactiveCodeWithFallbackServers({
 }): Promise<CodeSystemValidationResult> {
   if (!isInactiveResult(primaryResult)) return primaryResult;
 
-  const selectedVersion = codeSystemVersion ?? verifiedVersion(primaryResult);
+  const selectedVersion = codeSystemVersion ?? verifiedVersionForFallback(system, primaryResult);
   const fallbackServers = listFallbackTerminologyServers(
     resolutionConfig, primaryOverride, system, selectedVersion, fhirVersion,
   );
@@ -299,6 +300,19 @@ function isDisplayMismatchResult(result: CodeSystemValidationResult): boolean {
 
 function verifiedVersion(result: CodeSystemValidationResult): string | undefined {
   return isVerifiedCodeSystemResult(result) ? result.codeSystemVersion : undefined;
+}
+
+// Only SNOMED CT pins cross-server fallbacks to the primary's edition URI so
+// national/international editions are never mixed. Other CodeSystems (e.g. RxNorm)
+// carry server-specific snapshot release labels (12072026 vs 11022026) that
+// reject valid fallback servers when the Coding itself omitted Coding.version.
+function verifiedVersionForFallback(
+  system: string,
+  result: CodeSystemValidationResult,
+): string | undefined {
+  return system.split('|')[0] === 'http://snomed.info/sct'
+    ? verifiedVersion(result)
+    : undefined;
 }
 
 function isConfirmedAcceptance(result: CodeSystemValidationResult): boolean {

@@ -75,4 +75,47 @@ describe('pattern mismatch dedupe', () => {
     ]));
     expect(deduped).toHaveLength(2);
   });
+
+  it('suppresses parent or same-path profile-slice-pattern-mismatch when deeper profile-pattern-mismatch exists', () => {
+    const bundleSliceMismatch = issue({
+      aspect: 'profile',
+      code: 'profile-slice-pattern-mismatch',
+      severity: 'error',
+      path: 'Bundle.entry[3].resource.category[0]',
+      resourceType: 'Bundle',
+      message: 'Slice ServiceRequest pattern mismatch',
+    });
+    const entryPatternMismatch = issue({
+      aspect: 'profile',
+      code: 'profile-pattern-mismatch',
+      severity: 'error',
+      path: 'Bundle.entry[3].resource/*ServiceRequest/sr-1*/.category[0].coding[0]',
+      resourceType: 'ServiceRequest',
+      message: 'Pattern mismatch at coding[0]',
+    });
+    const samePathSlice = issue({
+      aspect: 'profile',
+      code: 'profile-slice-pattern-mismatch',
+      severity: 'error',
+      path: 'Observation.category[0].coding[0]',
+      resourceType: 'Observation',
+      message: 'Same path slice mismatch',
+    });
+    const siblingSlice = issue({
+      aspect: 'profile',
+      code: 'profile-slice-pattern-mismatch',
+      severity: 'error',
+      path: 'Observation.category[1]',
+      resourceType: 'Observation',
+      message: 'Distinct repeat slice mismatch',
+    });
+
+    const deduped = dedupeIssues([bundleSliceMismatch, entryPatternMismatch]);
+    expect(deduped).toHaveLength(1);
+    expect(deduped[0].code).toBe('profile-pattern-mismatch');
+
+    expect(dedupeIssues([samePathSlice, childMismatch()])).toHaveLength(1);
+    expect(dedupeIssues([bundleSliceMismatch])).toHaveLength(1);
+    expect(dedupeIssues([siblingSlice, childMismatch()])).toHaveLength(2);
+  });
 });

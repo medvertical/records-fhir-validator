@@ -32,6 +32,8 @@ import { normalizeIssuesByAspect } from './multi-aspect-issue-normalization.js';
 import { createValidationSourceContext } from './validator-terminology-snapshot-context.js';
 import { observeLiveConformanceInput } from './profile-conformance-reuse.js';
 import { evaluateSupportedProfilePolicy } from '../validation-pack/validation-pack-routing.js';
+import { checkAcceptedEncoding } from '../validation-pack/validation-pack-policy.js';
+import { getResourceRawFormat } from '../input/raw-format.js';
 
 type ResourcePreparationDeps = Pick<
   MultiAspectDeps,
@@ -91,9 +93,16 @@ export class MultiAspectResourcePreparation {
   private readonly typedSettings: ValidationSettings | undefined;
   private readonly profileLoadCache = new Map<string, Promise<ProfileLoadResult>>();
   private readonly bundleReferenceIndexCache = new BundleReferenceIndexCache();
+  private readonly externalReferenceResolver: ReferenceResolver | undefined;
 
   constructor(private readonly options: MultiAspectResourcePreparationOptions) {
     this.typedSettings = options.settings as ValidationSettings | undefined;
+    this.externalReferenceResolver = options.externalReferenceResolver
+      ? ((reference: string) => {
+          observeLiveConformanceInput();
+          return options.externalReferenceResolver!(reference);
+        })
+      : undefined;
   }
 
   async prepare(
@@ -106,33 +115,21 @@ export class MultiAspectResourcePreparation {
     const resourceRecord = resource as Record<string, unknown>;
     const resourceType = resourceRecord.resourceType as string;
     if (!enclosingBundle && !containingResource) {
+      const encodingIssue = checkAcceptedEncoding(
+        getResourceRawFormat(resourceRecord),
+        this.options.deps.validationPackPolicy,
+        resourceType,
+      );
+      if (encodingIssue) {
+        return this.buildPolicyFailureResult(encodingIssue, 'structural', fhirVersion);
+      }
       const unsupportedIssue = evaluateSupportedProfilePolicy(
         resourceRecord,
         profileUrl,
         this.options.deps.validationPackPolicy,
       );
       if (unsupportedIssue) {
-        const governed = governValidationIssues([unsupportedIssue], {
-          settings: this.typedSettings,
-          fallbackAspect: 'profile',
-          validationPackPolicy: this.options.deps.validationPackPolicy,
-        });
-        const issues = withIssuesSchemaVersion(governed.resultIssues, fhirVersion);
-        const evidenceIssues = withIssuesSchemaVersion(governed.evidenceIssues, fhirVersion);
-        const isValid = !issues.some(i => i.severity === 'error' || i.severity === 'fatal');
-        return {
-          kind: 'missing-profile',
-          result: {
-            isValid,
-            aspects: [{
-              aspect: 'profile',
-              issues,
-              evidenceIssues,
-              validationTime: 0,
-              isValid,
-            }],
-          },
-        };
+        return this.buildPolicyFailureResult(unsupportedIssue, 'profile', fhirVersion);
       }
     }
     // Resolution may be redirected to the version the resource's own IG pins;
@@ -193,7 +190,7 @@ export class MultiAspectResourcePreparation {
             bundleReferenceResolver,
             await this.prefetchSliceReferences(resourceRecord, loadResult.structureDef, bundleReferenceResolver),
           ),
-          this.options.externalReferenceResolver,
+          this.externalReferenceResolver,
         ),
       },
     };
@@ -217,7 +214,7 @@ export class MultiAspectResourcePreparation {
       structureDef,
       fetcher,
       limits,
-      alreadyResolved: combineReferenceResolvers(bundleReferenceResolver, this.options.externalReferenceResolver),
+      alreadyResolved: combineReferenceResolvers(bundleReferenceResolver, this.externalReferenceResolver),
     });
     this.options.throwIfStopped?.();
     if (resolver) observeLiveConformanceInput();
@@ -269,6 +266,33 @@ export class MultiAspectResourcePreparation {
     return loadResult.usedBaseFallback
       ? createProfileFallbackIssue(profileUrl, resourceType, this.options.deps.sdLoader)
       : null;
+  }
+  private buildPolicyFailureResult(
+    issue: ValidationIssue,
+    aspectName: 'structural' | 'profile',
+    fhirVersion: 'R4' | 'R5' | 'R6',
+  ): MultiAspectResourcePreparationResult {
+    const governed = governValidationIssues([issue], {
+      settings: this.typedSettings,
+      fallbackAspect: aspectName,
+      validationPackPolicy: this.options.deps.validationPackPolicy,
+    });
+    const issues = withIssuesSchemaVersion(governed.resultIssues, fhirVersion);
+    const evidenceIssues = withIssuesSchemaVersion(governed.evidenceIssues, fhirVersion);
+    const isValid = !issues.some(i => i.severity === 'error' || i.severity === 'fatal');
+    return {
+      kind: 'missing-profile',
+      result: {
+        isValid,
+        aspects: [{
+          aspect: aspectName,
+          issues,
+          evidenceIssues,
+          validationTime: 0,
+          isValid,
+        }],
+      },
+    };
   }
 }
 

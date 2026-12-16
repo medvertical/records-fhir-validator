@@ -4,6 +4,7 @@ import {
   normalizeIssuePathForDedupe,
 } from './validation-issue-dedupe-constraints.js';
 import {
+  buildExtensionPathUrlKey,
   getEffectiveRuleId,
   getSpecificConstraintKey,
 } from './validation-issue-dedupe-profile-signals.js';
@@ -72,10 +73,17 @@ export function isRedundantParentPatternMismatchIssue(
   issue: ValidationIssue,
   patternMismatchPaths: Set<string>,
 ): boolean {
-  if (issue.code !== 'profile-pattern-mismatch' || patternMismatchPaths.size === 0) return false;
+  if (
+    (issue.code !== 'profile-pattern-mismatch' && issue.code !== 'profile-slice-pattern-mismatch')
+    || patternMismatchPaths.size === 0
+  ) {
+    return false;
+  }
   const path = normalizeIssuePathForDedupe(issue);
   if (!path) return false;
+  const allowEqualPath = issue.code === 'profile-slice-pattern-mismatch';
   for (const candidate of patternMismatchPaths) {
+    if (allowEqualPath && candidate === path) return true;
     if (candidate.length > path.length && candidate.startsWith(path)) {
       const boundary = candidate[path.length];
       if (boundary === '.' || boundary === '[') return true;
@@ -130,4 +138,23 @@ export function isRedundantBundleInvariantIssue(issue: ValidationIssue, specific
       : message.includes("Constraint 'bdl-9'") ? 'bdl-9'
         : message.includes("Constraint 'bdl-10'") ? 'bdl-10' : undefined;
   return Boolean(constraintKey && specificKeys.has(constraintKey));
+}
+
+/**
+ * When one pass confirms an extension definition is unavailable (`profile-extension-not-found`)
+ * and another pass at the same path/URL falls back to `extension-resolution-undetermined`
+ * under an incomplete embedded scope, keep only the definitive not-found error.
+ */
+export function isRedundantUndeterminedExtensionIssue(
+  issue: ValidationIssue,
+  extensionNotFoundKeys: Set<string>,
+): boolean {
+  if (extensionNotFoundKeys.size === 0 || issue.code !== 'profile-extension-validation-error') return false;
+  const details = issue.details;
+  const reason = details && typeof details === 'object' && !Array.isArray(details)
+    ? (details as Record<string, unknown>).reason
+    : undefined;
+  if (reason !== 'extension-resolution-undetermined') return false;
+  const key = buildExtensionPathUrlKey(issue);
+  return Boolean(key && extensionNotFoundKeys.has(key));
 }

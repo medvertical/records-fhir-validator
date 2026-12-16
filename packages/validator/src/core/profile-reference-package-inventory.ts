@@ -19,13 +19,13 @@ export type PackageReference = { status: 'found'; profile: StructureDefinition; 
   | { status: 'absent' } | { status: 'unavailable'; cause: string };
 interface ProfileIdentity { resourceType: 'StructureDefinition'; url: string; version?: string; fhirVersion?: unknown }
 interface IndexDeclaration { resourceType: string; url?: string; filename?: string; version?: string }
-type ReadPackageIndex = { status: 'read'; files: IndexDeclaration[]; boundary: string };
+type ReadPackageIndex = { status: 'read'; files: IndexDeclaration[]; boundary: string; complete: boolean };
 type AbsentPackageIndex = { status: 'absent'; boundary: string };
 type PackageIndex = ReadPackageIndex | AbsentPackageIndex | { status: 'unavailable'; cause: string };
 type DeclarationsByUrl = ReadonlyMap<string, readonly IndexDeclaration[]>;
-type ResolvedIndex = { index: PackageIndex; byUrl?: DeclarationsByUrl; complete?: boolean };
+type ResolvedIndex = { index: PackageIndex; byUrl?: DeclarationsByUrl };
 type CachedIndexEntry =
-  | { status: 'read'; index: ReadPackageIndex; byUrl: DeclarationsByUrl; complete: boolean; boundary: string;
+  | { status: 'read'; index: ReadPackageIndex; byUrl: DeclarationsByUrl; boundary: string;
     directorySignature: string; fileSignature: string; bytes: number }
   | { status: 'absent'; index: AbsentPackageIndex; boundary: string; directorySignature: string; bytes: number };
 
@@ -35,7 +35,6 @@ const DEFAULT_MAX_INDEX_CACHE_ENTRIES = 1024;
 const ABSENT_INDEX_CACHE_BYTES = 256;
 const indexCache = new Map<string, CachedIndexEntry>();
 const indexedDeclarationsByPackageIndex = new WeakMap<ReadPackageIndex, DeclarationsByUrl>();
-const completePackageIndexMap = new WeakMap<ReadPackageIndex, boolean>();
 let indexCacheBytes = 0;
 let indexCacheGeneration = 0;
 let maxIndexCacheEntries = DEFAULT_MAX_INDEX_CACHE_ENTRIES;
@@ -69,11 +68,9 @@ export async function readPackageReference(
   const requested = parseProfileCanonical(canonical);
   if (!requested) return { status: 'unavailable', cause: 'identity-mismatch' };
   let capturedByUrl: DeclarationsByUrl | undefined;
-  let capturedComplete: boolean | undefined;
   const index = await capture('profile-reference-package-index', directory, async () => {
     const resolved = await readIndexEntry(directory);
     capturedByUrl = resolved.byUrl;
-    capturedComplete = resolved.complete;
     return resolved.index;
   }, owner);
   if (index.status === 'unavailable') return index;
@@ -81,7 +78,7 @@ export async function readPackageReference(
     return { status: 'unavailable', cause: 'source-changed' };
   }
   const declared = index.status === 'read' ? lookupDeclaredProfiles(index, requested.canonical, capturedByUrl) : [];
-  const complete = index.status === 'read' && (capturedComplete ?? completePackageIndexMap.get(index) ?? false);
+  const complete = index.status === 'read' && index.complete === true;
   const result = declared.length ? await readIndexedReference(directory, declared, canonical, family, index.boundary, identityOnly)
     : complete ? { status: 'absent' as const }
     : await readFallbackReference(directory, canonical, family, owner, index.boundary, identityOnly);
@@ -108,7 +105,7 @@ async function readIndexEntry(directory: string): Promise<ResolvedIndex> {
   if (existing && await matchesCachedIndex(directory, existing) && generation === indexCacheGeneration) {
     indexCache.delete(key); indexCache.set(key, existing);
     return existing.status === 'read'
-      ? { index: existing.index, byUrl: existing.byUrl, complete: existing.complete }
+      ? { index: existing.index, byUrl: existing.byUrl }
       : { index: existing.index };
   }
   if (existing && indexCache.get(key) === existing) discardIndexCacheEntry(key);
@@ -133,22 +130,23 @@ async function readAndCacheIndex(directory: string, key: string, generation: num
     if (read.status !== 'read') {
       return { index: { status: 'unavailable', cause: read.cause === 'resource-too-large' ? 'index-unreadable' : read.cause } };
     }
-    const parsed = parsePackageIndexBytes(read.bytes, read.boundary);
+    const parsed = parsePackageIndexBytes(read.bytes);
     if (!parsed) return { index: { status: 'unavailable', cause: 'index-unreadable' } };
-    const complete = await isPackageIndexComplete(read.boundary, parsed.index.files);
+    const complete = await isPackageIndexComplete(read.boundary, parsed.files);
     const stability = await verifyDirectoryStability(directory, read.boundary, ownerBefore);
     if (stability === 'changed') return { index: { status: 'unavailable', cause: 'source-changed' } };
-    completePackageIndexMap.set(parsed.index, complete);
+    const index: ReadPackageIndex = Object.freeze({ status: 'read', files: parsed.files, boundary: read.boundary, complete });
+    indexedDeclarationsByPackageIndex.set(index, parsed.byUrl);
     if (stability === 'stable' && generation === indexCacheGeneration) {
-      retainIndexCacheEntry(key, { status: 'read', index: parsed.index, byUrl: parsed.byUrl, complete, boundary: read.boundary,
+      retainIndexCacheEntry(key, { status: 'read', index, byUrl: parsed.byUrl, boundary: read.boundary,
         directorySignature: formatDirectorySignature(read.boundary, ownerBefore), fileSignature: read.signature,
         bytes: Math.max(ABSENT_INDEX_CACHE_BYTES, read.bytes.length) });
     }
-    return { ...parsed, complete };
+    return { index, byUrl: parsed.byUrl };
   } catch { return { index: { status: 'unavailable', cause: 'index-unreadable' } }; }
 }
 
-function parsePackageIndexBytes(bytes: Buffer, boundary: string): { index: ReadPackageIndex; byUrl: DeclarationsByUrl } | null {
+function parsePackageIndexBytes(bytes: Buffer): { files: IndexDeclaration[]; byUrl: DeclarationsByUrl } | null {
   const parsed: unknown = JSON.parse(bytes.toString('utf8'));
   if (!isRecord(parsed) || !Array.isArray(parsed.files)) return null;
   const files: IndexDeclaration[] = [];
@@ -168,9 +166,7 @@ function parsePackageIndexBytes(bytes: Buffer, boundary: string): { index: ReadP
   }
   for (const list of byUrl.values()) Object.freeze(list);
   Object.freeze(files);
-  const index: ReadPackageIndex = Object.freeze({ status: 'read', files, boundary });
-  indexedDeclarationsByPackageIndex.set(index, byUrl);
-  return { index, byUrl };
+  return { files, byUrl };
 }
 
 async function matchesCachedIndex(directory: string, entry: CachedIndexEntry): Promise<boolean> {

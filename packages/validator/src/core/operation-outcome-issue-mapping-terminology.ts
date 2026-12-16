@@ -5,6 +5,7 @@ export const TERMINOLOGY_PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]>
   ['terminology-code-inactive', 'business-rule'],
   ['terminology-code-retired', 'business-rule'],
   ['terminology-code-deprecated', 'business-rule'],
+  ['terminology-ucum-annotation', 'business-rule'],
   ['terminology-codesystem-url-not-absolute', 'invalid'],
   ['terminology-codesystem-unresolvable', 'not-found'],
   ['terminology-codesystem-undefined', 'invalid'],
@@ -27,6 +28,7 @@ export const TX_RESOURCE_PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]>
   ['tx-valueset-url-not-absolute', 'invalid'],
   ['tx-valueset-compose-system-fragment', 'invalid'],
   ['tx-valueset-compose-system-oid', 'invalid'],
+  ['tx-valueset-compose-system-is-valueset', 'invalid'],
   // Compose filter validation (cluster 3: ValueSet filter property + op + value)
   ['tx-valueset-filter-op-invalid', 'invalid'],
   ['tx-valueset-filter-property-unknown', 'invalid'],

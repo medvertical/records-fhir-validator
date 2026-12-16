@@ -6,11 +6,12 @@ import { ValueSetPackageLoader } from '../../validators/valueset-package-loader.
 import { isAssertableCodeSystem } from '../../validators/valueset-code-system-rules.js';
 import type { CodeSystem } from '../../validators/valueset-types.js';
 import {
+  hasMissingRequestedCodeSystemVersion,
   isAbsoluteCodeSystemUri,
   isUndefinedCoreCodeSystem,
   undefinedCoreCodeSystemIssues,
 } from './terminology-core-code-system-rules.js';
-import { buildCodeSystemUrlDetails, validateCodeSystemUrl } from './terminology-code-system-url-rules.js';
+import { buildCodeSystemUrlDetails, isInvalidKnownCodeSystemVersion, validateCodeSystemUrl } from './terminology-code-system-url-rules.js';
 import {
   getProfileSource,
   getProfileSourceRevision,
@@ -155,20 +156,12 @@ export async function validateCodeSystemReference(
     issues.push(...undefinedCoreCodeSystemIssues(system, code, display, systemPath));
     return issues;
   }
-  if (mode === 'not-found' && !systemValidation.valid && !cacheKnowsIt) {
-    issues.push(createTerminologyIssue({
-      severity: 'warning',
-      code: 'terminology-codesystem-unresolvable',
-      message: `A definition for CodeSystem '${system}' could not be found, so the code cannot be validated`,
-      path: systemPath,
-      details: {
-        ...(code ? { code } : {}),
-        system,
-        ...(codeSystemVersion ? { codeSystemVersion } : {}),
-        ...(display ? { display } : {}),
-        ...buildCodeSystemUrlDetails(system),
-        validationComplete: false, validationStatus: 'incomplete',
-      },
+  const missingRequestedVersion = (cacheKnowsIt && await hasMissingRequestedCodeSystemVersion({
+    resolvedCodeSystem, system, codeSystemVersion, fhirVersion, cache, packageLoader,
+  })) || (mode === 'not-found' && !cacheKnowsIt && isInvalidKnownCodeSystemVersion(system, codeSystemVersion));
+  if ((mode === 'not-found' && !systemValidation.valid && !cacheKnowsIt) || missingRequestedVersion) {
+    issues.push(buildUnresolvableCodeSystemIssue({
+      system, code, codeSystemVersion, display, systemPath, missingRequestedVersion,
     }));
   }
 
@@ -200,6 +193,33 @@ async function isValueSetCanonical(
     .catch(() => null);
   if (!valueSet) return false;
   return (await lookupLocalCodeSystem(system, fhirVersion, sourceContext, cache, lookupCache, packageLoader)).exists === false;
+}
+
+function buildUnresolvableCodeSystemIssue(params: {
+  system: string;
+  code: string | undefined;
+  codeSystemVersion: string | undefined;
+  display: string | undefined;
+  systemPath: string;
+  missingRequestedVersion: boolean;
+}): ValidationIssue {
+  const { system, code, codeSystemVersion, display, systemPath, missingRequestedVersion } = params;
+  const versionNote = missingRequestedVersion ? ` version '${codeSystemVersion}'` : '';
+  return createTerminologyIssue({
+    severity: 'warning',
+    code: 'terminology-codesystem-unresolvable',
+    message: `A definition for CodeSystem '${system}'${versionNote} could not be found, so the code cannot be validated`,
+    path: systemPath,
+    details: {
+      ...(code ? { code } : {}),
+      system,
+      ...(codeSystemVersion ? { codeSystemVersion } : {}),
+      ...(display ? { display } : {}),
+      ...buildCodeSystemUrlDetails(system),
+      validationComplete: false,
+      validationStatus: 'incomplete',
+    },
+  });
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {

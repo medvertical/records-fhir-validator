@@ -40,9 +40,7 @@ export function splitResolveDiscriminatorPath(path: string): ResolveDiscriminato
 }
 
 export function normalizeDiscriminatorPath(path: string): string {
-  return path.startsWith('$this.resolve()')
-    ? `resolve()${path.slice('$this.resolve()'.length)}`
-    : path;
+  return path.startsWith('$this.') ? path.slice('$this.'.length) : path;
 }
 
 export function normalizeChildConstraintPath(path: string): string {

@@ -24,6 +24,7 @@ import {
   validateStructureDefinitionElementNames,
 } from './structure-definition-element-path-rules.js';
 import { validateStructureDefinitionMetaRules } from './sd-meta-rules.js';
+import { validateSdUniqueElementTypes } from './structure-definition-type-rules.js';
 
 // ============================================================================
 // Validator
@@ -44,6 +45,7 @@ export class StructureDefinitionValidator {
     issues.push(...this.validateBaseDefinition(sd));
     issues.push(...validateStructureDefinitionPatterns(sd));
     issues.push(...validateStructureDefinitionMetaRules(sd));
+    issues.push(...validateSdUniqueElementTypes(sd));
 
     return issues;
   }

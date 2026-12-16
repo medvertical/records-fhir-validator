@@ -5,6 +5,7 @@ import type { CodeSystemValidationResult } from '../../validators/terminology-ap
 import type { TerminologyLocalCodeSystemValidationPort, TerminologyValidationPort } from './terminology-validation-port.js';
 import { canDelegateCodeValidation } from '../../validators/valueset-delegation-policy.js';
 import { hasTerminologyServer, isTerminologyServerEligible } from '../../validators/valueset-server-routing.js';
+import { isImportedNamedCodeRejection } from '../../validators/imported-terminology-inventory.js';
 import { isExternalCodeSystem } from '../../validators/valueset-types.js';
 
 type CodeSystemArguments = Parameters<TerminologyValidationPort['validateCodeInCodeSystem']>;
@@ -98,13 +99,22 @@ export async function validateLocalWithInvocationEvidence(
     ? await actualLanguageLocal(code, system, display, fhirVersion, version, displayLanguage)
     : evidence ? await evidence.actualLocal(...arguments_)
     : await port.validateCodeInLocalCodeSystemOnly(...arguments_);
-  if (local !== null || !evidence || !rootOwned || arguments_.length > 5) return local;
-  if (query === undefined) return null;
+  const unverifiedExternalRejection = Boolean(
+    local
+    && !local.valid
+    && isExternalCodeSystem(system)
+    && !isVerifiedCodeSystemResult(local)
+    && !isImportedNamedCodeRejection(local, code, system, fhirVersion, version),
+  );
+  if (local !== null && !unverifiedExternalRejection) return local;
+  if (!evidence || !rootOwned || arguments_.length > 5 || query === undefined) {
+    return unverifiedExternalRejection ? null : local;
+  }
   const receipt = evidence.exact.get(query);
   if (receipt || !delegateMissing || evidence.attempted.has(query)) return receipt ?? null;
   // A deep Coding needs its own request; another edition/display receipt is not authority.
   const result = await evidence.requestCodeSystem(code, system, display, fhirVersion, version, displayLanguage);
-  return result && isVerifiedCodeSystemResult(result) ? result : null;
+  return result && (isVerifiedCodeSystemResult(result) || isRejectedCodeSystemDisplayResult(result)) ? result : null;
 }
 
 /** Resolve only absent local display authority with this run's actual exact display response. */

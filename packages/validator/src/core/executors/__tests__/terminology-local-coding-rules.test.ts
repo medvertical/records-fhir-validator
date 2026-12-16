@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ValueSetCache } from '../../../validators/valueset-cache';
 import type { ValueSetValidator } from '../../../validators/valueset-validator';
 import { validateDeepLocalCodings } from '../terminology-local-coding-rules';
 
@@ -182,5 +183,73 @@ describe('validateDeepLocalCodings core-namespace systems', () => {
     );
 
     expect(issues.some(issue => issue.code === 'terminology-codesystem-undefined')).toBe(false);
+  });
+
+  const unresolvableLookupValidator = {
+    validateCodeInLocalCodeSystemOnly: async () => null,
+    getDefinitionLookup: () => ({
+      cache: new ValueSetCache(),
+      packageLoader: {
+        loadCodeSystem: async () => null,
+        loadValueSetResource: async () => null,
+        getPackageDirectories: () => [],
+      },
+    }),
+  } as unknown as ValueSetValidator;
+
+  it('reports terminology-codesystem-unresolvable on nested extension codings when definitionLookup is available', async () => {
+    const issues = await validateDeepLocalCodings(
+      {
+        resourceType: 'Patient',
+        extension: [{
+          url: 'http://hl7.org/fhir/StructureDefinition/patient-animal',
+          extension: [{
+            url: 'breed',
+            valueCodeableConcept: {
+              coding: [{ system: 'http://example.org/fhir/animal-breed', code: 'gret', display: 'Great Dane' }],
+            },
+          }],
+        }],
+      },
+      [],
+      unresolvableLookupValidator,
+      'R4',
+    );
+
+    expect(issues).toContainEqual(expect.objectContaining({
+      code: 'terminology-codesystem-unresolvable',
+      severity: 'warning',
+      path: 'Patient.extension[0].extension[0].valueCodeableConcept.coding[0].system',
+    }));
+  });
+
+  it('does not duplicate terminology-codesystem-unresolvable when existingIssues already carries the concrete path', async () => {
+    const path = 'Claim.item[0].extension[0].valueCodeableConcept.coding[0].system';
+    const issues = await validateDeepLocalCodings(
+      {
+        resourceType: 'Claim',
+        item: [{
+          extension: [{
+            url: 'http://example.org/fhir/StructureDefinition/service-item',
+            valueCodeableConcept: {
+              coding: [{ system: 'http://example.org/fhir/service-codes', code: 'A' }],
+            },
+          }],
+        }],
+      },
+      [{
+        id: 'existing-unresolvable',
+        aspect: 'terminology',
+        severity: 'warning',
+        code: 'terminology-codesystem-unresolvable',
+        message: 'Existing unresolvable warning',
+        path,
+        timestamp: new Date(),
+      }],
+      unresolvableLookupValidator,
+      'R4',
+    );
+
+    expect(issues.some((issue) => issue.code === 'terminology-codesystem-unresolvable' && issue.path === path)).toBe(false);
   });
 });

@@ -43,7 +43,7 @@ function safeFailureOrigin(error: unknown): { failureOrigin?: string } {
   for (const line of error.stack.split('\n').slice(1)) {
     const normalized = line.replaceAll('\\', '/');
     const match = normalized.match(
-      /(?:packages\/validator\/src|server)\/([A-Za-z0-9_./-]+\.ts):(\d+)(?::\d+)?/,
+      /(?:packages\/validator\/(?:src|dist)|(?:dist\/server\/)?server)\/([A-Za-z0-9_./-]+\.[jt]s):(\d+)(?::\d+)?/,
     );
     if (match) {
       return { failureOrigin: `${match[1]}:${match[2]}` };

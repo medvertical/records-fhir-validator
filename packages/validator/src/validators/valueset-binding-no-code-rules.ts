@@ -48,6 +48,7 @@ export function bindingWithoutCodeIssues(
 
 function isCodeableConceptWithoutCode(value: unknown): value is Record<string, unknown> {
   if (!isRecord(value)) return false;
+  if (Object.keys(value).length === 0) return false;
   if ('system' in value || 'code' in value) return false;
   return !Array.isArray(value.coding)
     || !value.coding.some(coding => isRecord(coding) && typeof coding.code === 'string');

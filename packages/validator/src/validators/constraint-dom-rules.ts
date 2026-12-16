@@ -2,6 +2,7 @@ import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/index.js';
 import type { Constraint } from '../core/structure-definition-types.js';
 import { resourceTypeOf } from '../core/fhir-resource.js';
+import { extractNarrativeImageFragmentIds } from './narrative-fragment-targets.js';
 
 export function validateDom3Constraint(
   resource: unknown,
@@ -95,8 +96,12 @@ function collectContainedReferenceIdsInternal(
     return;
   }
 
-  for (const child of Object.values(value)) {
-    collectContainedReferenceIdsInternal(child, referencedIds, visited);
+  for (const [key, child] of Object.entries(value)) {
+    if (key === 'div' && typeof child === 'string') {
+      for (const id of extractNarrativeImageFragmentIds(child)) referencedIds.add(id);
+    } else {
+      collectContainedReferenceIdsInternal(child, referencedIds, visited);
+    }
   }
 }
 

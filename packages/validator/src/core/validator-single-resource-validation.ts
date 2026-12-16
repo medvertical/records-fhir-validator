@@ -23,7 +23,7 @@ import {
   type RecordsSingleResourceValidationContext,
   type RecordsSingleResourceValidationInput,
 } from './validator-single-resource-pipeline.js';
-import { evaluateSupportedProfilePolicy } from '../validation-pack/validation-pack-routing.js';
+import { evaluateTopLevelPackPrecheck } from '../validation-pack/validation-pack-routing.js';
 
 export async function validateRecordsResource(
   input: RecordsSingleResourceValidationInput,
@@ -71,13 +71,13 @@ export async function validateRecordsResource(
   try {
     if (context.validationPackPolicy && isFhirResource(resource) && !containingResource && !enclosingBundle) {
       const effectiveProfile = profileUrl ?? getDeclaredProfiles(resource)[0] ?? `http://hl7.org/fhir/StructureDefinition/${resource.resourceType}`;
-      const unsupported = evaluateSupportedProfilePolicy(resource, effectiveProfile, context.validationPackPolicy);
-      if (unsupported) {
+      const precheck = evaluateTopLevelPackPrecheck(resource, effectiveProfile, context.validationPackPolicy);
+      if (precheck) {
         const resultIssues = context.skipGovernance
-          ? [unsupported]
-          : governValidationIssues([unsupported], {
+          ? [precheck.issue]
+          : governValidationIssues([precheck.issue], {
             settings,
-            fallbackAspect: 'profile',
+            fallbackAspect: precheck.fallbackAspect,
             validationPackPolicy: context.validationPackPolicy,
           }).resultIssues;
         return withIssuesSchemaVersion(resultIssues, fhirVersion);

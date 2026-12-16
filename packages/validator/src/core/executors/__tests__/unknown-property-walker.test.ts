@@ -4,6 +4,7 @@ import {
   detectUnknownProperties,
   makeWalkerDeps,
 } from '../unknown-property-walker';
+import { getResourceRawFormat, recordResourceRawFormat } from '../../../input/raw-format';
 
 describe('unknown-property-walker', () => {
   // Hand-crafted snapshot fragment — covers the BackboneElement, choice-type
@@ -546,5 +547,36 @@ describe('unknown-property-walker', () => {
       'TestRes',
       sd.url,
     )).resolves.toEqual([]);
+  });
+
+  it('skips JSON-only single-valued array-shape errors on XML inputs while propagating rawFormat to nested resources', async () => {
+    const nested = { resourceType: 'TestRes', gender: ['male'], bogusField: 'bad' };
+    const bundle = {
+      resourceType: 'Bundle',
+      entry: [{ resource: nested }],
+    };
+    recordResourceRawFormat(bundle, 'xml');
+    expect(getResourceRawFormat(nested)).toBe('xml');
+
+    const baseSd = {
+      url: 'http://example.org/test-res-xml',
+      snapshot: {
+        element: [
+          { path: 'TestRes' },
+          { path: 'TestRes.gender', max: '1', type: [{ code: 'code' }] },
+        ],
+      },
+    };
+    const issues = await detectUnknownProperties(
+      nested,
+      buildSnapshotIndex(baseSd),
+      'TestRes',
+      baseSd.url,
+    );
+    expect(issues.some(i => i.code === 'structural-validation-error')).toBe(false);
+    expect(issues).toContainEqual(expect.objectContaining({
+      code: 'structural-unknown-element',
+      path: 'TestRes.bogusField',
+    }));
   });
 });

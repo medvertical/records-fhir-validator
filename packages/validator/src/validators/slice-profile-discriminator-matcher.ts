@@ -4,7 +4,10 @@ import {
   getTypeSpecsForDiscriminator,
   stripCanonicalVersion,
 } from './slice-type-discriminator.js';
-import { matchWholeElementChildConstraints } from './slice-discriminator-constraints.js';
+import {
+  isWholeElementChildConstraintKey,
+  matchWholeElementChildConstraints,
+} from './slice-discriminator-constraints.js';
 import { declaredProfileAncestryContains } from './slice-profile-ancestry.js';
 import { sliceTypedByProfile } from './slice-profile-types.js';
 import { datatypeConformingSlices } from './slice-datatype-conformance.js';
@@ -30,10 +33,18 @@ export function matchProfileDiscriminator(
 
   const value = getValueAtPath(element, path);
   const values = Array.isArray(value) ? value : [value];
-  // A profile discriminator on a primitive below the slice (eu.imaging slices
-  // ImagingStudy.identifier by profile at `system`) cannot be read off the
-  // primitive; the slice's datatype profile decides through its constraints.
+  // A profile discriminator on a primitive below the slice (e.g. a profiled
+  // primitive child or eu.imaging's `system` discriminator) checks direct
+  // constraints at `path` first and otherwise falls back to sibling slice
+  // constraints on the owning datatype.
   if (path !== '$this' && matchesPattern && values.every(isPrimitiveValue)) {
+    const fixedAtPath = slice.childFixed?.get(path);
+    const patternAtPath = slice.childPatterns?.get(path);
+    if (fixedAtPath !== undefined || patternAtPath !== undefined) {
+      return values.some(candidate =>
+        (fixedAtPath === undefined || matchesPattern(candidate, fixedAtPath))
+        && (patternAtPath === undefined || matchesPattern(candidate, patternAtPath)));
+    }
     const conforms = matchWholeElementChildConstraints(element, slice, matchesPattern);
     if (conforms !== null) return conforms;
   }
@@ -52,6 +63,7 @@ export function matchProfileDiscriminator(
     allowedTypeCodes,
     slice,
     typeSpecPath,
+    path,
     referenceResolver,
     allSlices,
     matchesPattern ?? null,
@@ -64,6 +76,7 @@ function matchProfileValue(
   allowedTypeCodes: string[],
   slice: SliceDefinition,
   typeSpecPath: string,
+  discriminatorPath: string,
   referenceResolver: ReferenceResolverFn,
   allSlices?: SliceDefinition[],
   matchesPattern: PatternMatcherFn = null,
@@ -117,11 +130,53 @@ function matchProfileValue(
   // in a datatype profile is decided by the profile's own pattern/fixed
   // constraints, merged into the slice's child maps at extraction time.
   if (matchesPattern && typeof value.resourceType !== 'string') {
-    const childMatch = matchWholeElementChildConstraints(value, slice, matchesPattern);
+    const childMatch = matchScopedChildConstraints(value, slice, discriminatorPath, matchesPattern);
     if (childMatch !== null) return childMatch;
   }
 
   return false;
+}
+
+/**
+ * Evaluate child constraints scoped to `discriminatorPath`. When a slice
+ * carries constraints under both `coding.*` and `text`, matching `coding` must
+ * check constraints relative to `coding` rather than treating `coding` as the
+ * whole slice root.
+ */
+function matchScopedChildConstraints(
+  value: Record<string, unknown>,
+  slice: SliceDefinition,
+  discriminatorPath: string,
+  matchesPatternFn: (value: unknown, pattern: unknown) => boolean,
+): boolean | null {
+  if (!discriminatorPath || discriminatorPath === '$this') {
+    return matchWholeElementChildConstraints(value, slice, matchesPatternFn);
+  }
+  const prefix = `${discriminatorPath}.`;
+  const scopedEntries: Array<{ key: string; subPath: string; expected: unknown }> = [];
+  for (const [childPath, childPattern] of slice.childPatterns ?? []) {
+    if (!childPath.startsWith(prefix)) continue;
+    const subPath = childPath.slice(prefix.length);
+    if (!isWholeElementChildConstraintKey(subPath)) continue;
+    scopedEntries.push({ key: childPath, subPath, expected: childPattern });
+  }
+  for (const [childPath, childFixed] of slice.childFixed ?? []) {
+    if (!childPath.startsWith(prefix)) continue;
+    const subPath = childPath.slice(prefix.length);
+    if (!isWholeElementChildConstraintKey(subPath)) continue;
+    scopedEntries.push({ key: childPath, subPath, expected: childFixed });
+  }
+  if (scopedEntries.length === 0) return null;
+
+  const hasRequired = scopedEntries.some(entry => (slice.childMin?.get(entry.key) ?? 0) >= 1);
+  for (const entry of scopedEntries) {
+    const actual = getValueAtPath(value, entry.subPath);
+    if (hasRequired && (slice.childMin?.get(entry.key) ?? 0) < 1 && (actual === undefined || actual === null)) {
+      continue;
+    }
+    if (!matchesPatternFn(actual, entry.expected)) return false;
+  }
+  return true;
 }
 
 const BASE_DEFINITION = /^http:\/\/hl7\.org\/fhir\/StructureDefinition\/([A-Z][A-Za-z]+)$/;

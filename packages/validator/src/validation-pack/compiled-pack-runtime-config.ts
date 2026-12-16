@@ -5,7 +5,7 @@ import type {
   CompiledValidationPack,
 } from './compiled-validation-pack-schema.js';
 import type { ValidationPackPolicyConfig } from './validation-pack-policy.js';
-import { resolveCandidateDependencyLists } from './validation-pack-routing.js';
+import { resolveCandidateDependencyLists, type PackRoutingOptions } from './validation-pack-routing.js';
 
 export interface BuildPackValidatorConfigOptions {
   dependencyListId?: string;
@@ -104,22 +104,46 @@ export function buildRecordsConfigFromPack(
 
   const { packageVersionPins, profileRootPackagePins } = buildDependencyListPackagePins(dependencyList);
   const viewDir = options.packageViewDir;
+  const scopedProfileAliases = selectAliasesForPins(pack.profileVersionAliases, packageVersionPins);
 
   return {
     ...(viewDir ? { packageCachePath: viewDir, terminologyPackageDirectories: [viewDir] } : {}),
-    ...(options.bundledProfilesPath !== undefined ? { bundledProfilesPath: options.bundledProfilesPath } : {}),
+    ...(options.bundledProfilesPath !== undefined
+      ? { bundledProfilesPath: options.bundledProfilesPath }
+      : viewDir ? { bundledProfilesPath: null } : {}),
     autoDownload: false,
     preloadPackageInventory: false,
     prewarmProfileSource: false,
     packageVersionPins,
     profileRootPackagePins,
-    ...(pack.profileVersionAliases.length ? {
-      profileVersionAliases: pack.profileVersionAliases,
+    ...(scopedProfileAliases.length ? {
+      profileVersionAliases: scopedProfileAliases,
       allowScopedProfileVersionAliases: true,
     } : {}),
     ...(pack.profileDependencyAliases.length ? { profileDependencyAliases: pack.profileDependencyAliases } : {}),
     validationPackPolicy: buildValidationPackPolicyConfig(pack, dependencyList),
   };
+}
+
+function selectAliasesForPins(
+  aliases: CompiledValidationPack['profileVersionAliases'],
+  pins: Readonly<Record<string, string>>,
+): CompiledValidationPack['profileVersionAliases'] {
+  if (!aliases.length) return [];
+  const seen = new Set<string>();
+  const selected: CompiledValidationPack['profileVersionAliases'] = [];
+  for (const alias of aliases) {
+    const hashIdx = alias.packageId.indexOf('#');
+    if (hashIdx <= 0) continue;
+    const name = alias.packageId.slice(0, hashIdx);
+    const version = alias.packageId.slice(hashIdx + 1);
+    if (pins[name] !== version) continue;
+    const dedupeKey = `${alias.fhirVersion}:${alias.requested}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    selected.push(alias);
+  }
+  return selected;
 }
 
 /**
@@ -132,6 +156,7 @@ export async function evaluatePackWithOrSemantics(
   pack: CompiledValidationPack,
   resource: unknown,
   validateForDependencyList: (dependencyList: CompiledDependencyList) => Promise<MultiAspectValidateResult>,
+  options?: PackRoutingOptions,
 ): Promise<{
   status: 'matched' | 'unsupported' | 'outside-validity';
   selectedDependencyListId?: string;
@@ -139,7 +164,7 @@ export async function evaluatePackWithOrSemantics(
   businessDate?: string | null;
   result?: MultiAspectValidateResult;
 }> {
-  const resolution = resolveCandidateDependencyLists(pack, resource);
+  const resolution = resolveCandidateDependencyLists(pack, resource, options);
   if (resolution.status !== 'matched' || resolution.dependencyLists.length === 0) {
     return {
       status: resolution.status,

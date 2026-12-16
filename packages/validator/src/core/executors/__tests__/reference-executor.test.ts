@@ -257,5 +257,66 @@ describe('ReferenceExecutor', () => {
       const issues = await executor.validate(mockContext);
       expect(Array.isArray(issues)).toBe(true);
     });
+
+    it('forwards enclosingBundleType only when embedded in a distinct enclosingBundle', async () => {
+      const executorWithMock = new ReferenceExecutor();
+      const referenceValidator = (executorWithMock as unknown as { referenceValidator: { validateInternal: ReturnType<typeof vi.fn> } }).referenceValidator;
+      const validateSpy = vi.fn().mockResolvedValue([]);
+      referenceValidator.validateInternal = validateSpy;
+
+      const observation = {
+        resourceType: 'Observation',
+        id: 'observation1',
+        device: { reference: 'Device?identifier=1234&what=' },
+      };
+
+      await executorWithMock.validate({
+        resource: observation,
+        fhirVersion: 'R5',
+        enclosingBundle: { resourceType: 'Bundle', type: 'transaction' },
+      });
+      expect(validateSpy).toHaveBeenNthCalledWith(
+        1,
+        observation,
+        'Observation',
+        undefined,
+        'R5',
+        undefined,
+        undefined,
+        { enclosingBundleType: 'transaction' },
+      );
+
+      await executorWithMock.validate({
+        resource: observation,
+        fhirVersion: 'R5',
+        enclosingBundle: { resourceType: 'Bundle', type: 'collection' },
+      });
+      expect(validateSpy).toHaveBeenNthCalledWith(
+        2,
+        observation,
+        'Observation',
+        undefined,
+        'R5',
+        undefined,
+        undefined,
+        { enclosingBundleType: 'collection' },
+      );
+
+      const rootBundle = { resourceType: 'Bundle', type: 'transaction' };
+      await executorWithMock.validate({
+        resource: rootBundle,
+        fhirVersion: 'R5',
+        enclosingBundle: rootBundle,
+      });
+      expect(validateSpy).toHaveBeenNthCalledWith(
+        3,
+        rootBundle,
+        'Bundle',
+        undefined,
+        'R5',
+        undefined,
+        undefined,
+      );
+    });
   });
 });

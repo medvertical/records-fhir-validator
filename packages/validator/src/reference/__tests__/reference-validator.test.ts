@@ -151,4 +151,85 @@ describe('ReferenceValidator', () => {
     }));
     expect(JSON.stringify(issues)).not.toContain('secret');
   });
+
+  it('rejects conditional references outside transaction Bundles', async () => {
+    const validator = new ReferenceValidator();
+    const ref = 'Practitioner?identifier=http://hl7.org/fhir/sid/us-npi|9999073494';
+
+    const standaloneIssues = await validator.validateInternal(
+      { resourceType: 'DiagnosticReport', id: 'dr-1', performer: [{ reference: ref }] },
+      'DiagnosticReport',
+      'R4',
+    );
+    expect(standaloneIssues).toContainEqual(expect.objectContaining({
+      code: 'reference-invalid-format',
+      severity: 'error',
+      path: 'DiagnosticReport.performer[0].reference',
+      message: expect.stringContaining('transaction Bundle'),
+    }));
+
+    const collectionIssues = await validator.validateInternal(
+      {
+        resourceType: 'Bundle',
+        type: 'collection',
+        entry: [{ resource: { resourceType: 'DiagnosticReport', performer: [{ reference: ref }] } }],
+      },
+      'Bundle',
+      'R4',
+    );
+    expect(collectionIssues).toContainEqual(expect.objectContaining({
+      code: 'reference-invalid-format',
+      severity: 'error',
+    }));
+
+    const transactionIssues = await validator.validateInternal(
+      {
+        resourceType: 'Bundle',
+        type: 'transaction',
+        entry: [{ resource: { resourceType: 'DiagnosticReport', performer: [{ reference: ref }] } }],
+      },
+      'Bundle',
+      'R4',
+    );
+    expect(transactionIssues.some(i => i.code === 'reference-invalid-format')).toBe(false);
+  });
+
+  it('allows valid conditional references on embedded resources inside a transaction Bundle while rejecting batch/collection and malformed queries', async () => {
+    const validator = new ReferenceValidator();
+    const validObservation = {
+      resourceType: 'Observation',
+      id: 'obs-1',
+      device: { reference: 'Device?identifier=1234&what=' },
+    };
+    const invalidObservation = {
+      resourceType: 'Observation',
+      id: 'obs-2',
+      device: { reference: 'Device?identifier=1234&?==' },
+    };
+
+    const txValidIssues = await validator.validateInternal(
+      validObservation, 'Observation', undefined, 'R5', undefined, undefined, { enclosingBundleType: 'transaction' },
+    );
+    expect(txValidIssues.some(i => i.code === 'reference-invalid-format')).toBe(false);
+
+    const txInvalidIssues = await validator.validateInternal(
+      invalidObservation, 'Observation', undefined, 'R5', undefined, undefined, { enclosingBundleType: 'transaction' },
+    );
+    expect(txInvalidIssues).toContainEqual(expect.objectContaining({
+      code: 'reference-invalid-format',
+      severity: 'error',
+      path: 'Observation.device.reference',
+    }));
+
+    for (const bundleType of ['batch', 'collection'] as const) {
+      const nonTxIssues = await validator.validateInternal(
+        validObservation, 'Observation', undefined, 'R5', undefined, undefined, { enclosingBundleType: bundleType },
+      );
+      expect(nonTxIssues).toContainEqual(expect.objectContaining({
+        code: 'reference-invalid-format',
+        severity: 'error',
+        path: 'Observation.device.reference',
+      }));
+    }
+  });
 });

@@ -7,6 +7,7 @@ import { createValidationIssue } from '../issues/index.js';
 import { logger } from '../logger.js';
 import { unresolvedInternalSystemIssues } from './internal-system-target-rule.js';
 import { assertFhirObjectTraversalCapacity } from '../utils/object-traversal-limit.js';
+import { extractNarrativeImageFragmentIds } from './narrative-fragment-targets.js';
 
 type FhirRecord = Record<string, unknown>;
 
@@ -281,7 +282,9 @@ function collectInternalReferences(
         for (const [key, value] of Object.entries(record)) {
             if (current.isRoot && skipRootContained && key === 'contained') continue;
             const path = `${current.path}.${key}`;
-            if (typeof value === 'string' && value.startsWith('#') && value.length > 1) {
+            if (key === 'div' && typeof value === 'string') {
+                for (const id of extractNarrativeImageFragmentIds(value)) referencedIds.add(id);
+            } else if (typeof value === 'string' && value.startsWith('#') && value.length > 1) {
                 // dom-3 counts fragment values carried by Reference, canonical,
                 // uri, and url primitives. Raw FHIR JSON does not retain the
                 // primitive type here, so mirror the structural check and only

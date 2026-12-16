@@ -167,6 +167,40 @@ describe('undefined HL7 Terminology code systems', () => {
       .toContain('terminology-codesystem-undefined');
   });
 
+  it('keeps indexed R4 cross-version core CodeSystem declarations visible when a sibling package is opaque', async () => {
+    const store = await mkdtemp(path.join(tmpdir(), 'xver-opaque-'));
+    try {
+      const xverDir = path.join(store, 'hl7.fhir.uv.xver-r5.r4#0.1.0', 'package');
+      await mkdir(xverDir, { recursive: true });
+      const xverUrl = 'http://hl7.org/fhir/research-study-party-role';
+      await writeFile(path.join(xverDir, 'package.json'), JSON.stringify({ name: 'hl7.fhir.uv.xver-r5.r4', version: '0.1.0' }));
+      await writeFile(path.join(xverDir, '.index.json'), JSON.stringify({
+        files: [{ filename: 'CodeSystem-research-study-party-role.json', resourceType: 'CodeSystem', url: xverUrl, version: '5.0.0' }],
+      }));
+      await writeFile(path.join(xverDir, 'CodeSystem-research-study-party-role.json'), JSON.stringify({
+        resourceType: 'CodeSystem', url: xverUrl, version: '5.0.0', content: 'complete', concept: [{ code: 'sponsor' }],
+      }));
+
+      // Exceed MAX_UNINDEXED_FILES (4000) without .index.json so this sibling is marked opaque.
+      const opaqueDir = path.join(store, 'hl7.terminology.r4#5.0.0', 'package');
+      await mkdir(opaqueDir, { recursive: true });
+      for (let i = 0; i < 4001; i += 200) {
+        await Promise.all(Array.from({ length: Math.min(200, 4001 - i) }, (_, k) =>
+          writeFile(path.join(opaqueDir, `e${i + k}.json`), '{}')));
+      }
+
+      clearPackageCanonicalIndex();
+      const issues = await validateCodeSystemReference(
+        { system: xverUrl, code: 'sponsor' }, 'ResearchStudy.extension[0].valueCodeableConcept.coding', 1, true,
+        'not-found', 'R4', undefined, undefined, undefined, lookupFor([store]),
+      );
+      expect(issues).toEqual([]);
+    } finally {
+      clearPackageCanonicalIndex();
+      await rm(store, { recursive: true, force: true });
+    }
+  });
+
   it('judges only the CodeSystem space of an installed HL7 package', async () => {
     expect(await inInstalledHl7CodeSystemSpace('http://terminology.hl7.org/CodeSystem/x', [root])).toBe(true);
     expect(await inInstalledHl7CodeSystemSpace('http://terminology.hl7.org/codesystem/consentscope', [root])).toBe(true);

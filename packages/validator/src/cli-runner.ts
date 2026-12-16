@@ -1,10 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { extname, resolve } from 'node:path';
 import {
-  extractPackAdvisorRules,
-  loadAdvisorRulesFromFile,
-  loadCompiledPackFromFile,
-} from './cli-config-loaders.js';
+  prepareCliExecutionContext,
+  resolveCliExecutionContext,
+  resolveRunnerValidator,
+} from './cli-pack-executor.js';
 import { shouldIncludeFile, walkFhirInput } from './cli-file-matching.js';
 import { streamFhirNdjsonFile, type FhirResourceLike } from './cli-ndjson-stream.js';
 import {
@@ -29,6 +29,7 @@ import { withBatchProfileMetadataCache } from './validation-dependency-snapshot.
 import { probeAndApplyServerCapabilities } from './validators/terminology-server-capabilities-probe.js';
 
 export type { CliRunResult } from './cli-types.js';
+export { prepareCliExecutionContext, resolveCliExecutionContext };
 
 function isFhirResource(value: unknown): value is FhirResourceLike {
   return typeof value === 'object'
@@ -54,27 +55,14 @@ export function findInputFiles(options: Pick<CliOptions, 'paths' | 'include' | '
   return files;
 }
 
-export function resolveCliExecutionContext(options: CliOptions): CliRecordExecutionContext | undefined {
-  const compiledPack = options.pack ? loadCompiledPackFromFile(options.pack) : undefined;
-  const advisorRules = [
-    ...(compiledPack ? extractPackAdvisorRules(compiledPack) : []),
-    ...(options.advisor ? loadAdvisorRulesFromFile(options.advisor) : []),
-  ];
-  if (!compiledPack && advisorRules.length === 0) return undefined;
-  return {
-    ...(compiledPack ? { compiledPack } : {}),
-    ...(advisorRules.length > 0 ? { advisorRules } : {}),
-  };
-}
-
 export async function runValidationFromContent(
   source: string,
   label: string,
   options: CliOptions,
   validateRequest?: CliValidateRequest,
 ): Promise<CliRunResult> {
-  const resolveValidator = validateRequest ?? createDefaultCliValidateRequest(options);
-  const executionContext = resolveCliExecutionContext(options);
+  const executionContext = await prepareCliExecutionContext(options);
+  const resolveValidator = resolveRunnerValidator(options, validateRequest, executionContext, createDefaultCliValidateRequest);
   return withBatchProfileMetadataCache(async () => {
     const trimmed = source.replace(/^\uFEFF/, '').trimStart();
     const inferredExt = trimmed.startsWith('<') ? '.xml' : '.json';
@@ -133,8 +121,8 @@ export async function runValidation(
   if (!validateRequest && workerCount > 1 && files.length > 1) {
     return runValidationInWorkerPool(files, options, Math.min(workerCount, files.length));
   }
-  const resolveValidator = validateRequest ?? createDefaultCliValidateRequest(options);
-  const executionContext = resolveCliExecutionContext(options);
+  const executionContext = await prepareCliExecutionContext(options);
+  const resolveValidator = resolveRunnerValidator(options, validateRequest, executionContext, createDefaultCliValidateRequest);
   return withBatchProfileMetadataCache(() => runValidationFiles(files, options, resolveValidator, executionContext));
 }
 

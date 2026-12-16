@@ -10,6 +10,7 @@ import { buildSnapshotIndex, type SnapshotIndex } from './unknown-property-snaps
 import { createProfileUnreadable } from '../../issues/profile-completeness-issues.js';
 import { singleValuedArrayIssue, specialElementArrayIssue } from './json-array-shape-rules.js';
 import { referencesWithoutDisplay } from './reference-display-rules.js';
+import { getResourceRawFormat } from '../../input/raw-format.js';
 
 export { buildSnapshotIndex, type SnapshotIndex } from './unknown-property-snapshot-index.js';
 
@@ -83,7 +84,8 @@ export async function detectUnknownProperties(
   }
 
   const issues: ValidationIssue[] = [];
-  await walk(resource, resourceType, index, sdUrl, issues, true, deps, new WeakSet());
+  const isXmlSource = getResourceRawFormat(resource) === 'xml';
+  await walk(resource, resourceType, index, sdUrl, issues, true, deps, new WeakSet(), resourceType, false, isXmlSource);
   return issues;
 }
 
@@ -117,12 +119,13 @@ async function walk(
   visited: WeakSet<object>,
   schemaPathPrefix = pathPrefix,
   isDatatype = false,
+  isXmlSource = false,
 ): Promise<void> {
   if (typeof value !== 'object' || value === null || visited.has(value)) return;
   visited.add(value);
   if (Array.isArray(value)) {
     for (const [position, item] of value.entries()) {
-      await walk(item, `${pathPrefix}[${position}]`, index, sdUrl, issues, false, deps, visited, schemaPathPrefix, isDatatype);
+      await walk(item, `${pathPrefix}[${position}]`, index, sdUrl, issues, false, deps, visited, schemaPathPrefix, isDatatype, isXmlSource);
     }
     return;
   }
@@ -134,7 +137,7 @@ async function walk(
 
   for (const key of Object.keys(value)) {
     if (allowedSpecial.has(key)) {
-      const shapeIssue = specialElementArrayIssue(key, value[key], `${pathPrefix}.${key}`);
+      const shapeIssue = !isXmlSource ? specialElementArrayIssue(key, value[key], `${pathPrefix}.${key}`) : null;
       if (shapeIssue) issues.push(shapeIssue);
       continue;
     }
@@ -179,7 +182,7 @@ async function walk(
     const info = index.byPath.get(schemaPath);
     const childValue = value[key];
 
-    if (info?.singleValued && Array.isArray(childValue)) {
+    if (info?.singleValued && Array.isArray(childValue) && !isXmlSource) {
       issues.push(singleValuedArrayIssue(childPath, isPrimitiveTypeInfo(info.type ?? '')));
     }
     if (info?.type === 'Reference') issues.push(...referencesWithoutDisplay(childValue, childPath));
@@ -188,7 +191,7 @@ async function walk(
     if (RESOURCE_LIKE_TYPES.has(info.type)) continue;
 
     if (BACKBONE_LIKE_TYPES.has(info.type)) {
-      await walk(childValue, childPath, index, sdUrl, issues, false, deps, visited, schemaPath, false);
+      await walk(childValue, childPath, index, sdUrl, issues, false, deps, visited, schemaPath, false, isXmlSource);
       continue;
     }
 
@@ -198,7 +201,7 @@ async function walk(
     if (deps) {
       const subIndex = await loadTypeIndex(info.type, deps);
       if (subIndex) {
-        await walk(childValue, childPath, subIndex, sdUrl, issues, false, deps, visited, info.type, true);
+        await walk(childValue, childPath, subIndex, sdUrl, issues, false, deps, visited, info.type, true, isXmlSource);
       }
     }
   }

@@ -13,6 +13,7 @@ import type { TerminologyProvider, TerminologyResolutionWithProviderConfig } fro
 import type { CustomRuleSelectedRelease } from './custom-rules/applicability.js';
 import type { RecordsValidatorConfig } from './core/validator-engine-config.js';
 import type { LaunchContextMap } from './validators/questionnaire-sdc-expressions.js';
+import type { BundleValidationRule } from './core/bundle-validation-rules.js';
 
 /** Trusted in-process host configuration for a scoped validator. */
 export interface RecordsValidatorRuntimeConfiguration {
@@ -41,6 +42,7 @@ export interface RecordsValidatorRuntimeLease {
 export interface RecordsValidationRequest extends PublicValidationRequest {
   referenceResolver?: Parameters<RecordsValidator['validate']>[5];
   launchContext?: LaunchContextMap;
+  bundleRules?: ReadonlyArray<BundleValidationRule>;
   organizationId?: number;
   runtimeScopeKey?: string;
   serverId?: number;

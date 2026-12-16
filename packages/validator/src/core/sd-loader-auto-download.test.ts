@@ -5,6 +5,7 @@ import {
   clearAllCaches,
 } from './sd-loader-auto-download';
 import { setProfileSource } from '../persistence';
+import { withPackageCatalogPreparation } from './package-catalog-preparation';
 
 describe('attemptAutoDownload package pins', () => {
   beforeEach(() => {
@@ -441,5 +442,71 @@ describe('attemptAutoDownload package pins', () => {
     await vi.waitFor(() => expect(registryCalls).toBe(3));
     gates[2]?.();
     await expect(retry).resolves.toBeNull();
+  });
+
+  it('does not invalidate prepared package basis when downloadAndInstall reports alreadyInstalled: true', async () => {
+    const context = {
+      registryClient: {
+        detectPackageForProfile: async () => 'hl7.fhir.uv.extensions',
+      } as any,
+      packageDownloader: {
+        downloadAndInstall: async (packageId: string) => ({
+          success: true,
+          packageId,
+          version: '5.4.0',
+          path: '/tmp/records-fhir-validator-test',
+          alreadyInstalled: true,
+        }),
+      } as any,
+      allowedPackages: ['*'],
+      packageSources: ['/tmp/records-fhir-validator-test'],
+      cache: new Map(),
+      availableProfiles: new Set(),
+      profileSourcesConfig: {
+        simplifier: false,
+        packageRegistry: true,
+      },
+      fhirVersion: 'R4' as const,
+    };
+
+    const result = await withPackageCatalogPreparation(() =>
+      attemptAutoDownload('http://hl7.org/fhir/StructureDefinition/MissingExtension', context),
+    );
+    expect(result).toBeNull();
+  });
+
+  it('invalidates prepared package basis with package-installed when a package is freshly installed', async () => {
+    const context = {
+      registryClient: {
+        detectPackageForProfile: async () => 'hl7.fhir.uv.extensions',
+      } as any,
+      packageDownloader: {
+        downloadAndInstall: async (packageId: string) => ({
+          success: true,
+          packageId,
+          version: '5.4.0',
+          path: '/tmp/records-fhir-validator-test',
+          alreadyInstalled: false,
+        }),
+      } as any,
+      allowedPackages: ['*'],
+      packageSources: ['/tmp/records-fhir-validator-test'],
+      cache: new Map(),
+      availableProfiles: new Set(),
+      profileSourcesConfig: {
+        simplifier: false,
+        packageRegistry: true,
+      },
+      fhirVersion: 'R4' as const,
+    };
+
+    await expect(
+      withPackageCatalogPreparation(() =>
+        attemptAutoDownload('http://hl7.org/fhir/StructureDefinition/MissingExtensionFresh', context),
+      ),
+    ).rejects.toMatchObject({
+      name: 'PreparedProfileBasisChangedError',
+      reason: 'package-installed',
+    });
   });
 });

@@ -32,3 +32,7 @@ export const ISO_3166_1_ALPHA3 = new Set([
     'TCA', 'TCD', 'TGO', 'THA', 'TJK', 'TKL', 'TKM', 'TLS', 'TON', 'TTO', 'TUN', 'TUR', 'TUV', 'TWN', 'TZA', 'UGA', 'UKR', 'UMI', 'URY', 'USA', 'UZB', 'VAT', 'VCT', 'VEN', 'VGB', 'VIR', 'VNM', 'VUT',
     'WLF', 'WSM', 'YEM', 'ZAF', 'ZMB', 'ZWE'
 ]);
+
+export function iso3166QualifiedCodes(system: string): string[] {
+    return [...ISO_3166_1_ALPHA2, ...ISO_3166_1_ALPHA3].map(code => `${system}|${code}`);
+}

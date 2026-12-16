@@ -15,6 +15,7 @@ import { isOtherSchemeAbsoluteUri } from './reference-url-parser.js';
 export interface ReferenceFormatContext {
   path?: string;
   resourceType?: string;
+  allowConditionalReferences?: boolean;
 }
 
 const UUID_URN_PATTERN =
@@ -61,7 +62,6 @@ export function validateReferenceFormat(
   context: ReferenceFormatContext = {},
 ): ReferenceFormatValidation {
   const issues: ValidationIssue[] = [];
-  let referenceType: 'relative' | 'absolute' | 'logical' | 'contained' | 'invalid' = 'invalid';
   let resourceType: string | undefined;
   let resourceId: string | undefined;
   let version: string | undefined;
@@ -80,7 +80,6 @@ export function validateReferenceFormat(
 
   // Contained reference: #id
   if (normalizedReference.startsWith('#')) {
-    referenceType = 'contained';
     resourceId = normalizedReference.substring(1);
     if (resourceId && !isValidFhirId(resourceId)) {
       issues.push(createFormatIssue({
@@ -97,8 +96,6 @@ export function validateReferenceFormat(
 
   // Absolute URL reference
   if (normalizedReference.startsWith('http://') || normalizedReference.startsWith('https://')) {
-    referenceType = 'absolute';
-
     try {
       const url = new URL(normalizedReference);
       ({ resourceType, resourceId, version } = extractInstanceReferenceFromPath(url.pathname));
@@ -139,21 +136,7 @@ export function validateReferenceFormat(
 
   // Conditional reference: ResourceType?search-params (used in transaction bundles)
   if (/^[A-Z][a-zA-Z]+\?.+$/.test(normalizedReference)) {
-    referenceType = 'relative'; // conditional refs are a form of relative reference
-    const questionIndex = normalizedReference.indexOf('?');
-    resourceType = normalizedReference.slice(0, questionIndex);
-    const query = normalizedReference.slice(questionIndex + 1);
-    if (!isValidConditionalReferenceQuery(query)) {
-      issues.push(createFormatIssue({
-        code: 'invalid-reference-format',
-        message: `Invalid conditional reference query syntax: ${normalizedReference}`,
-        humanReadable: 'Conditional references must use valid FHIR search parameters (ResourceType?param=value)',
-        reference: normalizedReference,
-        context,
-      }));
-      return { isValid: false, referenceType, resourceType, issues };
-    }
-    return { isValid: true, referenceType, resourceType, issues };
+    return validateConditionalReference(normalizedReference, context);
   }
 
   // Relative reference: ResourceType/id or ResourceType/id/_history/version.
@@ -165,7 +148,6 @@ export function validateReferenceFormat(
     ?? matchPathPrefixedRelative(normalizedReference, relativePattern);
 
   if (match) {
-    referenceType = 'relative';
     resourceType = match[1];
     resourceId = match[2];
     version = match[3];
@@ -180,6 +162,18 @@ export function validateReferenceFormat(
       resourceId: normalizedReference,
       issues,
     };
+  }
+
+  if (/^[A-Za-z0-9\-._]+\/_history\/[A-Za-z0-9\-._]+$/.test(normalizedReference)) {
+    issues.push(createFormatIssue({
+      code: 'reference-syntax-suspicious',
+      severity: 'warning',
+      message: `The syntax of the reference '${normalizedReference}' looks incorrect, and it should be checked`,
+      humanReadable: 'Relative _history reference appears to be missing a resource type or id segment',
+      reference: normalizedReference,
+      context,
+    }));
+    return { isValid: false, referenceType: 'invalid', issues };
   }
 
   issues.push(createFormatIssue({
@@ -262,6 +256,44 @@ function isBareRelativeReference(reference: string): boolean {
 }
 
 const CONDITIONAL_PARAM_NAME = /^[A-Za-z_][A-Za-z0-9_.:-]*$/;
+
+function validateConditionalReference(
+  normalizedReference: string,
+  context: ReferenceFormatContext,
+): ReferenceFormatValidation {
+  const questionIndex = normalizedReference.indexOf('?');
+  const resourceType = normalizedReference.slice(0, questionIndex);
+  const query = normalizedReference.slice(questionIndex + 1);
+  if (!isValidConditionalReferenceQuery(query)) {
+    return {
+      isValid: false,
+      referenceType: 'relative',
+      resourceType,
+      issues: [createFormatIssue({
+        code: 'invalid-reference-format',
+        message: `Invalid conditional reference query syntax: ${normalizedReference}`,
+        humanReadable: 'Conditional references must use valid FHIR search parameters (ResourceType?param=value)',
+        reference: normalizedReference,
+        context,
+      })],
+    };
+  }
+  if (context.allowConditionalReferences === false) {
+    return {
+      isValid: false,
+      referenceType: 'relative',
+      resourceType,
+      issues: [createFormatIssue({
+        code: 'invalid-reference-format',
+        message: `The reference '${normalizedReference}' is a conditional reference, and conditional references are only valid inside a transaction Bundle`,
+        humanReadable: 'Conditional references (ResourceType?param=value) are only valid inside a transaction Bundle',
+        reference: normalizedReference,
+        context,
+      })],
+    };
+  }
+  return { isValid: true, referenceType: 'relative', resourceType, issues: [] };
+}
 
 function isValidConditionalReferenceQuery(query: string): boolean {
   if (!query || query.includes('?')) return false;

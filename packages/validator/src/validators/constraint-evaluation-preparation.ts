@@ -59,8 +59,11 @@ export function prepareConstraintEvaluation({
   }
 
   const expression = fixKnownInvariantExpression(constraint.expression, constraint.key, state.fhirVersion);
-  // These are the only terms the type-literal and primitive-value rewrites can replace.
-  if (state.focusResource === null || !/%(?:context|resource|rootResource)\s*\.\s*type|\$this\s+is|value/.test(expression)) {
+  // These are the only terms the type-literal, cast, and primitive-value rewrites can replace.
+  if (
+    state.focusResource === null
+    || !/%(?:context|resource|rootResource)\s*\.\s*type|\$this\s+is|value|\bas\s+(?:System\.)?(?:String|Boolean|Integer|Decimal|DateTime|Time)\b|\.as\s*\(\s*(?:System\.)?(?:String|Boolean|Integer|Decimal|DateTime|Time)\s*\)/.test(expression)
+  ) {
     return { handled: false, expression };
   }
   return {

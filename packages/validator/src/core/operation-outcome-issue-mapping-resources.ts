@@ -6,6 +6,8 @@ import type { Hl7IssueType } from './operation-outcome-issue-types.js';
  */
 export const RESOURCE_PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
   ['measure-criteria-cql-library-missing', 'invalid'],
+  ['measure-criteria-cql-namespace-not-found', 'invalid'],
+  ['measure-criteria-cql-function-not-found', 'invalid'],
   ['measure-library-no-elm', 'invalid'],
   ['measure-shareable-missing-', 'required'],
   ['measure-group-code-missing', 'required'],
@@ -20,6 +22,9 @@ export const RESOURCE_PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = 
   ['structuremap-input-no-type', 'not-supported'],
   ['structuremap-source-context-unknown', 'unknown'],
   ['sd-target-profile-unresolved', 'exception'],
+  ['sd-target-profile-base-check-skipped', 'business-rule'],
+  ['sd-obligation-', 'invalid'],
+  ['sd-inherit-obligations-', 'invalid'],
   ['sd-slicing-redefined', 'business-rule'],
   ['sd-slicing-discriminator-invalid-path', 'invalid'],
   ['searchparam-expression-invalid', 'invalid'],

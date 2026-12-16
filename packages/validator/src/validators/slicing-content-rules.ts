@@ -12,6 +12,8 @@ import type { SliceDefinition } from "./slice-types.js";
 import { isConcreteChoiceProperty, splitConcreteChoiceProperty } from "../core/fhir-choice-property.js";
 import { getChildCardinalities, resolveValueOccurrences } from "./slicing-content-paths.js";
 import { formatConstraintValue, resourceTypeFromPath } from "./slicing-content-format.js";
+import { validateSliceElementStringConstraints } from "./element-string-constraints.js";
+import { describeFixedValueMismatches } from "./deep-profile-constraint-utils.js";
 
 export { resourceTypeFromPath } from "./slicing-content-format.js";
 export { validateSliceRootConstraints } from "./slicing-root-constraint-validator.js";
@@ -87,6 +89,8 @@ export function validateSliceContentConstraints(
     issues.push(...validateSlicePatternValue(element, slice, elementPath, relativePath, patternValue));
   }
 
+  issues.push(...validateSliceElementStringConstraints(element, slicePrefix, elementPath, elements, profileSD.url));
+
   return issues;
 }
 
@@ -152,20 +156,26 @@ function validateSliceFixedValue(
 ): ValidationIssue[] {
   return resolveValueOccurrences(element, relativePath)
     .filter((occurrence) => !valuesMatch(occurrence.value, fixedValue))
-    .map((occurrence) =>
-      createValidationIssue({
-        code: "profile-slice-fixed-value-mismatch",
-        path: appendRelativePath(elementPath, occurrence.path),
-        resourceType: resourceTypeFromPath(elementPath),
-        customMessage: `Slice '${slice.sliceName}' requires '${relativePath}' to be '${formatConstraintValue(fixedValue)}', found: '${formatConstraintValue(occurrence.value)}'`,
-        details: {
-          sliceName: slice.sliceName,
-          relativePath,
-          expectedValue: fixedValue,
-          actualValue: occurrence.value,
-        },
-      }),
-    );
+    .flatMap((occurrence) => {
+      const occurrencePath = appendRelativePath(elementPath, occurrence.path);
+      return describeFixedValueMismatches(occurrence.value, fixedValue).map((mismatch) => {
+        const effectiveRelativePath = mismatch.relativePath
+          ? `${relativePath}.${mismatch.relativePath}`
+          : relativePath;
+        return createValidationIssue({
+          code: "profile-slice-fixed-value-mismatch",
+          path: appendRelativePath(occurrencePath, mismatch.relativePath),
+          resourceType: resourceTypeFromPath(elementPath),
+          customMessage: `Slice '${slice.sliceName}' requires '${effectiveRelativePath}' to be '${formatConstraintValue(mismatch.expectedValue)}', found: '${formatConstraintValue(mismatch.actualValue)}'`,
+          details: {
+            sliceName: slice.sliceName,
+            relativePath: effectiveRelativePath,
+            expectedValue: mismatch.expectedValue,
+            actualValue: mismatch.actualValue,
+          },
+        });
+      });
+    });
 }
 
 function isContentConstraintPath(relativePath: string): boolean {

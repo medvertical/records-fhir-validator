@@ -320,4 +320,18 @@ describe('conditional reference search queries', () => {
       expect(validateReferenceFormat(ref).isValid).toBe(false);
     }
   });
+
+  it('rejects valid conditional references when allowConditionalReferences is false', () => {
+    const result = validateReferenceFormat('Practitioner?identifier=http://hl7.org/fhir/sid/us-npi|9999073494', {
+      path: 'DiagnosticReport.performer[0].reference',
+      resourceType: 'DiagnosticReport',
+      allowConditionalReferences: false,
+    });
+    expect(result.isValid).toBe(false);
+    expect(result.issues).toContainEqual(expect.objectContaining({
+      code: 'reference-invalid-format',
+      severity: 'error',
+      message: expect.stringContaining('transaction Bundle'),
+    }));
+  });
 });

@@ -257,7 +257,11 @@ export class RecursiveReferenceValidator {
     } catch (error) {
       if (error instanceof ReferenceFetchTimeoutError) result.timedOut = true;
       const failure = classifyReferenceRequestFailure(error);
-      logger.error('[RecursiveReferenceValidator] Reference fetch failed', failure.metadata);
+      if (failure.metadata.status === 404 || failure.metadata.status === 410) {
+        logger.debug('[RecursiveReferenceValidator] Reference fetch failed', failure.metadata);
+      } else {
+        logger.error('[RecursiveReferenceValidator] Reference fetch failed', failure.metadata);
+      }
       result.unresolvedReferences.push(ref.reference);
     }
   }

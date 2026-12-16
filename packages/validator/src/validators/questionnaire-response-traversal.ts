@@ -4,9 +4,15 @@ import type {
   QuestionnaireResponseItem,
 } from './questionnaire-types.js';
 
+export interface QuestionnaireResponseScopeNode {
+  items: unknown[];
+  parent?: QuestionnaireResponseScopeNode;
+}
+
 export type QuestionnaireResponseItemVisitor = (
   item: QuestionnaireResponseItem,
   path: string,
+  scope?: QuestionnaireResponseScopeNode,
 ) => boolean | void;
 
 /** Iterative QuestionnaireResponse traversal, including answer.item branches. */
@@ -15,13 +21,14 @@ export function visitQuestionnaireResponseItems(
   basePath: string,
   visitor: QuestionnaireResponseItemVisitor,
 ): void {
-  const pending = responseItemTasks(items, basePath);
+  const rootScope: QuestionnaireResponseScopeNode = { items };
+  const pending = responseItemTasks(items, basePath, rootScope);
   const visited = new WeakSet<object>();
   while (pending.length > 0) {
-    const { item, path, source } = pending.pop()!;
+    const { item, path, source, scope } = pending.pop()!;
     if (visited.has(source)) continue;
     visited.add(source);
-    if (visitor(item, path) === false) continue;
+    if (visitor(item, path, scope) === false) continue;
 
     if (Array.isArray(item.answer)) {
       for (let answerIndex = item.answer.length - 1; answerIndex >= 0; answerIndex--) {
@@ -31,11 +38,18 @@ export function visitQuestionnaireResponseItems(
           pending.push(...responseItemTasks(
             nested,
             `${path}.answer[${answerIndex}].item`,
+            { items: nested, parent: scope },
           ));
         }
       }
     }
-    if (Array.isArray(item.item)) pending.push(...responseItemTasks(item.item, `${path}.item`));
+    if (Array.isArray(item.item)) {
+      pending.push(...responseItemTasks(
+        item.item,
+        `${path}.item`,
+        { items: item.item, parent: scope },
+      ));
+    }
   }
 }
 
@@ -43,11 +57,13 @@ type ResponseItemTask = {
   item: QuestionnaireResponseItem;
   path: string;
   source: Record<string, unknown>;
+  scope: QuestionnaireResponseScopeNode;
 };
 
 function responseItemTasks(
   items: unknown[],
   basePath: string,
+  scope: QuestionnaireResponseScopeNode,
 ): ResponseItemTask[] {
   const tasks: ResponseItemTask[] = [];
   for (let index = items.length - 1; index >= 0; index--) {
@@ -57,6 +73,7 @@ function responseItemTasks(
         item: normalizeResponseItem(source),
         path: `${basePath}[${index}]`,
         source,
+        scope,
       });
     }
   }

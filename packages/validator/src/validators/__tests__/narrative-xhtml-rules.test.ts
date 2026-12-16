@@ -168,4 +168,29 @@ describe('Narrative link and image URLs', () => {
       expect.objectContaining({ code: 'narrative-invalid-entity', severity: 'error', message: "Invalid entity in the XHTML ('&reg;')", path: 'Measure.text.div' }),
     ]);
   });
+
+  it('rejects non-hyperlinkable schemes such as urn: on links while keeping mailto:, tel:, and image data: URLs', () => {
+    const div = '<div xmlns="http://www.w3.org/1999/xhtml">'
+      + '<a href="urn:uuid:11111111-1111-4111-8111-111111111111">one</a>'
+      + '<a href="urn:uuid:22222222-2222-4222-8222-222222222222">two</a>'
+      + '<a href="mailto:test@example.org">mail</a>'
+      + '<a href="tel:+15551234567">call</a>'
+      + '<a href="#section-1">anchor</a>'
+      + '<img src="data:image/png;base64,iVBORw0KGgo=" alt="img"/>'
+      + '</div>';
+    expect(validateNarrativeDiv(div, 'MessageHeader.text', 'MessageHeader')).toEqual([
+      expect.objectContaining({
+        code: 'narrative-forbidden-content',
+        severity: 'error',
+        path: 'MessageHeader.text.div',
+        message: "Hyperlink scheme 'urn' in 'urn:uuid:11111111-1111-4111-8111-111111111111' is not a valid hyperlinkable scheme",
+      }),
+      expect.objectContaining({
+        code: 'narrative-forbidden-content',
+        severity: 'error',
+        path: 'MessageHeader.text.div',
+        message: "Hyperlink scheme 'urn' in 'urn:uuid:22222222-2222-4222-8222-222222222222' is not a valid hyperlinkable scheme",
+      }),
+    ]);
+  });
 });

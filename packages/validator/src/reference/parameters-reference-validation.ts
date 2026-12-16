@@ -11,6 +11,21 @@ interface ParametersTargetIndex {
   targets: Set<string>;
 }
 
+export interface ParametersReferenceContext {
+  /** `Bundle.type` of the Bundle whose entry carries this Parameters, if any. */
+  enclosingBundleType?: string;
+}
+
+// Entries of these Bundles are operation requests/responses against a server, so
+// relative references in their payloads legitimately target server-held resources.
+// URN placeholders must still resolve inside the Bundle.
+const SERVER_RESOLVED_BUNDLE_TYPES = new Set([
+  'batch',
+  'transaction',
+  'batch-response',
+  'transaction-response',
+]);
+
 /**
  * Validates that relative and URN references inside a Parameters resource
  * carrying embedded resources resolve to an embedded sibling resource, an
@@ -21,10 +36,13 @@ export async function validateParametersReferenceIssues(
   resourceType: string,
   extractedReferences: ExtractedReference[],
   resourceFetcher?: ReferenceResourceFetcher,
+  context: ParametersReferenceContext = {},
 ): Promise<ValidationIssue[]> {
   if (resourceType !== 'Parameters') return [];
   const index = buildParametersTargetIndex(resource);
   if (!index.hasEmbeddedResources) return [];
+  const relativeResolvesOnServer = context.enclosingBundleType !== undefined
+    && SERVER_RESOLVED_BUNDLE_TYPES.has(context.enclosingBundleType);
 
   const issues: ValidationIssue[] = [];
   for (const { path, reference } of extractedReferences) {
@@ -36,7 +54,7 @@ export async function validateParametersReferenceIssues(
       && typeof parsed.resourceType === 'string'
       && typeof parsed.resourceId === 'string';
 
-    if (!isUrn && !isRelative) continue;
+    if (!isUrn && (!isRelative || relativeResolvesOnServer)) continue;
 
     if (
       index.targets.has(reference)

@@ -19,6 +19,15 @@ describe('XHTML element placement in narrative', () => {
     expect(findXhtmlNestingViolations(div('<p>intro<ul><li>x</li></ul></p>'))).toEqual([
       'Found block structures inside a paragraph/text element p at div/p: p/ul',
     ]);
+    expect(findXhtmlNestingViolations(div('<p>This is some narrative<p>nested Paragraph</p></p>'))).toEqual([
+      'Found block structures inside a paragraph/text element p at div/p: p/p',
+    ]);
+    expect(findXhtmlNestingViolations(div('<p><blockquote>quote</blockquote></p>'))).toEqual([
+      'Found block structures inside a paragraph/text element p at div/p: p/blockquote',
+    ]);
+    expect(findXhtmlNestingViolations(div('<h1><p>inner</p></h1>'))).toEqual([
+      'Found block structures inside a paragraph/text element h1 at div/h1: h1/p',
+    ]);
     expect(findXhtmlNestingViolations(div('<b>bold <b>again</b></b>'))).toEqual([
       'Elements of type b at div/b cannot contain nested b at b/b',
     ]);
@@ -28,7 +37,7 @@ describe('XHTML element placement in narrative', () => {
   it('accepts well-placed tables, lists and definition lists', () => {
     expect(findXhtmlNestingViolations(div(
       '<table><thead><tr><th>h</th></tr></thead><tbody><tr><td><ul><li><b>x</b></li></ul></td></tr></tbody></table>'
-      + '<dl><dt>term</dt><dd>definition</dd></dl><p>text<br/><img src="#a"/></p><!-- <li>comment</li> -->'
+      + '<dl><dt>term</dt><dd><p>definition paragraph</p></dd></dl><p>text<br/><img src="#a"/></p><!-- <li>comment</li> -->'
       + '<ol>\n&#9;&#9;<li>indented with character references</li>&#x9;</ol>',
     ))).toEqual([]);
   });

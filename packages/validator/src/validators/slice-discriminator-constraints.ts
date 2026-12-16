@@ -262,7 +262,7 @@ export function matchWholeElementChildConstraints(
   return hasConstraint ? true : null;
 }
 
-function isWholeElementChildConstraintKey(key: string): boolean {
+export function isWholeElementChildConstraintKey(key: string): boolean {
   return key.split('.').every(segment => {
     const colon = segment.indexOf(':');
     if (colon === -1) return true;

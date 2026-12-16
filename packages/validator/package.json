@@ -1,6 +1,6 @@
 {
   "name": "@records-fhir/validator",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "description": "Pure-TypeScript FHIR R4/R4B/R5/R6 validation engine. Validates resources against StructureDefinitions, terminology, references, and custom rules with no database required.",
   "type": "module",
   "license": "Apache-2.0",
@@ -90,7 +90,7 @@
   },
   "dependencies": {
     "@lhncbc/ucum-lhc": "^7.1.10",
-    "@records-fhir/validation-types": "0.5.0",
+    "@records-fhir/validation-types": "0.6.0",
     "date-fns": "^4.4.0",
     "fhirpath": "^4.11.0",
     "saxes": "^6.0.0",

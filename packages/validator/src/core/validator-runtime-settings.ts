@@ -17,6 +17,7 @@ export function expandHomePath(pathStr: string): string {
 export function applyProfileLoadingSettings(
   sdLoader: StructureDefinitionLoader,
   settings: ValidationSettings,
+  basePackageVersionPins?: Readonly<Record<string, string>>,
 ): void {
   const autoDownload = settings.packageDownload?.autoDownload;
   if (typeof autoDownload === 'boolean' && sdLoader.isAutoDownloadEnabled() !== autoDownload) {
@@ -32,7 +33,10 @@ export function applyProfileLoadingSettings(
   }
 
   if (settings.packageDownload?.pinnedVersions) {
-    sdLoader.setPackageVersionPins(settings.packageDownload.pinnedVersions);
+    const mergedPins = basePackageVersionPins
+      ? { ...basePackageVersionPins, ...settings.packageDownload.pinnedVersions }
+      : settings.packageDownload.pinnedVersions;
+    sdLoader.setPackageVersionPins(mergedPins);
   }
 }
 

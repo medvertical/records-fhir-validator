@@ -9,10 +9,12 @@ import { invalidSnomedCodingIdentifierReason } from '../../validators/snomed-id-
 import { hasInvalidPznCheckDigit } from '../../validators/pzn-id-validator.js';
 import { classifySnomedExpressionSyntax } from '../../validators/snomed-expression-syntax.js';
 import { isCodingHygienePath, isDeepCodingPath, isMetadataCodingPath } from './terminology-coding-paths.js';
+import { codingSystemUriIssue } from './terminology-coding-system-uri-rules.js';
 import {
   buildInvalidUcumIssueDetails,
   buildInvalidUcumMessage,
   buildUnverifiedUcumIssue,
+  createUcumAnnotationIssue,
 } from './terminology-ucum-rules.js';
 
 type CodingHygieneIssue = {
@@ -224,6 +226,9 @@ export function validateCodingHygiene(
           fixHint: `Remove whitespace from Coding.system '${value.system}'.`,
         },
       });
+    } else if (typeof value.system === 'string' && isCodingHygienePath(path)) {
+      const uriIssue = codingSystemUriIssue(value, path);
+      if (uriIssue) pushOnce(uriIssue);
     }
 
     const snomedIssue = snomedIdentifierIssue(value, path) ?? snomedExpressionSyntaxIssue(value, path);
@@ -240,12 +245,7 @@ export function validateCodingHygiene(
       if (unchecked) {
         pushCreatedOnce(unchecked);
       } else if (result.valid && ucumCodeHasAnnotation(value.code)) {
-        pushOnce({
-          severity: 'information',
-          code: 'terminology-ucum-annotation',
-          message: `UCUM code '${value.code}' at ${path}.code contains a human-readable annotation. UCUM annotations are ignored semantically, so validation should not depend on them`,
-          path: `${path}.code`,
-        });
+        pushCreatedOnce(createUcumAnnotationIssue(value.code, `${path}.code`));
       } else if (!result.valid) {
         pushOnce({
           severity: 'error',

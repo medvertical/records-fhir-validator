@@ -1,7 +1,9 @@
 import type { ProfileSourceContext } from '../../persistence/index.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import type { UcumCodeValidator } from '../../validators/ucum-validator.js';
+import type { ValueSetCache } from '../../validators/valueset-cache.js';
 import type { SupportingResourceRegistry } from '../supporting-resource-registry.js';
+import type { CodeSystemReferenceLookupCache } from './terminology-code-system-reference-rules.js';
 import { validateCodingHygiene } from './terminology-coding-hygiene-rules.js';
 import { validateKnownLoincDisplays } from './terminology-display-rules.js';
 import { validateDeepLocalCodings } from './terminology-local-coding-rules.js';
@@ -19,6 +21,8 @@ interface TerminologyGlobalRuleContext {
   fhirVersion: 'R4' | 'R5' | 'R6';
   sourceContext?: ProfileSourceContext;
   supportingResources?: SupportingResourceRegistry;
+  valueSetCache?: ValueSetCache;
+  codeSystemReferenceLookupCache?: CodeSystemReferenceLookupCache;
 }
 
 export type TerminologyGlobalRule = () => ValidationIssue[] | Promise<ValidationIssue[]>;
@@ -41,6 +45,8 @@ export function createTerminologyGlobalRules(
       context.fhirVersion,
       context.sourceContext,
       context.ucumVersion,
+      context.valueSetCache,
+      context.codeSystemReferenceLookupCache,
     ),
     () => validateCodeSystemSupplementConcepts(
       context.resource,

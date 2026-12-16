@@ -57,6 +57,7 @@ export interface ExtensionResourceWalkScope {
 interface WalkSite {
   resourceType: string;
   elementPath: string;
+  parentExtensionUrl?: string;
 }
 
 export async function walkResourceExtensions(
@@ -119,10 +120,11 @@ export async function walkResourceExtensions(
         // element itself: FHIRPath and the reference validator address them
         // as `Patient.birthDate.extension[0]`, so the underscore is no segment.
         const segment = key.replace(/^_/, '');
+        const { parentExtensionUrl: _parentExtensionUrl, ...descendantSite } = site;
         pending.push({
           value: child,
           path: `${current.path}.${segment}`,
-          site: { ...site, elementPath: `${site.elementPath}.${segment}` },
+          site: { ...descendantSite, elementPath: `${site.elementPath}.${segment}` },
           scope,
         });
         continue;
@@ -208,7 +210,11 @@ function enqueueExtensionValueChildren(
     pending.push({
       value: subValue,
       path: `${extensionPath}.${segment}`,
-      site: { resourceType: 'Extension', elementPath: `Extension.${segment}` },
+      site: {
+        resourceType: 'Extension',
+        elementPath: `Extension.${segment}`,
+        ...(typeof extension.url === 'string' ? { parentExtensionUrl: extension.url } : {}),
+      },
       scope,
     });
   }

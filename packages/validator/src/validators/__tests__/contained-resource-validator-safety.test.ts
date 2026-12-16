@@ -129,4 +129,21 @@ describe('ContainedResourceValidator safety', () => {
       unreferencedIds: new Set(),
     });
   });
+
+  it('counts narrative <img src="#id"/> links as contained-resource usage while ignoring comments', () => {
+    const validator = new ContainedResourceValidator();
+    const ok = validator.validate({
+      resourceType: 'Composition',
+      contained: [{ resourceType: 'Binary', id: 'imageResource' }],
+      section: [{ text: { status: 'additional', div: '<div xmlns="http://www.w3.org/1999/xhtml"><img src="#imageResource"/></div>' } }],
+    });
+    expect(ok.filter(issue => issue.code === 'contained-unreferenced')).toEqual([]);
+
+    const commentedOnly = validator.validate({
+      resourceType: 'Composition',
+      contained: [{ resourceType: 'Binary', id: 'imageResource' }],
+      section: [{ text: { status: 'additional', div: '<div xmlns="http://www.w3.org/1999/xhtml"><!-- <img src="#imageResource"/> --></div>' } }],
+    });
+    expect(commentedOnly.filter(issue => issue.code === 'contained-unreferenced')).toHaveLength(1);
+  });
 });

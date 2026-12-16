@@ -12,6 +12,7 @@ import {
   ReferenceValidationWorkflow,
   type ReferenceResourceFetcher,
 } from './reference-validation-workflow.js';
+import type { ParametersReferenceContext } from './parameters-reference-validation.js';
 
 export class ReferenceValidator {
   private referenceTypeExtractor: ReferenceTypeExtractor;
@@ -54,6 +55,7 @@ export class ReferenceValidator {
     fhirVersionOrSettings?: 'R4' | 'R5' | 'R6' | ValidationSettings,
     settings?: ValidationSettings,
     resourceFetcher?: ReferenceResourceFetcher,
+    parametersContext?: ParametersReferenceContext,
   ): Promise<ValidationIssue[]> {
     return this.validationWorkflow.validate(
       resource,
@@ -62,6 +64,7 @@ export class ReferenceValidator {
       fhirVersionOrSettings,
       settings,
       resourceFetcher,
+      parametersContext,
     );
   }
 

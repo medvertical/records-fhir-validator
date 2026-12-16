@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { StructureDefinition } from '../../types';
+import { AutoDownloadState } from '../sd-loader-auto-download';
 import { clearExternalProfiles, storeExternalProfile } from '../sd-loader-external-profile-cache';
+import { loadProfile } from '../sd-loader-load';
+import { PackageRegistryClient } from '../../package/package-registry-client';
+import { PackageDownloader } from '../../package/package-downloader';
+import { ProfileMemoryCache } from '../sd-loader-profile-memory-cache';
 
 function makeState() {
   return {
@@ -45,5 +50,39 @@ describe('external profile cache', () => {
 
     clearExternalProfiles(state);
     expect(state.availableProfiles.has('urn:oid:1.2.3')).toBe(false);
+  });
+
+  it('prefers an explicitly registered external core profile over a core package version pin (Fix #117)', async () => {
+    const url = 'http://hl7.org/fhir/StructureDefinition/bp';
+    const externalBp = { resourceType: 'StructureDefinition', url, title: 'External BP' } as unknown as StructureDefinition;
+    const state = {
+      cache: new ProfileMemoryCache(),
+      externalProfileCacheKeys: new Set<string>(),
+      availableProfiles: new Set<string>(),
+      profileLoadPromises: new Map<string, Promise<StructureDefinition | null>>(),
+    };
+    expect(storeExternalProfile({ url, profile: externalBp, fhirVersion: 'R5', ...state })).toBe(true);
+
+    const ctx = {
+      availableProfiles: state.availableProfiles,
+      externalProfileCacheKeys: state.externalProfileCacheKeys,
+      packageSources: [],
+      cache: state.cache,
+      profileLoadPromises: state.profileLoadPromises,
+      autoDownload: false,
+      registryClient: new PackageRegistryClient(),
+      packageDownloader: new PackageDownloader(),
+      allowedPackages: [],
+      packageVersionPins: { 'hl7.fhir.r5.core': '5.0.0' },
+      profileSourcesConfig: { simplifier: false, packageRegistry: false },
+      resolvePinnedCanonical: (u: string) => u,
+      autoDownloadState: new AutoDownloadState(),
+    };
+
+    const loaded = await loadProfile(ctx, url, 'R5');
+    expect(loaded?.title).toBe('External BP');
+
+    clearExternalProfiles(state);
+    expect(await loadProfile(ctx, url, 'R5')).toBeNull();
   });
 });

@@ -201,6 +201,7 @@ async function runAllAspectValidationsScoped(
       fhirVersion: context.fhirVersion,
       settings: context.settings,
       resourceFetcher: context.resourceFetcher,
+      enclosingBundle: context.enclosingBundle,
     });
     issues.push(...referenceIssues);
     if (context.conformance) {

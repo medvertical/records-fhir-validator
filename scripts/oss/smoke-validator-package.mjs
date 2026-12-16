@@ -48,7 +48,7 @@ function run(command, args, options = {}) {
 }
 
 async function packWorkspace(workspace, destination) {
-  const { stdout } = await run('npm', [
+  const packArgs = [
     'pack',
     '--json',
     '--foreground-scripts=false',
@@ -56,7 +56,11 @@ async function packWorkspace(workspace, destination) {
     workspace,
     '--pack-destination',
     destination,
-  ]);
+  ];
+  if (process.env.RECORDS_SMOKE_SKIP_PREPACK === '1') {
+    packArgs.push('--ignore-scripts');
+  }
+  const { stdout } = await run('npm', packArgs);
   const [packed] = JSON.parse(stdout);
   if (!packed?.filename || !Array.isArray(packed.files)) {
     throw new Error(`npm pack did not report a tarball for ${workspace}`);

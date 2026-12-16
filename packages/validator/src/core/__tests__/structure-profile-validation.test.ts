@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ValidationIssue } from '@records-fhir/validation-types';
+import { SnapshotGenerator } from '../snapshot-generator';
 import { validateStructureProfile } from '../structure-profile-validation';
 import { StructuralExecutor } from '../executors/structural-executor';
 import type { StructureDefinition } from '../structure-definition-types';
@@ -183,4 +184,55 @@ describe('declared abstract profile in the targeted structure path', () => {
       expect(deps.structuralExecutor.validateRequiredFields).not.toHaveBeenCalled();
     },
   );
+
+  it('validates base required elements for a differential-less constraint profile with baseDefinition (Fix #70)', async () => {
+    const baseComposition = coreDefinition('Composition');
+    baseComposition.snapshot!.element.push(
+      { id: 'Composition.status', path: 'Composition.status', min: 1, max: '1', type: [{ code: 'code' }] },
+      { id: 'Composition.type', path: 'Composition.type', min: 1, max: '1', type: [{ code: 'CodeableConcept' }] },
+      { id: 'Composition.date', path: 'Composition.date', min: 1, max: '1', type: [{ code: 'dateTime' }] },
+      { id: 'Composition.author', path: 'Composition.author', min: 1, max: '*', type: [{ code: 'Reference' }] },
+      { id: 'Composition.title', path: 'Composition.title', min: 1, max: '1', type: [{ code: 'string' }] },
+    );
+    const aliasComposition: StructureDefinition = {
+      resourceType: 'StructureDefinition',
+      url: 'https://example.test/StructureDefinition/AliasComposition',
+      name: 'AliasComposition',
+      status: 'draft',
+      kind: 'resource',
+      type: 'Composition',
+      abstract: false,
+      fhirVersion: '4.0.1',
+      baseDefinition: baseComposition.url,
+      derivation: 'constraint',
+    };
+    const sdLoader = {
+      loadProfile: vi.fn(async (url: string) => (url === aliasComposition.url ? aliasComposition : baseComposition)),
+      loadReferencedProfile: vi.fn(async (url: string) => (url === aliasComposition.url ? aliasComposition : baseComposition)),
+      getBaseResourceType: (url: string) => url.split('/').at(-1),
+    };
+    const executor = new StructuralExecutor(sdLoader as never);
+    const issues = await validateStructureProfile(
+      { resourceType: 'Composition', meta: { profile: [aliasComposition.url] } },
+      aliasComposition.url,
+      'R4',
+      {
+        sdLoader: sdLoader as never,
+        profileCache: { get: () => null, set: () => {} } as never,
+        snapshotGenerator: new SnapshotGenerator(sdLoader as never),
+        structuralExecutor: executor,
+      },
+    );
+
+    const missingPaths = issues
+      .filter((issue) => issue.code === 'required-element-missing')
+      .map((issue) => issue.path);
+    expect(missingPaths).toEqual([
+      'Composition.status',
+      'Composition.type',
+      'Composition.date',
+      'Composition.author',
+      'Composition.title',
+    ]);
+  });
 });

@@ -1,8 +1,8 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/index.js';
 import {
-    findActiveNarrativeLinks,
     findDisallowedNarrativeElements,
+    findDisallowedNarrativeLinkSchemes,
     findDuplicateNarrativeIds,
     findInvalidNarrativeUrls,
     findForbiddenNarrativePatterns,
@@ -39,24 +39,7 @@ export function validateXhtmlFragment(
         return issues;
     }
 
-    for (const pattern of findForbiddenNarrativePatterns(fragment)) {
-        issues.push(createValidationIssue({
-            code: 'narrative-forbidden-content',
-            path,
-            resourceType,
-            customMessage: `XHTML contains forbidden content: ${pattern}`,
-            details: { pattern },
-        }));
-    }
-    for (const activeLink of findActiveNarrativeLinks(fragment)) {
-        issues.push(createValidationIssue({
-            code: 'narrative-forbidden-content',
-            path,
-            resourceType,
-            customMessage: `Hyperlink scheme '${activeLink.scheme}' in '${activeLink.url}' has active content, which is a security risk and not allowed`,
-            details: { scheme: activeLink.scheme, url: activeLink.url, occurrenceIndex: activeLink.index },
-        }));
-    }
+    issues.push(...forbiddenContentIssues(fragment, path, resourceType, 'XHTML'));
     for (const element of findDisallowedNarrativeElements(fragment)) {
         issues.push(createValidationIssue({
             code: 'narrative-invalid-element',
@@ -218,13 +201,16 @@ function forbiddenContentIssues(
             details: { pattern },
         }));
     }
-    for (const activeLink of findActiveNarrativeLinks(xhtml)) {
+    for (const link of findDisallowedNarrativeLinkSchemes(xhtml)) {
+        const reason = link.kind === 'active-content'
+            ? 'has active content, which is a security risk and not allowed'
+            : 'is not a valid hyperlinkable scheme';
         issues.push(createValidationIssue({
             code: 'narrative-forbidden-content',
             path,
             resourceType,
-            customMessage: `Hyperlink scheme '${activeLink.scheme}' in '${activeLink.url}' has active content, which is a security risk and not allowed`,
-            details: { scheme: activeLink.scheme, url: activeLink.url, occurrenceIndex: activeLink.index },
+            customMessage: `Hyperlink scheme '${link.scheme}' in '${link.url}' ${reason}`,
+            details: { scheme: link.scheme, url: link.url, occurrenceIndex: link.index },
         }));
     }
     return issues;

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { dedupeIssues } from '../../core/validation-utils';
 import { validateBundleCrossEntryReferences } from '../bundle-cross-entry-references';
 
 const missing = (bundle: Record<string, unknown>) => validateBundleCrossEntryReferences(bundle, String(bundle.type))
@@ -74,5 +75,26 @@ describe('document and message reference rules', () => {
         { fullUrl: shared, resource: { resourceType: 'DocumentReference' } },
       ],
     })).toEqual([['error', 'Bundle.entry[0].resource.encounter']]);
+  });
+
+  it('emits 3 ambiguous type/id warnings surviving dedupe when multiple mismatched fullUrl entries exist in open bundle', () => {
+    const warnings = validateBundleCrossEntryReferences({
+      resourceType: 'Bundle',
+      type: 'collection',
+      entry: [
+        {
+          fullUrl: 'http://example.org/base-path/Composition/1',
+          resource: { resourceType: 'Composition', id: '1', author: [{ reference: 'Patient/1' }] },
+        },
+        { fullUrl: 'http://example.org/different-path-A/Patient/1', resource: { resourceType: 'Patient', id: '1' } },
+        { fullUrl: 'http://example.org/different-path-B/Patient/1', resource: { resourceType: 'Patient', id: '1' } },
+      ],
+    }, 'collection');
+    expect(warnings).toHaveLength(3);
+    expect(warnings.every(w => w.code === 'required' && w.severity === 'warning')).toBe(true);
+    expect(warnings[0].message).toContain('http://example.org/base-path/Patient/1');
+    expect(warnings[1].message).toContain('different-path-A/Patient/1');
+    expect(warnings[2].message).toContain('different-path-B/Patient/1');
+    expect(dedupeIssues(warnings)).toHaveLength(3);
   });
 });

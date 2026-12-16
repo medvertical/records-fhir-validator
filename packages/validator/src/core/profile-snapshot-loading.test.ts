@@ -87,4 +87,48 @@ describe('ensureSnapshot package-sourced profile caching', () => {
       expect(snapshotGenerator.generateSnapshot).toHaveBeenCalledTimes(2);
     },
   );
+
+  it.each(['loadProfileWithSnapshot', 'loadProfileForValidation'] as const)(
+    '%s generates and caches a snapshot when a constraint profile has baseDefinition but no differential (Fix #70)',
+    async (api) => {
+      const profileCache = new ProfileCache(true, 64);
+      const scopeOwner = {};
+      const aliasProfile: StructureDefinition = {
+        resourceType: 'StructureDefinition',
+        id: 'alias-comp',
+        url: 'https://example.org/StructureDefinition/AliasComposition',
+        version: '1.0.0',
+        name: 'AliasComposition',
+        status: 'draft',
+        kind: 'resource',
+        abstract: false,
+        type: 'Composition',
+        fhirVersion: '4.0.1',
+        baseDefinition: 'http://hl7.org/fhir/StructureDefinition/Composition',
+        derivation: 'constraint',
+      };
+      const sdLoader = {
+        loadProfile: vi.fn(async () => aliasProfile),
+        getDependencyCaptureScope: () => scopeOwner,
+      };
+      const snapshotGenerator = {
+        generateSnapshot: vi.fn(async () => [
+          { id: 'Composition', path: 'Composition', min: 0, max: '*' },
+          { id: 'Composition.status', path: 'Composition.status', min: 1, max: '1', type: [{ code: 'code' }] },
+        ]),
+      };
+
+      const load = () => api === 'loadProfileWithSnapshot'
+        ? loadProfileWithSnapshot(sdLoader as never, profileCache, snapshotGenerator as never, aliasProfile.url, 'R4')
+        : loadProfileForValidation(sdLoader as never, snapshotGenerator as never, aliasProfile.url, 'R4', profileCache);
+
+      const first = await load();
+      expect(first?.snapshot?.element).toHaveLength(2);
+      expect(snapshotGenerator.generateSnapshot).toHaveBeenCalledTimes(1);
+
+      const second = await load();
+      expect(second).toBe(first);
+      expect(snapshotGenerator.generateSnapshot).toHaveBeenCalledTimes(1);
+    },
+  );
 });

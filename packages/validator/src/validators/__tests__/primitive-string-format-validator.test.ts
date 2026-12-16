@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { validatePrimitiveStringFormat } from '../primitive-string-format-validator';
+import { validateIdPrimitiveFormat, validateOidPrimitiveIssues } from '../primitive-identifier-format-rules';
+import { TypeValidator } from '../type-validator';
+import { mapToHl7IssueType } from '../../core/operation-outcome-issue-mapping';
 import { withMarkdownValidationPolicy } from '../markdown-embedded-html-rules';
 
 describe('validatePrimitiveStringFormat string whitespace lint', () => {
@@ -142,5 +145,54 @@ describe('validatePrimitiveStringFormat 1 MB string max length', () => {
       path: 'Observation.note[0].text',
       details: { byteLength: 1_050_000, maxBytes: 1_048_576 },
     });
+  });
+});
+
+describe('primitive oid and id format validation (Fix #91)', () => {
+  it('validates oid format and URI whitespace/prefix rules', async () => {
+    expect(validateOidPrimitiveIssues('urn:oid:1.2.840.10008.1.2.1', 'Parameters.parameter[0].valueOid', 'Parameters')).toEqual([]);
+
+    const oidPrefix = validateOidPrimitiveIssues('oid:0.1.2.3', 'Parameters.parameter[0].valueOid', 'Parameters');
+    expect(oidPrefix.map(i => [i.code, i.severity, mapToHl7IssueType(i.code)])).toEqual([
+      ['structural-invalid-uri', 'error', 'invalid'],
+      ['structural-invalid-format', 'error', 'invalid'],
+    ]);
+
+    const oidSpace = validateOidPrimitiveIssues('urn:oid: 0.1.2.3', 'Parameters.parameter[1].valueOid', 'Parameters');
+    expect(oidSpace.map(i => [i.code, i.severity])).toEqual([
+      ['structural-invalid-uri', 'error'],
+      ['structural-invalid-format', 'error'],
+    ]);
+
+    expect(validateOidPrimitiveIssues('urn:oid:a0.1.2.3', 'Parameters.parameter[2].valueOid', 'Parameters').map(i => i.code)).toEqual([
+      'structural-invalid-format',
+    ]);
+    expect(validateOidPrimitiveIssues('0.1.2.3', 'Parameters.parameter[3].valueOid', 'Parameters').map(i => i.code)).toEqual([
+      'structural-invalid-format',
+    ]);
+
+    const tv = new TypeValidator();
+    const viaTv = await tv.validate('urn:oid:a0.1.2.3', [{ code: 'oid' }], 'Parameters.parameter[0].valueOid');
+    expect(viaTv.map(i => i.code)).toEqual(['structural-invalid-format']);
+  });
+
+  it('validates id primitive values while skipping Resource.id handled by sanity rules', async () => {
+    expect(validateIdPrimitiveFormat('abc-123.Z', 'Parameters.parameter[0].valueId')).toBeNull();
+    expect(validateIdPrimitiveFormat(':12123-23', 'Patient.id')).toBeNull();
+    expect(validateIdPrimitiveFormat(':12123-23', 'Patient.contained[0].id')).toBeNull();
+
+    for (const bad of [':12123-23', '12123/23', 'a'.repeat(65)]) {
+      const issue = validateIdPrimitiveFormat(bad, 'Parameters.parameter[0].valueId');
+      expect(issue).toMatchObject({
+        code: 'structural-invalid-id',
+        severity: 'error',
+        path: 'Parameters.parameter[0].valueId',
+      });
+      expect(mapToHl7IssueType(issue?.code)).toBe('invalid');
+    }
+
+    const tv = new TypeValidator();
+    const viaTv = await tv.validate('12123/23', [{ code: 'id' }], 'Parameters.parameter[0].valueId');
+    expect(viaTv.map(i => i.code)).toEqual(['structural-invalid-id']);
   });
 });

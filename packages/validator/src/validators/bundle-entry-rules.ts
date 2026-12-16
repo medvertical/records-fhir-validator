@@ -1,6 +1,7 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/index.js';
 import { KNOWN_FHIR_RESOURCE_TYPES } from '../reference/reference-resource-types.js';
+import { deriveBundleBaseUrl } from './bundle-reference-utils.js';
 
 export function validateBundleFullUrls(
     bundle: unknown,
@@ -103,10 +104,22 @@ export function validateBundleEntryIdConsistency(bundle: unknown): ValidationIss
         const resource = toRecord(entry?.resource);
         const resourceType = getNonEmptyString(resource?.resourceType);
         const resourceId = getNonEmptyString(resource?.id);
-        if (!fullUrl || !resourceType || !resourceId) continue;
+        if (!fullUrl || !resourceType) continue;
 
         const identity = parseRestfulFullUrlIdentity(fullUrl);
         if (!identity) continue;
+        if (!resourceId) {
+            issues.push(createValidationIssue({
+                code: 'bundle-entry-fullurl-id-mismatch',
+                path: `Bundle.entry[${index}]`,
+                resourceType: 'Bundle',
+                customMessage:
+                    `The fullUrl '${fullUrl}' looks like a RESTful server URL, ` +
+                    'but the resource has no id',
+                severityOverride: 'error',
+            }));
+            continue;
+        }
         if (identity.resourceType === resourceType && identity.id === resourceId) continue;
 
         issues.push(createValidationIssue({
@@ -129,7 +142,9 @@ export function validateBundleEntryIdConsistency(bundle: unknown): ValidationIss
 // bundle type is a single self-contained payload, and the reference validator
 // rejects a paging link there.
 const PAGING_LINK_RELATIONS = new Set(['first', 'previous', 'prev', 'next', 'last']);
+const UNIQUE_LINK_RELATIONS = new Set(['self', ...PAGING_LINK_RELATIONS]);
 const PAGED_BUNDLE_TYPES = new Set(['searchset', 'history']);
+const HL7_CANONICAL_STYLESHEET_URL = 'https://hl7.org/fhir/fhir.css';
 
 export function validateBundleLinkRelations(bundle: unknown): ValidationIssue[] {
     const issues: ValidationIssue[] = [];
@@ -140,9 +155,11 @@ export function validateBundleLinkRelations(bundle: unknown): ValidationIssue[] 
     // the missing required element is reported on its own. Stay quiet rather
     // than guess.
     const checkPaging = bundleType !== undefined && !PAGED_BUNDLE_TYPES.has(bundleType);
+    const entries = bundleType === 'document' ? getEntries(bundle) : [];
 
     for (let index = 0; index < links.length; index++) {
-        const relation = getNonEmptyString(toRecord(links[index])?.relation);
+        const linkRecord = toRecord(links[index]);
+        const relation = getNonEmptyString(linkRecord?.relation);
         if (!relation) continue;
 
         if (checkPaging && PAGING_LINK_RELATIONS.has(relation)) {
@@ -157,23 +174,82 @@ export function validateBundleLinkRelations(bundle: unknown): ValidationIssue[] 
             }));
         }
 
-        const firstIndex = seen.get(relation);
-        if (firstIndex !== undefined) {
-            issues.push(createValidationIssue({
-                code: 'bundle-link-relation-duplicate',
-                path: `Bundle.link[${index}].relation`,
-                resourceType: 'Bundle',
-                customMessage:
-                    `The link relationship type '${relation}' can only occur once ` +
-                    `(first used at Bundle.link[${firstIndex}].relation)`,
-                severityOverride: 'error',
-            }));
-        } else {
-            seen.set(relation, index);
+        if (UNIQUE_LINK_RELATIONS.has(relation)) {
+            const firstIndex = seen.get(relation);
+            if (firstIndex !== undefined) {
+                issues.push(createValidationIssue({
+                    code: 'bundle-link-relation-duplicate',
+                    path: `Bundle.link[${index}].relation`,
+                    resourceType: 'Bundle',
+                    customMessage:
+                        `The link relationship type '${relation}' can only occur once ` +
+                        `(first used at Bundle.link[${firstIndex}].relation)`,
+                    severityOverride: 'error',
+                }));
+            } else {
+                seen.set(relation, index);
+            }
+        }
+
+        if (bundleType === 'document' && relation === 'stylesheet') {
+            issues.push(...validateDocumentStylesheetLink(linkRecord?.url, index, entries));
         }
     }
 
     return issues;
+}
+
+function validateDocumentStylesheetLink(
+    rawUrl: unknown,
+    index: number,
+    entries: unknown[],
+): ValidationIssue[] {
+    const url = getNonEmptyString(rawUrl);
+    if (!url) return [];
+    const path = `Bundle.link[${index}].url`;
+    if (/^https?:\/\//i.test(url)) {
+        if (url === HL7_CANONICAL_STYLESHEET_URL) return [];
+        const issues: ValidationIssue[] = [createValidationIssue({
+            code: 'bundle-stylesheet-external',
+            path,
+            resourceType: 'Bundle',
+            customMessage: `External Stylesheets other than ${HL7_CANONICAL_STYLESHEET_URL} SHOULD not be used`,
+            severityOverride: 'warning',
+        })];
+        if (!/^https:\/\//i.test(url)) {
+            issues.push(createValidationIssue({
+                code: 'bundle-stylesheet-insecure',
+                path,
+                resourceType: 'Bundle',
+                customMessage: 'The stylesheet reference is not secure',
+                severityOverride: 'warning',
+            }));
+        }
+        return issues;
+    }
+
+    const firstFullUrl = getNonEmptyString(toRecord(entries[0])?.fullUrl);
+    const base = firstFullUrl && !firstFullUrl.startsWith('urn:') ? deriveBundleBaseUrl(firstFullUrl) : undefined;
+    const resolvedUrl = base ? `${base}${url}` : undefined;
+    const resolvesInBundle = entries.some(entry => {
+        const entryRecord = toRecord(entry);
+        const fullUrl = getNonEmptyString(entryRecord?.fullUrl);
+        if (fullUrl && (fullUrl === url || (resolvedUrl !== undefined && fullUrl === resolvedUrl))) {
+            return true;
+        }
+        const resource = toRecord(entryRecord?.resource);
+        const resourceType = getNonEmptyString(resource?.resourceType);
+        const resourceId = getNonEmptyString(resource?.id);
+        return Boolean(resourceType && resourceId && `${resourceType}/${resourceId}` === url);
+    });
+    if (resolvesInBundle) return [];
+    return [createValidationIssue({
+        code: 'bundle-stylesheet-not-found',
+        path,
+        resourceType: 'Bundle',
+        customMessage: 'The stylesheet reference could not be resolved in this bundle',
+        severityOverride: 'error',
+    })];
 }
 
 export function bundleHasDuplicateEntryIds(bundle: unknown): boolean {
@@ -193,14 +269,17 @@ export function detectDuplicateBundleEntries(bundle: unknown): ValidationIssue[]
     const seen = new Map<string, number>();
 
     for (let index = 0; index < entries.length; index++) {
-        const resource = toRecord(toRecord(entries[index])?.resource);
+        const entry = toRecord(entries[index]);
+        const resource = toRecord(entry?.resource);
         const resourceType = getNonEmptyString(resource?.resourceType);
         const resourceId = getNonEmptyString(resource?.id);
         if (!resourceType || !resourceId) continue;
 
+        const fullUrl = getNonEmptyString(entry?.fullUrl);
         const versionId = getNonEmptyString(toRecord(resource?.meta)?.versionId);
         const logical = `${resourceType}/${resourceId}`;
-        const key = JSON.stringify([logical, versionId ?? null]);
+        // Entries with distinct fullUrls identify distinct server-base resources even if id matches.
+        const key = JSON.stringify([fullUrl ?? null, logical, versionId ?? null]);
         const firstIndex = seen.get(key);
         if (firstIndex !== undefined) {
             issues.push(createValidationIssue({

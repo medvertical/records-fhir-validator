@@ -71,6 +71,17 @@ describe('terminology display rule helpers', () => {
     expect(extractExpectedDisplay(message)).toBe("Volume moyen plaquettaire [Volume d'entité] Sang ; Numérique ; Comptage automate");
   });
 
+  it('extracts Termbox Valid displays lists and Valid displays are lists', () => {
+    expect(extractAcceptedDisplays(
+      "Invalid display 'Acetaminophen 500 MG' for 'http://www.nlm.nih.gov/research/umls/rxnorm#315266'. " +
+      "Valid displays: 'acetaminophen 500 MG' (en), 'acetaminophen 500 MG' (en)",
+    )).toEqual(['acetaminophen 500 MG', 'acetaminophen 500 MG']);
+
+    expect(extractAcceptedDisplays(
+      "Wrong Display Name 'History of past illness' for http://loinc.org#11369-6. Valid displays are 'note', 'Hx note'",
+    )).toEqual(['note', 'Hx note']);
+  });
+
   it('deduplicates displays by normalized clinical display text', () => {
     expect(uniqueAcceptedDisplays([
       'Essential hypertension',

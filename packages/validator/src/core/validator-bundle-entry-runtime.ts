@@ -1,4 +1,6 @@
-import type { ValidationIssue } from '@records-fhir/validation-types';
+import type { EngineValidationSettings as ValidationSettings, ValidationIssue } from '@records-fhir/validation-types';
+import { governValidationIssues } from '../strictness/index.js';
+import type { ValidationPackPolicyConfig } from '../validation-pack/validation-pack-policy.js';
 import type { ProfileCache } from '../cache/profile-cache.js';
 import type { ReferenceResolver } from '../validators/slicing-validator.js';
 import type { StructuralExecutor } from './executors/index.js';
@@ -14,6 +16,7 @@ import {
 export { BundleReferenceIndexCache };
 import type { FhirResource } from './fhir-resource.js';
 import type { SupportingResourceRegistry } from './supporting-resource-registry.js';
+import type { BundleValidationRule } from './bundle-validation-rules.js';
 
 interface ValidatorBundleEntryRuntime {
   sdLoader: StructureDefinitionLoader;
@@ -22,7 +25,13 @@ interface ValidatorBundleEntryRuntime {
   structuralExecutor: StructuralExecutor;
   maxDepth: number;
   bundleProfileUrl?: string;
+  bundleRules?: ReadonlyArray<BundleValidationRule>;
   supportingResources?: SupportingResourceRegistry;
+  governChildIssues?: (issues: ValidationIssue[]) => ValidationIssue[];
+  childGovernance?: {
+    settings?: ValidationSettings;
+    validationPackPolicy?: ValidationPackPolicyConfig;
+  };
   validateResource: (
     resource: FhirResource,
     profileUrl: string | undefined,
@@ -49,8 +58,16 @@ export async function validateRecordsBundleEntries(
     snapshotGenerator: runtime.snapshotGenerator,
     maxDepth: runtime.maxDepth,
     bundleProfileUrl: runtime.bundleProfileUrl,
+    bundleRules: runtime.bundleRules,
     supportingResources: runtime.supportingResources,
     structuralExecutor: runtime.structuralExecutor,
+    governChildIssues: runtime.governChildIssues ?? (runtime.childGovernance
+      ? issues => governValidationIssues(issues, {
+        settings: runtime.childGovernance?.settings,
+        fallbackAspect: 'profile',
+        validationPackPolicy: runtime.childGovernance?.validationPackPolicy,
+      }).resultIssues
+      : undefined),
     validateResource: (resource, profileUrl, version, skipEmbeddedValidation = false) => runtime.validateResource(
       resource,
       profileUrl,

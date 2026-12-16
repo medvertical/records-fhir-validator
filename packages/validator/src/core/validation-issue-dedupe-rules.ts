@@ -18,6 +18,7 @@ import {
   isRedundantPresenceInvariantIssue,
   isRedundantProfileDom3Issue,
   isRedundantProfileExtensionCardinalityIssue,
+  isRedundantInfoMissingSystemIssue,
   isRedundantProfileMissingSystemIssue,
   isRedundantProfileRequiredBindingIssue,
   isRedundantProfileSliceCardinalityIssue,
@@ -46,6 +47,7 @@ import {
   isRedundantProfileSpecificConstraintIssue,
   isRedundantQuestionnaireQue1bIssue,
   isRedundantRequiredElementIssue,
+  isRedundantUndeterminedExtensionIssue,
 } from './validation-issue-dedupe-profile-suppressions.js';
 
 export interface DedupeSuppressionRule {
@@ -161,6 +163,14 @@ function createReferenceAndPreferenceRules(context: DedupeContext): DedupeSuppre
       isRedundantBundleReferenceIssue(issue, context.bundleCrossEntryReferenceKeys)),
     rule('terminology-missing-system-over-profile-copy', issue =>
       isRedundantProfileMissingSystemIssue(issue, context.terminologyMissingSystemPaths)),
+    rule('terminology-missing-system-warning-over-info', issue =>
+      isRedundantInfoMissingSystemIssue(issue, context.terminologyWarningMissingSystemPaths)),
+    rule('terminology-missing-code-over-sd-pattern-copy', issue => {
+      if (issue.code !== 'sd-pattern-coding-missing-code') return false;
+      const normalized = normalizeRequiredElementPath(issue);
+      return normalized.endsWith('.code')
+        && context.terminologyMissingCodePaths.has(normalized.slice(0, -'.code'.length));
+    }),
     rule('terminology-missing-system-over-metadata-tag', issue =>
       isRedundantMetadataTagCodeWithoutSystemIssue(issue, context.terminologyMissingSystemPaths)),
     rule('specific-invalid-uri-preferred', issue =>
@@ -177,6 +187,8 @@ function createReferenceAndPreferenceRules(context: DedupeContext): DedupeSuppre
         issue,
         context.structuralDateTimeMissingTimezonePaths,
       )),
+    rule('extension-not-found-over-undetermined', issue =>
+      isRedundantUndeterminedExtensionIssue(issue, context.extensionNotFoundKeys)),
     rule('specific-name-invariant-over-generic', issue =>
       isRedundantNameInvariantIssue(issue, context.specificNameInvariantRulesByPath)),
     rule('que1-over-que1b', issue =>

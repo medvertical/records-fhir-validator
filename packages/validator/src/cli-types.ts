@@ -15,6 +15,7 @@ export interface CliOptions {
   lockfile?: string;
   advisor?: string;
   pack?: string;
+  validationDate?: string;
   offline?: boolean;
   persistTerminologyIndex?: boolean;
   workers?: number;

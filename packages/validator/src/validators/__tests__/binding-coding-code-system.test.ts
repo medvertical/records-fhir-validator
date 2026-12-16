@@ -137,4 +137,37 @@ describe('system determination for a bound code primitive', () => {
     );
     expect(undeterminedSystemIssues(issues)).toEqual([]);
   });
+
+  it('reports unresolved pinned ValueSet version when another release exists unversioned (Fix #111)', async () => {
+    const versionedDeps = deps('valid');
+    const unversionedVs = 'http://hl7.org/fhir/ValueSet/observation-status';
+    versionedDeps.packageLoader = {
+      loadValueSetResource: async (url: string) => (url === unversionedVs
+        ? { resourceType: 'ValueSet', url: unversionedVs, version: '5.0.0', expansion: { contains: [{ system: 'http://hl7.org/fhir/observation-status', code: 'final' }] } }
+        : null),
+    } as never;
+
+    const issues = await validateBinding(
+      versionedDeps,
+      'final',
+      { strength: 'required', valueSet: `${unversionedVs}|4.0.0` },
+      'Observation.status',
+      { fhirVersion: 'R5' },
+    );
+    expect(issues).toContainEqual(expect.objectContaining({
+      code: 'terminology-valueset-version-unresolved',
+      path: 'Observation.status',
+    }));
+
+    const missingDeps = deps('valid');
+    missingDeps.packageLoader = { loadValueSetResource: async () => null } as never;
+    const missingIssues = await validateBinding(
+      missingDeps,
+      'final',
+      { strength: 'required', valueSet: `${unversionedVs}|4.0.0` },
+      'Observation.status',
+      { fhirVersion: 'R5' },
+    );
+    expect(missingIssues.some(i => i.code === 'terminology-valueset-version-unresolved')).toBe(false);
+  });
 });

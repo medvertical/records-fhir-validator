@@ -2,6 +2,7 @@ import { splitPatterns } from './cli-file-matching.js';
 import type { CliOptions } from './cli-types.js';
 import type { PublicFhirVersion } from './index.js';
 import { isSafePackageId, isSafePackageVersion } from './package/package-artifact-policy.js';
+import { isCalendarDate } from './validators/profile-business-date.js';
 
 export function usage(): string {
   return `Usage:
@@ -14,7 +15,8 @@ Options:
   --ig <id#version>         Pin an installed IG package. Repeatable.
   --lockfile <file>         Load pinned IG package versions from a .records-lock.json file.
   --advisor <file>          Apply advisor/suppression rules (AdvisorRule, HL7 advisor.json, Firely QC, gematik JSON).
-  --pack <file>             Apply a CompiledValidationPack JSON file (policy, pins, message transforms).
+  --pack <file>             Apply a CompiledValidationPack (.json or .zip) with full policy, pins, and OR-routing.
+  --validation-date <date>  Simulate validation at YYYY-MM-DD for dated pack dependencyLists (time-travel QA).
   --stdin                   Read a single FHIR JSON or XML resource from stdin (same as passing '-').
   --offline                Disable package downloads and remote terminology.
   --persist-terminology-index  Write the terminology index into the package cache.
@@ -119,6 +121,14 @@ function parseValueOption(args: string[], index: number, options: CliOptions): n
   if (arg === '--pack' || arg.startsWith('--pack=')) {
     const [value, nextIndex] = readRequiredPathOption(args, index, '--pack');
     options.pack = value;
+    return nextIndex;
+  }
+  if (arg === '--validation-date' || arg.startsWith('--validation-date=')) {
+    const [value, nextIndex] = readOption(args, index);
+    if (!value || !isCalendarDate(value)) {
+      throw new Error('--validation-date requires a valid YYYY-MM-DD calendar date');
+    }
+    options.validationDate = value;
     return nextIndex;
   }
   if (arg === '--workers' || arg.startsWith('--workers=')) {

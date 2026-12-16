@@ -13,6 +13,7 @@ import { validateSingleEntryAlternativeProfiles } from './bundle-entry-alternati
 import { isFhirResource, type FhirResource } from './fhir-resource.js';
 import { validateBundleCompositionTargets } from './bundle-composition-target-validation.js';
 import { getDeclaredProfiles } from './declared-profile-utils.js';
+import { resolveBundleEntryRuleProfiles, type BundleValidationRule } from './bundle-validation-rules.js';
 import type { SupportingResourceRegistry } from './supporting-resource-registry.js';
 import { getImplementationGuideGlobalProfile } from './implementation-guide-conformance.js';
 import { carryPatientNarrativeOrigins } from './patient-narrative-issue-reconciliation.js';
@@ -27,7 +28,9 @@ export interface BundleEntryValidationDeps {
   snapshotGenerator: SnapshotGenerator;
   maxDepth: number;
   bundleProfileUrl?: string;
+  bundleRules?: ReadonlyArray<BundleValidationRule>;
   supportingResources?: SupportingResourceRegistry;
+  governChildIssues?: (issues: ValidationIssue[]) => ValidationIssue[];
   structuralExecutor: {
     validateResourceIdAndArrays(resource: FhirResource, contextQuestionnaire?: unknown,
       options?: { enclosingBundle?: Record<string, unknown> }): ValidationIssue[];
@@ -81,26 +84,19 @@ export async function validateBundleEntryResources(
       || getImplementationGuideGlobalProfile(entryResource.resourceType, deps.supportingResources)
       || undefined;
 
+    const ruleProfiles = resolveBundleEntryRuleProfiles(entries, i, entryResource.resourceType, deps.bundleRules);
     let entryIssues: ValidationIssue[];
     try {
-      entryIssues = [];
-      if (alternativeProfiles.length > 1) {
-        const outcome = await validateSingleEntryAlternativeProfiles({
-          resourceType: entryResource.resourceType,
-          alternativeProfiles,
-          validateProfile: p => deps.validateResource(entryResource, p, fhirVersion, false),
-        });
-        profileUrl = outcome.profileUrl;
-        originSources.push(outcome.issues);
-        entryIssues.push(...outcome.issues);
-      } else {
-        const profiles = [...new Set([profileUrl, ...getDeclaredProfiles(entryResource)])];
-        for (const [index, profile] of profiles.entries()) {
-          const profileIssues = await deps.validateResource(entryResource, profile, fhirVersion, index > 0);
-          originSources.push(profileIssues);
-          entryIssues.push(...profileIssues);
-        }
-      }
+      entryIssues = await validateEntryResourceProfiles({
+        entryResource,
+        profileUrl,
+        alternativeProfiles,
+        ruleProfiles,
+        fhirVersion,
+        validateResource: deps.validateResource,
+        onOriginIssues: origin => originSources.push(origin),
+        onSelectedProfile: selected => { profileUrl = selected; },
+      });
       entryIssues.push(...deps.structuralExecutor.validateResourceIdAndArrays(entryResource, undefined, { enclosingBundle: bundle }));
       if (entryResource.resourceType === 'Bundle' && recursionDepth + 1 < deps.maxDepth) {
         const nestedIssues = await deps.validateNestedBundleEntries(entryResource, fhirVersion, recursionDepth + 1);
@@ -132,7 +128,7 @@ export async function validateBundleEntryResources(
       index: i,
       entryResource,
       resourceType: entryResource.resourceType,
-      issues: mappedIssues.childIssues,
+      issues: deps.governChildIssues ? deps.governChildIssues(mappedIssues.childIssues) : mappedIssues.childIssues,
       validatedProfile: profileUrl,
       structureDef: entryResource.resourceType === 'Composition'
         ? await loadProfileWithSnapshot(
@@ -166,6 +162,47 @@ export async function validateBundleEntryResources(
   }
   out.push(...buildBundleDocumentContextIssues(bundle, childResults, bundleStructureDef));
   return carryPatientNarrativeOrigins(originSources, out);
+}
+
+async function validateEntryResourceProfiles(params: {
+  entryResource: FhirResource;
+  profileUrl: string | undefined;
+  alternativeProfiles: string[];
+  ruleProfiles: string[];
+  fhirVersion: 'R4' | 'R5' | 'R6';
+  validateResource: BundleEntryValidationDeps['validateResource'];
+  onOriginIssues: (issues: ValidationIssue[]) => void;
+  onSelectedProfile: (profileUrl: string | undefined) => void;
+}): Promise<ValidationIssue[]> {
+  const { entryResource, alternativeProfiles, ruleProfiles, fhirVersion, validateResource, onOriginIssues, onSelectedProfile } = params;
+  const entryIssues: ValidationIssue[] = [];
+  if (alternativeProfiles.length > 1) {
+    const outcome = await validateSingleEntryAlternativeProfiles({
+      resourceType: entryResource.resourceType,
+      alternativeProfiles,
+      validateProfile: p => validateResource(entryResource, p, fhirVersion, false),
+    });
+    onSelectedProfile(outcome.profileUrl);
+    onOriginIssues(outcome.issues);
+    entryIssues.push(...outcome.issues);
+    for (const extraProfile of ruleProfiles) {
+      const extraIssues = await validateResource(entryResource, extraProfile, fhirVersion, true);
+      onOriginIssues(extraIssues);
+      entryIssues.push(...extraIssues);
+    }
+    return entryIssues;
+  }
+
+  const candidates = [...new Set([params.profileUrl, ...getDeclaredProfiles(entryResource), ...ruleProfiles])];
+  const explicitProfiles = candidates.filter((p): p is string => Boolean(p));
+  const profiles: Array<string | undefined> = explicitProfiles.length > 0 ? explicitProfiles : [undefined];
+  onSelectedProfile(params.profileUrl ?? explicitProfiles[0]);
+  for (const [index, profile] of profiles.entries()) {
+    const profileIssues = await validateResource(entryResource, profile, fhirVersion, index > 0);
+    onOriginIssues(profileIssues);
+    entryIssues.push(...profileIssues);
+  }
+  return entryIssues;
 }
 
 function getDeclaredProfile(resource: Record<string, unknown>): string | undefined {

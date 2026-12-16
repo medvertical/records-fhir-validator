@@ -8,7 +8,7 @@ import {
 } from '../issues/index.js';
 import { logger } from '../logger.js';
 
-import type { TerminologyResolutionConfig, CodeBindingOutcome } from './valueset-types.js';
+import type { TerminologyResolutionConfig, CodeBindingOutcome, ValueSet } from './valueset-types.js';
 import { extractCodeInfo, extractCodeInfos } from './valueset-code-info.js';
 import {
   resourceTypeFromElementPath,
@@ -17,6 +17,7 @@ import {
 } from './valueset-display-utils.js';
 import { type FhirVersion } from './valueset-expansion-cache-key.js';
 import { validateDisplaysForCodeInfos } from './valueset-display-validator.js';
+import { validateContainedValueSetMembership } from './valueset-contained-resolver.js';
 import type { ValueSetCache } from './valueset-cache.js';
 import type { ValueSetPackageLoader } from './valueset-package-loader.js';
 import { validateCodeSystemVersions } from './valueset-binding-version-validator.js';
@@ -40,6 +41,7 @@ export type ValidateBindingOptions = {
   unverifiedSeverity?: ValidationSeverity;
   displayLanguage?: string;
   isAdditionalBinding?: boolean;
+  containedValueSet?: ValueSet;
 };
 
 /**
@@ -111,6 +113,7 @@ export async function validateBinding(
       const shouldReport = deps.resolutionConfig.reportUnverifiedBindings || strictRequired;
       if (
         shouldReport
+        && !options?.containedValueSet
         && !await deps.isValueSetAvailable(valueSetUrl, options?.fhirVersion)
       ) {
         issues.push(createValueSetUnavailable({
@@ -182,6 +185,14 @@ async function validateExtractedCodeBindings(
     rawCode !== null && typeof rawCode === 'object' && !Array.isArray(rawCode);
 
   for (const codeInfo of codeInfos) {
+    if (options?.containedValueSet) {
+      const containedOutcome = validateContainedValueSetMembership(
+        options.containedValueSet, codeInfo, !codedDatatypeRequiresSystem,
+      );
+      if (containedOutcome === 'valid') validCodeInfos.push(codeInfo);
+      else if (containedOutcome === 'unverified') { validCodeInfos.push(codeInfo); unverifiedCodeInfos.push(codeInfo); }
+      continue;
+    }
     // A code primitive inherits the CodeSystem from its binding; a Coding does
     // not, and its bare code text occurring in the expansion proves nothing.
     if (codedDatatypeRequiresSystem && !codeInfo.system) {
@@ -256,7 +267,9 @@ async function validateExtractedCodeBindings(
       resolveMembership: (codeInfo, version) => deps.resolveCodeBindingForBinding(codeInfo.code, codeInfo.system,
         valueSetUrl, binding.strength as BindingStrength, options?.fhirVersion, elementPath, version),
       cache: deps.cache, packageLoader: deps.packageLoader,
+      containedValueSet: options?.containedValueSet,
       defaultCodeSystemVersions: deps.resolutionConfig.defaultCodeSystemVersions,
+      resolutionConfig: deps.resolutionConfig,
     },
   ));
 
@@ -309,8 +322,10 @@ async function reportUnresolvedPinnedVersion(
   if (!pinnedVersion || !canonical) return [];
 
   const resolved = await deps.packageLoader.loadValueSetResource(valueSetUrl, options?.fhirVersion);
-  if (!resolved) return [];
-  const resolvedVersion = typeof resolved.version === 'string' ? resolved.version : undefined;
+  const unversioned = resolved ? null : await deps.packageLoader.loadValueSetResource(canonical, options?.fhirVersion);
+  const target = resolved ?? unversioned;
+  if (!target) return [];
+  const resolvedVersion = typeof target.version === 'string' ? target.version : undefined;
   if (resolvedVersion === pinnedVersion) return [];
 
   return [createValidationIssue({

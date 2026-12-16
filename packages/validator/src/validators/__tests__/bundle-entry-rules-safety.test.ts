@@ -83,6 +83,26 @@ describe('bundle entry rules safety', () => {
       }],
     })).toEqual([]);
 
+    // RESTful fullUrl on a resource without id fails ID consistency, while urn/non-RESTful fullUrls do not.
+    expect(validateBundleEntryIdConsistency({
+      entry: [{
+        fullUrl: 'http://zrbj.eu/x/Organization/666',
+        resource: { resourceType: 'Composition', status: 'final' },
+      }],
+    })).toEqual([
+      expect.objectContaining({
+        code: 'bundle-entry-fullurl-id-mismatch',
+        path: 'Bundle.entry[0]',
+        severity: 'error',
+      }),
+    ]);
+    expect(validateBundleEntryIdConsistency({
+      entry: [
+        { fullUrl: 'urn:uuid:11111111-1111-1111-1111-111111111111', resource: { resourceType: 'Patient' } },
+        { fullUrl: 'https://profiles.ihe.net/ITI/PDQm/Patient-ex-patient.html', resource: { resourceType: 'Patient' } },
+      ],
+    })).toEqual([]);
+
     // Genuine RESTful mismatches stay errors (hl7.fhir.us.core
     // Bundle-66c8856b, confirmed against the HL7 validator).
     expect(validateBundleEntryIdConsistency({
@@ -150,6 +170,33 @@ describe('bundle entry rules safety', () => {
     expect(issues).toEqual([]);
   });
 
+  it('allows repeated non-singleton relations such as stylesheet and validates document stylesheets', () => {
+    const issues = validateBundleLinkRelations({
+      type: 'document',
+      link: [
+        { relation: 'stylesheet', url: 'Binary/css' },
+        { relation: 'stylesheet', url: 'Binary/missing' },
+        { relation: 'stylesheet', url: 'https://hl7.org/fhir/fhir.css' },
+        { relation: 'stylesheet', url: 'http://example.org/fhir/fhir.css' },
+        { relation: 'stylesheet', url: 'https://example.org/fhir/fhir.css' },
+        { relation: 'alternate', url: 'https://example.org/alt1' },
+        { relation: 'alternate', url: 'https://example.org/alt2' },
+      ],
+      entry: [
+        { fullUrl: 'http://hl7.org/fhir/test/Composition/comp', resource: { resourceType: 'Composition', id: 'comp' } },
+        { fullUrl: 'http://hl7.org/fhir/test/Binary/css', resource: { resourceType: 'Binary', id: 'css' } },
+      ],
+    });
+
+    expect(issues.filter(issue => issue.code === 'bundle-link-relation-duplicate')).toEqual([]);
+    expect(issues.map(issue => [issue.code, issue.path, issue.severity])).toEqual([
+      ['bundle-stylesheet-not-found', 'Bundle.link[1].url', 'error'],
+      ['bundle-stylesheet-external', 'Bundle.link[3].url', 'warning'],
+      ['bundle-stylesheet-insecure', 'Bundle.link[3].url', 'warning'],
+      ['bundle-stylesheet-external', 'Bundle.link[4].url', 'warning'],
+    ]);
+  });
+
   it('uses collision-free logical resource/version keys', () => {
     const issues = detectDuplicateBundleEntries({
       entry: [
@@ -171,5 +218,35 @@ describe('bundle entry rules safety', () => {
     });
 
     expect(issues).toEqual([]);
+  });
+
+  it('scopes duplicate-entry detection by fullUrl while catching true duplicate entries', () => {
+    expect(detectDuplicateBundleEntries({
+      entry: [
+        { fullUrl: 'http://zrbj.example/different-path-A/Patient/1', resource: { resourceType: 'Patient', id: '1' } },
+        { fullUrl: 'http://zrbj.example/different-path-B/Patient/1', resource: { resourceType: 'Patient', id: '1' } },
+      ],
+    })).toEqual([]);
+
+    expect(detectDuplicateBundleEntries({
+      entry: [
+        { fullUrl: 'http://zrbj.example/base/Patient/1', resource: { resourceType: 'Patient', id: '1', meta: { versionId: '1' } } },
+        { fullUrl: 'http://zrbj.example/base/Patient/1', resource: { resourceType: 'Patient', id: '1', meta: { versionId: '2' } } },
+      ],
+    })).toEqual([]);
+
+    expect(detectDuplicateBundleEntries({
+      entry: [
+        { fullUrl: 'http://zrbj.example/base/Patient/1', resource: { resourceType: 'Patient', id: '1' } },
+        { fullUrl: 'http://zrbj.example/base/Patient/1', resource: { resourceType: 'Patient', id: '1' } },
+      ],
+    })).toEqual([expect.objectContaining({ code: 'bundle-duplicate-entry', path: 'Bundle.entry[1]' })]);
+
+    expect(detectDuplicateBundleEntries({
+      entry: [
+        { resource: { resourceType: 'Patient', id: '1' } },
+        { resource: { resourceType: 'Patient', id: '1' } },
+      ],
+    })).toEqual([expect.objectContaining({ code: 'bundle-duplicate-entry', path: 'Bundle.entry[1]' })]);
   });
 });

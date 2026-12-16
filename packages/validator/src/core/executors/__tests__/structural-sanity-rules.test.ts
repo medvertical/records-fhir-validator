@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { recordResourceRawFormat } from '../../../input/raw-format.js';
 import {
   validateContainedResourceIdsPresent,
   validateContainedResourcesReferenced,
@@ -80,6 +81,12 @@ describe('structural sanity rules', () => {
     expect(validateNoEmptyArrays(resource, 'Patient')).toContainEqual(
       expect.objectContaining({ code: 'structural-empty-array', path: 'Patient.name' }),
     );
+    expect(validateNoEmptyArrays({
+      resourceType: 'Patient',
+      name: [{ given: ['John'], _given: [] }],
+    }, 'Patient')).toContainEqual(
+      expect.objectContaining({ code: 'structural-empty-array', path: 'Patient.name[0].given' }),
+    );
     expect(() => validateUniqueElementIds(resource, 'Patient')).not.toThrow();
     expect(() => validateWhitespaceOnlyPrimitives(resource, 'Patient')).not.toThrow();
     expect(() => validatePrimitiveSidecarArrayAlignment(resource, 'Patient')).not.toThrow();
@@ -107,6 +114,23 @@ describe('structural sanity rules', () => {
     expect(issues).toContainEqual(expect.objectContaining({
       code: 'string-whitespace-only',
       path: 'Parameters.parameter[0].valueString',
+      severity: 'warning',
+    }));
+  });
+
+  it('emits information for ASCII whitespace in JSON and warning for XML resources', () => {
+    const jsonPat = { resourceType: 'Patient', name: [{ text: ' ' }] };
+    expect(validateWhitespaceOnlyPrimitives(jsonPat, 'Patient')).toContainEqual(expect.objectContaining({
+      code: 'string-whitespace-only',
+      path: 'Patient.name[0].text',
+      severity: 'information',
+    }));
+
+    const xmlPat = { resourceType: 'Patient', name: [{ text: ' ' }] };
+    recordResourceRawFormat(xmlPat, 'xml');
+    expect(validateWhitespaceOnlyPrimitives(xmlPat, 'Patient')).toContainEqual(expect.objectContaining({
+      code: 'string-whitespace-only',
+      path: 'Patient.name[0].text',
       severity: 'warning',
     }));
   });
@@ -203,5 +227,22 @@ describe('structural sanity rules', () => {
         containedId: 'contributor0',
       }),
     })]);
+  });
+
+  it('recognizes narrative <img src="#id"/> as contained-resource usage and ignores HTML comments', () => {
+    const referenced = validateContainedResourcesReferenced({
+      resourceType: 'Composition',
+      contained: [{ resourceType: 'Binary', id: 'imageResource' }],
+      section: [{ text: { status: 'additional', div: '<div xmlns="http://www.w3.org/1999/xhtml"><img src="#imageResource" alt="an image"/></div>' } }],
+    }, 'Composition');
+    expect(referenced).toEqual([]);
+
+    const commentedOnly = validateContainedResourcesReferenced({
+      resourceType: 'Composition',
+      contained: [{ resourceType: 'Binary', id: 'imageResource' }],
+      section: [{ text: { status: 'additional', div: '<div xmlns="http://www.w3.org/1999/xhtml"><!-- <img src="#imageResource" alt="ignored"/> --></div>' } }],
+    }, 'Composition');
+    expect(commentedOnly).toHaveLength(1);
+    expect(commentedOnly[0]?.code).toBe('structural-contained-not-referenced');
   });
 });

@@ -1,5 +1,23 @@
 import { getEffectiveIssueRuleId, getSpecificIssueRuleId } from '@records-fhir/validation-types';
 import type { ValidationIssue } from '@records-fhir/validation-types';
+import { normalizeIssuePathForDedupe } from './validation-issue-dedupe-constraints.js';
+
+export function buildExtensionPathUrlKey(issue: ValidationIssue): string | null {
+  const details = issue.details;
+  const rawUrl = details && typeof details === 'object' && !Array.isArray(details)
+    ? (details as Record<string, unknown>).url
+    : undefined;
+  if (typeof rawUrl !== 'string') return null;
+  const url = rawUrl.trim();
+  const path = normalizeIssuePathForDedupe(issue);
+  if (!url || !path) return null;
+  return `${path}|${url}`;
+}
+
+export function getExtensionNotFoundKey(issue: ValidationIssue): string | null {
+  if (issue.code !== 'profile-extension-not-found') return null;
+  return buildExtensionPathUrlKey(issue);
+}
 
 export function isStructuralDateTimeMissingTimezoneIssue(issue: ValidationIssue): boolean {
   if (issue.code !== 'invalid' || issue.aspect !== 'structural') return false;

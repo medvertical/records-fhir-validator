@@ -35,7 +35,13 @@ export function matchValueDiscriminator(
   }
   if (path && path !== '$this') {
     const fixedCandidates = slice.childFixed ? getChildConstraints(slice.childFixed, childPath) : [];
-    if (fixedCandidates.length > 0) return anyValueMatchesAnyConstraint(value, fixedCandidates, valuesMatch);
+    if (fixedCandidates.length > 0) {
+      return anyValueMatchesAnyConstraint(
+        value,
+        fixedCandidates,
+        (candidateValue, constraint) => matchesFixedSliceDiscriminatorValue(candidateValue, constraint, matchesPattern),
+      );
+    }
     const patternCandidates = slice.childPatterns ? getChildConstraints(slice.childPatterns, childPath) : [];
     if (patternCandidates.length > 0) return anyValueMatchesAnyConstraint(value, patternCandidates, matchesPattern);
     const binding = matchChildBindingDiscriminator(slice, childPath, value, matchesBinding);
@@ -47,7 +53,9 @@ export function matchValueDiscriminator(
     if (descendant !== null) return descendant;
   }
   const fixedValue = slice.fixed ? getValueAtPath(slice.fixed, path) : null;
-  if (fixedValue !== null && fixedValue !== undefined) return valuesMatch(value, fixedValue);
+  if (fixedValue !== null && fixedValue !== undefined) {
+    return matchesFixedSliceDiscriminatorValue(value, fixedValue, matchesPattern);
+  }
   const patternValue = slice.pattern ? getValueAtPath(slice.pattern, path) : null;
   if (patternValue !== null && patternValue !== undefined) return matchesPattern(value, patternValue);
   return slice.bindingCodes?.size ? matchesBinding(value, slice.bindingCodes) : false;
@@ -167,4 +175,20 @@ function matchUnslicedDescendantConstraints(
   const resolvedPaths = new Set(bindingCodeEntries.map(([subPath]) => subPath));
   if (bindingVsEntries.some(([subPath]) => !resolvedPaths.has(subPath))) return false;
   return true;
+}
+
+function isCodedFixedValue(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return Array.isArray(record.coding)
+    || (typeof record.system === 'string' && typeof record.code === 'string');
+}
+
+function matchesFixedSliceDiscriminatorValue(
+  value: unknown,
+  constraint: unknown,
+  matchesPattern: PatternMatcher,
+): boolean {
+  return valuesMatch(value, constraint)
+    || (isCodedFixedValue(constraint) && matchesPattern(value, constraint));
 }

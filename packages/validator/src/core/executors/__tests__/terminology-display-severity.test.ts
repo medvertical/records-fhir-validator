@@ -75,4 +75,27 @@ describe('buildCodeSystemResultIssues display severity preservation', () => {
       message: 'Wrong Display Name',
     });
   });
+
+  it('deduplicates repeated choices in Valid displays messages', () => {
+    const issues = buildCodeSystemResultIssues(
+      { system: 'http://snomed.info/sct', code: '394814009', display: 'General practice' },
+      {
+        valid: false,
+        reason: 'display-mismatch',
+        issues: [{
+          severity: 'error',
+          code: 'invalid-display',
+          message: "Invalid display 'General practice' for 'http://snomed.info/sct#394814009'. Valid displays: 'General practice (specialty)' (en), 'General practice (specialty) (qualifier value)' (en), 'General practice (specialty)' (en)",
+        }],
+      },
+      'Appointment.specialty[0].coding',
+      0,
+      true,
+    );
+
+    expect(issues).toHaveLength(1);
+    expect(issues[0]?.message).toBe(
+      "Invalid display 'General practice' for 'http://snomed.info/sct#394814009'. Valid displays: 'General practice (specialty)' (en), 'General practice (specialty) (qualifier value)' (en)",
+    );
+  });
 });

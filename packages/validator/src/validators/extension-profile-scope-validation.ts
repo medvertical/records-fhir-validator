@@ -3,7 +3,7 @@ import { getValidationTargets } from '../business-rules/index.js';
 import { isRecord, resourceTypeOf } from '../core/fhir-resource.js';
 import type { ExtensionDefinitionContext } from './extension-definition-extractor.js';
 import { normalizeExtensionUrlForMatching } from './extension-definition-extractor.js';
-import { checkExtensionPathCardinality } from './extension-cardinality-rules.js';
+import { checkExtensionPathCardinality, mergeSameUrlExtensionCardinality } from './extension-cardinality-rules.js';
 import { selectDefinitionsForResourceContext } from './extension-context-selection.js';
 import { getExtensionGroupsByParent } from './extension-group-resolver.js';
 import {
@@ -44,9 +44,10 @@ export async function validateProfileScopedExtensionInstances({
     // A definition under a parent slice binds only that slice's repeats, so
     // its cardinality is enforced per matching parent — never per raw group.
     const unslicedDefinitions = new Map<string, ExtensionDefinition>();
-    for (const [url, definition] of definitionsByUrl.entries()) {
-      if (getParentSliceAncestors(definition, definitionContext.elements).length === 0) {
-        unslicedDefinitions.set(url, definition);
+    for (const [url, candidates] of candidatesByUrl.entries()) {
+      const unsliced = candidates.filter(def => getParentSliceAncestors(def, definitionContext.elements).length === 0);
+      if (unsliced.length > 0) {
+        unslicedDefinitions.set(url, mergeSameUrlExtensionCardinality(unsliced));
       }
     }
 

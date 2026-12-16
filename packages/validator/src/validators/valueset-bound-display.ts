@@ -5,6 +5,7 @@ import type { CodeBindingOutcome, ValueSet } from './valueset-types.js';
 import { codeSystemCanonicalsEquivalent } from './code-system-canonical-aliases.js';
 import { hasUnknownTerminologyModifiers } from './valueset-concept-filter-membership.js';
 import { assessTerminologyLabels } from './valueset-display-authority.js';
+import { matchesValueSetExpansionDisplay } from './valueset-contained-resolver.js';
 
 /** A ValueSet can name an alternative display in its own binding context, without owning CodeSystem membership. */
 export async function matchesBoundValueSetDisplay(input: {
@@ -15,15 +16,23 @@ export async function matchesBoundValueSetDisplay(input: {
   fhirVersion?: FhirVersion;
   loader: Pick<ValueSetPackageLoader, 'loadValueSetResource'>;
   resolveMembership?: (version?: string) => Promise<CodeBindingOutcome>;
+  selectedValueSet?: ValueSet;
 }): Promise<boolean> {
-  const { codeInfo, reference, loader, fhirVersion, requestedVersion, displayLanguage } = input;
-  if (!codeInfo.system || !codeInfo.display || !input.resolveMembership) return false;
-  let selected: ValueSet | null;
-  try { selected = await loader.loadValueSetResource(reference, fhirVersion); }
-  catch { return false; }
+  const { codeInfo, reference, loader, fhirVersion, requestedVersion, displayLanguage, selectedValueSet } = input;
+  if (!codeInfo.system || !codeInfo.display || (!selectedValueSet && !input.resolveMembership)) return false;
+  let selected: ValueSet | null = selectedValueSet ?? null;
+  if (!selected) {
+    try { selected = await loader.loadValueSetResource(reference, fhirVersion); }
+    catch { return false; }
+  }
   const [canonical, version] = reference.split('|');
-  if (!selected || selected.url !== canonical || (version && selected.version !== version)
-    || hasUnknownTerminologyModifiers(selected) || !selected.compose || hasUnknownTerminologyModifiers(selected.compose)
+  if (!selected) return false;
+  if (!selectedValueSet && (selected.url !== canonical || (version && selected.version !== version))) return false;
+  if (matchesValueSetExpansionDisplay(selected, codeInfo, displayLanguage)) {
+    if (selectedValueSet) return true;
+    return (await input.resolveMembership?.(requestedVersion)) === 'valid';
+  }
+  if (hasUnknownTerminologyModifiers(selected) || !selected.compose || hasUnknownTerminologyModifiers(selected.compose)
     || selected.compose.exclude?.length) return false;
   if (!Array.isArray(selected.compose.include)) return false;
   for (const entry of selected.compose.include) {
@@ -45,7 +54,7 @@ export async function matchesBoundValueSetDisplay(input: {
           ? [{ value: label.value, language: typeof label.language === 'string' ? label.language : selected.language }] : []),
     ];
     if (assessTerminologyLabels(codeInfo, labels, codeInfo.display, displayLanguage, concept.display).outcome !== 'accepted') continue;
-    if (await input.resolveMembership(edition ?? requestedVersion) === 'valid') return true;
+    if (input.resolveMembership && await input.resolveMembership(edition ?? requestedVersion) === 'valid') return true;
   }
   return false;
 }

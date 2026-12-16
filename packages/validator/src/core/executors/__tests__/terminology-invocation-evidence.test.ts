@@ -164,4 +164,72 @@ describe('exact invocation CodeSystem evidence in the deep local pass', () => {
     await wrapper.validateCodeInCodeSystem('member', system, 'Member', 'R4', '1');
     expect(await wrapper.validateCodeInLocalCodeSystemOnly('member', system, 'Member', 'R4', '1')).toBe(result);
   });
+
+  it('delegates unverified non-imported local external CodeSystem rejections in deep codings', async () => {
+    const port = createTerminologyValidationPortMock();
+    const loincCoding = { system: 'http://loinc.org', code: 'LA29518-0', display: 'he/him/his/his/himself' };
+    port.getResolutionConfig.mockReturnValue({
+      mode: 'online',
+      servers: [{ id: 'tx', name: 'Termbox', url: 'https://tx.example/r4', enabled: true, fhirVersions: ['R4'] }],
+      serverDelegation: { enabled: true, validateCodes: true, expandValueSets: true },
+    });
+    port.validateCodeInLocalCodeSystemOnly.mockResolvedValue({
+      valid: false,
+      reason: 'code-unknown',
+      incompleteCodeSystem: false,
+      message: "Unknown code 'LA29518-0' in CodeSystem 'http://loinc.org' version '3.1.0'",
+    });
+    port.validateCodeInCodeSystem.mockResolvedValue(
+      parseCodeSystemValidationParameters({
+        resourceType: 'Parameters',
+        parameter: [{ name: 'result', valueBoolean: true }],
+      }, loincCoding.code, loincCoding.system),
+    );
+    const wrapper = createTerminologyEvidencePort(port);
+    const patient = {
+      resourceType: 'Patient',
+      extension: [{ url: 'http://hl7.org/fhir/StructureDefinition/individual-pronouns', extension: [{ url: 'value', valueCodeableConcept: { coding: [loincCoding] } }] }],
+    };
+    const issues = await validateDeepLocalCodings(patient, [], wrapper, 'R4');
+    expect(port.validateCodeInCodeSystem).toHaveBeenCalledWith(
+      'LA29518-0', 'http://loinc.org', 'he/him/his/his/himself', 'R4', undefined, undefined,
+    );
+    expect(issues.filter(issue => issue.severity === 'error')).toEqual([]);
+    expect(incomplete(issues)).toBe(false);
+  });
+
+  it('retains authoritative remote rejection and avoids false local errors when an unverified external stub cannot delegate', async () => {
+    const port = createTerminologyValidationPortMock();
+    const loincCoding = { system: 'http://loinc.org', code: '788-0', display: 'Erythrocyte [DistWidth] in Blood by Automated count' };
+    port.getResolutionConfig.mockReturnValue({
+      mode: 'online',
+      servers: [{ id: 'tx', name: 'Termbox', url: 'https://tx.example/r4', enabled: true, fhirVersions: ['R4'] }],
+      serverDelegation: { enabled: true, validateCodes: true, expandValueSets: true },
+    });
+    port.validateCodeInLocalCodeSystemOnly.mockResolvedValue({
+      valid: false,
+      reason: 'display-mismatch',
+      display: 'Old Display',
+      message: "Wrong Display Name 'Erythrocyte [DistWidth] in Blood by Automated count' for http://loinc.org#788-0",
+    });
+    port.validateCodeInCodeSystem.mockResolvedValue({ valid: true, reason: 'no-server' });
+    const offlineWrapper = createTerminologyEvidencePort(port);
+    const patient = {
+      resourceType: 'Patient',
+      extension: [{ url: 'http://example.org/ext', valueCodeableConcept: { coding: [loincCoding] } }],
+    };
+    const offlineIssues = await validateDeepLocalCodings(patient, [], offlineWrapper, 'R4');
+    expect(offlineIssues.some(issue => issue.severity === 'error')).toBe(false);
+    expect(incomplete(offlineIssues)).toBe(true);
+
+    port.validateCodeInCodeSystem.mockResolvedValue(
+      parseCodeSystemValidationParameters({
+        resourceType: 'Parameters',
+        parameter: [{ name: 'result', valueBoolean: false }],
+      }, loincCoding.code, loincCoding.system),
+    );
+    const invalidWrapper = createTerminologyEvidencePort(port);
+    const invalidIssues = await validateDeepLocalCodings(patient, [], invalidWrapper, 'R4');
+    expect(invalidIssues.map(issue => issue.code)).toContain('terminology-code-invalid');
+  });
 });

@@ -10,6 +10,8 @@ const LAUNCH_CONTEXT_EXT =
   'http://hl7.org/fhir/uv/sdc/StructureDefinition/sdc-questionnaire-launchContext';
 const ENABLE_WHEN_EXPR_EXT =
   'http://hl7.org/fhir/uv/sdc/StructureDefinition/sdc-questionnaire-enableWhenExpression';
+const FIPHR_ENABLE_WHEN_EXT =
+  'http://phr.kanta.fi/StructureDefinition/fiphr-ext-questionnaire-enablewhen';
 const VARIABLE_EXT =
   'http://hl7.org/fhir/StructureDefinition/variable';
 const TARGET_CONSTRAINT_EXT =
@@ -103,7 +105,14 @@ export function parseEnableWhenExpressions(extensions: unknown): string[] {
   const out: string[] = [];
   if (!Array.isArray(extensions)) return out;
   for (const ext of extensions) {
-    if (!isRecord(ext) || ext.url !== ENABLE_WHEN_EXPR_EXT) continue;
+    if (!isRecord(ext)) continue;
+    if (ext.url === FIPHR_ENABLE_WHEN_EXT) {
+      if (typeof ext.valueString === 'string' && ext.valueString.trim().length > 0) {
+        out.push(ext.valueString.trim());
+      }
+      continue;
+    }
+    if (ext.url !== ENABLE_WHEN_EXPR_EXT) continue;
     const expr = isRecord(ext.valueExpression) ? ext.valueExpression : undefined;
     const body = typeof expr?.expression === 'string' ? expr.expression : undefined;
     const lang = typeof expr?.language === 'string' ? expr.language : 'text/fhirpath';

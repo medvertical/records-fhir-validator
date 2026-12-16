@@ -55,11 +55,13 @@ export async function resolveVersionedLocalBinding(
     }
   }
 
-  const membership = await matchesValueSet(valueSetUrl, new Set());
+  let explicitlyExcluded = false;
+  const membership = await matchesValueSet(valueSetUrl, new Set(), true);
+  if (explicitlyExcluded) return 'invalid';
   if (membership === null) return 'unverified';
   return membership ? 'valid' : exact || hasVersionedCanonical(valueSetUrl) ? 'invalid' : 'unverified';
 
-  async function matchesValueSet(reference: string, visited: Set<string>): Promise<Membership> {
+  async function matchesValueSet(reference: string, visited: Set<string>, isRoot = false): Promise<Membership> {
     if (visited.has(reference) || visited.size >= 20) return null;
     const valueSet = await loader.loadValueSetResource(reference, fhirVersion);
     const [url, requestedVersion] = reference.split('|');
@@ -79,15 +81,23 @@ export async function resolveVersionedLocalBinding(
         || pinned && pinned !== version;
     })) return null;
     const next = new Set(visited).add(reference);
-    const included = union(await Promise.all(valueSet.compose.include.map(entry => matchesEntry(entry, next, pinnedValueSet))));
+    const included = union(await Promise.all(valueSet.compose.include.map(entry => matchesEntry(entry, next, pinnedValueSet, false))));
     if (included === false) return exact || pinnedValueSet ? false : null;
-    const excluded = union(await Promise.all((valueSet.compose.exclude ?? []).map(entry => matchesEntry(entry, next, pinnedValueSet))));
-    if (excluded === true) return false;
+    const excluded = union(await Promise.all((valueSet.compose.exclude ?? []).map(entry => matchesEntry(entry, next, pinnedValueSet, true))));
+    if (excluded === true) {
+      if (isRoot) explicitlyExcluded = true;
+      return false;
+    }
     if (included === true && excluded === false) return true;
     return exact && codeSystem ? qualifiedExpansionMembership(valueSet, codeSystem, code, version) : null;
   }
 
-  async function matchesEntry(entry: ValueSetComposeInclude, visited: Set<string>, pinnedValueSet: boolean): Promise<Membership> {
+  async function matchesEntry(
+    entry: ValueSetComposeInclude,
+    visited: Set<string>,
+    pinnedValueSet: boolean,
+    isExclude: boolean,
+  ): Promise<Membership> {
     if (hasUnknownTerminologyModifiers(entry)) return null;
     const piped = entry.system?.split('|')[1];
     if (piped && entry.version && piped !== entry.version) return null;
@@ -98,12 +108,15 @@ export async function resolveVersionedLocalBinding(
       const v2BridgeMatch = !directSystemMatch && isV2YesNoSystemEquivalent(entrySystem, canonical, code, fhirVersion);
       constraints.push(directSystemMatch || v2BridgeMatch);
       if (namedRejected || completeRejected) constraints.push(false);
-      if (exact && directSystemMatch && (entry.version || pipedVersion)) {
-        constraints.push((entry.version ?? pipedVersion) === '*' || (entry.version ?? pipedVersion) === version);
+      if ((exact || isExclude) && directSystemMatch && (entry.version || pipedVersion)) {
+        const entryVersion = entry.version ?? pipedVersion;
+        if (entryVersion === '*') constraints.push(true);
+        else if (version !== undefined) constraints.push(entryVersion === version);
+        else constraints.push(exact ? false : null);
       }
       const listed = entry.concept?.length ? entry.concept.some(concept =>
         codeSystemCodesEquivalent(concept.code, code, exact && codeSystem ? codeSystem.caseSensitive : true, canonical)) : undefined;
-      if (listed !== undefined && (exact || entry.version || pipedVersion)) constraints.push(listed);
+      if (listed !== undefined && (exact || entry.version || pipedVersion || (isExclude && listed))) constraints.push(listed);
       else if (listed === false && pinnedValueSet && !entry.concept!.some(concept =>
         codeSystemCodesEquivalent(concept.code, code, false, canonical))) constraints.push(false);
       else if (!exact) constraints.push(null);
@@ -113,7 +126,7 @@ export async function resolveVersionedLocalBinding(
     if (constraints.includes(false)) return false;
     for (const filter of entry.filter ?? []) constraints.push(entry.system && exact && codeSystem
       ? evaluateFilter(codeSystem, code, filter) : null);
-    for (const nested of entry.valueSet ?? []) constraints.push(await matchesValueSet(nested, visited));
+    for (const nested of entry.valueSet ?? []) constraints.push(await matchesValueSet(nested, visited, false));
     if (constraints.includes(false)) return false;
     return !constraints.length || constraints.includes(null) ? null : true;
   }

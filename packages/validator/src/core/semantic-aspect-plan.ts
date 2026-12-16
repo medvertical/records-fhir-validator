@@ -69,7 +69,10 @@ export function projectSemanticAspectResult(
   }
   const packGateEvidence = !result.structureDef ? result.aspects.flatMap(aspect =>
     (aspect.evidenceIssues ?? aspect.issues).filter(issue =>
-      issue.code === 'validation-pack-unsupported-profile' || issue.code === 'validation-pack-profile-required')) : [];
+      issue.code === 'validation-pack-unsupported-profile'
+      || issue.code === 'validation-pack-profile-required'
+      || issue.code === 'validation-pack-outside-validity'
+      || issue.code === 'validation-pack-encoding-not-accepted')) : [];
   if (packGateEvidence.length > 0) {
     const available = new Set(result.aspects.map(aspect => aspect.aspect));
     const aspects: MultiAspectValidateResult['aspects'] = [

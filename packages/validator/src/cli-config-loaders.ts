@@ -1,4 +1,7 @@
-import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readFileSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import type { AdvisorRule } from '@records-fhir/validation-types';
 import {
   convertFirelyQCRules,
@@ -10,19 +13,32 @@ import {
   parseCompiledValidationPack,
   type CompiledValidationPack,
 } from './validation-pack/compiled-validation-pack-schema.js';
+import {
+  materializePackPackageView,
+  storePackageArchive,
+} from './validation-pack/content-addressed-package-store.js';
+import { extractZipEntries } from './validation-pack/minimal-zip-reader.js';
 import { isSafePackageId, isSafePackageVersion } from './package/package-artifact-policy.js';
+
+const MAX_CONFIG_JSON_BYTES = 32 * 1024 * 1024;
+const MAX_PACK_ARCHIVE_BYTES = 128 * 1024 * 1024;
 
 function readJsonFile(filePath: string, label: string): unknown {
   let raw: string;
   try {
+    const stats = statSync(filePath);
+    if (stats.size > MAX_CONFIG_JSON_BYTES) {
+      throw new Error(`${label} exceeds ${MAX_CONFIG_JSON_BYTES} byte limit`);
+    }
     raw = readFileSync(filePath, 'utf8');
   } catch (err) {
     throw new Error(`Could not read ${label} '${filePath}': ${err instanceof Error ? err.message : String(err)}`);
   }
   try {
     return JSON.parse(raw) as unknown;
-  } catch (err) {
-    throw new Error(`Invalid JSON in ${label} '${filePath}': ${err instanceof Error ? err.message : String(err)}`);
+  } catch {
+    // V8's SyntaxError message quotes excerpts of the input; omit it in case a clinical file was passed by mistake.
+    throw new Error(`Invalid JSON syntax in ${label}`);
   }
 }
 
@@ -135,6 +151,89 @@ export function loadAdvisorRulesFromFile(advisorPath: string): AdvisorRule[] {
 export function loadCompiledPackFromFile(packPath: string): CompiledValidationPack {
   const parsed = readJsonFile(packPath, 'validation pack');
   return parseCompiledValidationPack(parsed);
+}
+
+export interface LoadedCliPackArchive {
+  pack: CompiledValidationPack;
+  packageViewDir?: string;
+}
+
+function parseTgzIdentity(filename: string): { id: string; version: string } | null {
+  const base = path.posix.basename(filename).replace(/\.tgz$/i, '');
+  const match = /^([A-Za-z0-9][A-Za-z0-9._-]*?)-(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?)$/.exec(base);
+  return match ? { id: match[1], version: match[2] } : null;
+}
+
+/**
+ * Load either a `.json` `CompiledValidationPack` or a `.zip` archive containing
+ * `pack.json` / `manifest.json` and optional embedded `package/*.tgz` tarballs
+ * materialized into a local CAS view.
+ */
+export async function loadCompiledPackArchive(
+  packPath: string,
+  cacheRoot?: string,
+): Promise<LoadedCliPackArchive> {
+  if (!packPath.toLowerCase().endsWith('.zip')) {
+    return { pack: loadCompiledPackFromFile(packPath) };
+  }
+  const archiveStats = statSync(packPath);
+  if (archiveStats.size > MAX_PACK_ARCHIVE_BYTES) {
+    throw new Error(`Validation pack archive exceeds ${MAX_PACK_ARCHIVE_BYTES} byte limit`);
+  }
+  const zipBytes = readFileSync(packPath);
+  const isRootPackageTarball = (name: string) =>
+    name.startsWith('package/') && name.endsWith('.tgz') && !name.slice('package/'.length).includes('/');
+  const entries = extractZipEntries(zipBytes, name =>
+    name === 'pack.json' || name === 'manifest.json' || isRootPackageTarball(name),
+  );
+  const manifestBytes = entries.get('pack.json') ?? entries.get('manifest.json');
+  if (!manifestBytes) {
+    throw new Error(`Validation pack archive '${packPath}' is missing pack.json or manifest.json`);
+  }
+  let rawManifest: unknown;
+  try {
+    rawManifest = JSON.parse(Buffer.from(manifestBytes).toString('utf8')) as unknown;
+  } catch {
+    throw new Error('Invalid JSON syntax in validation pack archive manifest');
+  }
+  const pack = parseCompiledValidationPack(rawManifest);
+  const tgzEntries = [...entries.entries()].filter(([name]) => isRootPackageTarball(name));
+  if (tgzEntries.length === 0) {
+    return { pack };
+  }
+
+  const storeRoot = path.join(
+    cacheRoot ?? path.join(tmpdir(), 'records-cli-pack-cas'),
+    createHash('sha256').update(zipBytes).digest('hex').slice(0, 16),
+  );
+  const materializedPackages: Array<{ id: string; version: string; sha256: string }> = [];
+  for (const [entryName, tgzBytes] of tgzEntries) {
+    const filename = path.posix.basename(entryName);
+    const parsed = parseTgzIdentity(filename);
+    const ref = pack.packageRefs.find(candidate => candidate.filename === filename)
+      ?? (parsed ? pack.packageRefs.find(candidate => candidate.id === parsed.id && candidate.version === parsed.version) : undefined);
+    const id = ref?.id ?? parsed?.id;
+    const version = ref?.version ?? parsed?.version;
+    if (!id || !version) continue;
+    const stored = await storePackageArchive({
+      storeRoot,
+      id,
+      version,
+      tgzBytes,
+      expectedSha256: ref?.sha256,
+    });
+    materializedPackages.push({ id: stored.id, version: stored.version, sha256: stored.sha256 });
+  }
+  if (materializedPackages.length === 0) {
+    return { pack };
+  }
+  const view = await materializePackPackageView({
+    storeRoot,
+    packId: pack.id,
+    packages: materializedPackages,
+    fhirVersion: pack.fhirVersion,
+  });
+  return { pack, packageViewDir: view.viewDir };
 }
 
 export function extractPackPackagePins(pack: CompiledValidationPack): Record<string, string> {

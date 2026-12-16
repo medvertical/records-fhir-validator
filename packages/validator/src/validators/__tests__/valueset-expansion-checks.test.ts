@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { TerminologyResourceValidator } from '../terminology-resource-validator';
+import { ValueSetCache } from '../valueset-cache';
+import { versionedCacheKey } from '../valueset-package-utils';
 
 describe('TerminologyResourceValidator — ValueSet.expansion best-practice', () => {
   const validator = new TerminologyResourceValidator();
@@ -109,5 +111,67 @@ describe('TerminologyResourceValidator — ValueSet.expansion best-practice', ()
       severity: 'warning',
       path: 'ValueSet.expansion',
     }));
+  });
+
+  it('flags compose.include/exclude system URLs that resolve to a ValueSet instead of a CodeSystem', () => {
+    const cache = new ValueSetCache();
+    cache.sourceContexts.run('R5', () => {
+      cache.setValueSetFile(
+        versionedCacheKey('http://hl7.org/fhir/ValueSet/FHIR-version', '5.0.0', 'R5'),
+        {
+          resourceType: 'ValueSet',
+          url: 'http://hl7.org/fhir/ValueSet/FHIR-version',
+          version: '5.0.0',
+          status: 'active',
+          compose: { include: [{ system: 'http://hl7.org/fhir/FHIR-version', version: '5.0.0' }] },
+        },
+      );
+      cache.setValueSetFile(
+        versionedCacheKey('http://example.org/ValueSet/other', undefined, 'R5'),
+        {
+          resourceType: 'ValueSet',
+          url: 'http://example.org/ValueSet/other',
+          status: 'active',
+        },
+      );
+      cache.setCodeSystem('http://hl7.org/fhir/FHIR-version', {
+        resourceType: 'CodeSystem',
+        url: 'http://hl7.org/fhir/FHIR-version',
+        status: 'active',
+        content: 'complete',
+      });
+    });
+
+    const cachedValidator = new TerminologyResourceValidator(cache);
+    const issues = cachedValidator.validate({
+      resourceType: 'ValueSet',
+      url: 'http://example.org/ValueSet/bad',
+      status: 'active',
+      compose: {
+        include: [
+          { system: 'http://hl7.org/fhir/ValueSet/FHIR-version', version: '5.0.0' },
+          { system: 'http://hl7.org/fhir/FHIR-version', version: '5.0.0' },
+        ],
+        exclude: [
+          { system: 'http://example.org/ValueSet/other' },
+        ],
+      },
+    }, 'R5');
+
+    const vsIssues = issues.filter(i => i.code === 'tx-valueset-compose-system-is-valueset');
+    expect(vsIssues).toEqual([
+      expect.objectContaining({
+        path: 'ValueSet.compose.include[0]',
+        severity: 'error',
+        message:
+          "The system 'http://hl7.org/fhir/ValueSet/FHIR-version' is actually a value set, " +
+          "which itself refers to the system 'http://hl7.org/fhir/FHIR-version|5.0.0' so that may be what is intended here",
+      }),
+      expect.objectContaining({
+        path: 'ValueSet.compose.exclude[0]',
+        severity: 'error',
+        message: "The system 'http://example.org/ValueSet/other' is actually a value set, not a code system",
+      }),
+    ]);
   });
 });

@@ -3,7 +3,9 @@ import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createTerminologyIssue } from '../../terminology/terminology-issue.js';
 import { ValueSetCache } from '../../validators/valueset-cache.js';
 import { ValueSetPackageLoader } from '../../validators/valueset-package-loader.js';
-import { declarationsDeclaringCanonical } from '../../validators/valueset-package-search.js';
+import { knownDeclarationsDeclaringCanonical } from '../../validators/valueset-package-search.js';
+import { isAssertableCodeSystem } from '../../validators/valueset-code-system-rules.js';
+import { isExternalCodeSystem, type CodeSystem } from '../../validators/valueset-types.js';
 import { exampleCodeSystemUrls } from '../../validators/package-defined-urls.js';
 import { inInstalledHl7CodeSystemSpace } from '../../validators/hl7-registrar-packages.js';
 import { isHl7CoreNamespaceUrl } from './terminology-hl7-namespace-rules.js';
@@ -113,7 +115,7 @@ async function declaredForRelease(
 ): Promise<boolean> {
   const major = fhirVersionToPackageMajor(fhirVersion);
   if (!major) return false;
-  const declarations = await declarationsDeclaringCanonical(packageLoader.getPackageDirectories(), 'CodeSystem', system)
+  const declarations = await knownDeclarationsDeclaringCanonical(packageLoader.getPackageDirectories(), 'CodeSystem', system)
     .catch(() => null);
   return (declarations ?? []).some(declaration => {
     const release = packageRelease(declaration.packageName);
@@ -175,5 +177,47 @@ export function relativeCodingSystemIssue(
     path: `${codingPath}.system`,
     details: { system, expectedSystemType: 'absolute CodeSystem URI' },
   });
+}
+
+function matchesCodeSystemVersion(availableVersion: string, requestedVersion: string): boolean {
+  return availableVersion === requestedVersion || requestedVersion.startsWith(`${availableVersion}.`);
+}
+
+export async function hasMissingRequestedCodeSystemVersion(params: {
+  resolvedCodeSystem: CodeSystem | undefined;
+  system: string;
+  codeSystemVersion: string | undefined;
+  fhirVersion: 'R4' | 'R5' | 'R6' | undefined;
+  cache: ValueSetCache;
+  packageLoader: TerminologyDefinitionLookup['packageLoader'];
+}): Promise<boolean> {
+  const { resolvedCodeSystem, system, codeSystemVersion, fhirVersion, cache, packageLoader } = params;
+  if (!codeSystemVersion || !resolvedCodeSystem || !isAssertableCodeSystem(resolvedCodeSystem) || isExternalCodeSystem(system)) {
+    return false;
+  }
+  const resolvedVersion = typeof resolvedCodeSystem.version === 'string' && resolvedCodeSystem.version.length > 0
+    ? resolvedCodeSystem.version
+    : undefined;
+  if (!resolvedVersion || matchesCodeSystemVersion(resolvedVersion, codeSystemVersion)) {
+    return false;
+  }
+  const versionKey = `${system}|${codeSystemVersion}`;
+  const cachedVersioned = cache.getCodeSystem(versionKey) ?? cache.getCodeSystemFile(versionKey);
+  if (cachedVersioned && isAssertableCodeSystem(cachedVersioned)
+    && typeof cachedVersioned.version === 'string'
+    && matchesCodeSystemVersion(cachedVersioned.version, codeSystemVersion)) {
+    return false;
+  }
+  const loaded = await packageLoader.loadCodeSystem(
+    system,
+    fhirVersionToPackageMajor(fhirVersion),
+    codeSystemVersion,
+  ).catch(() => null);
+  if (loaded && isAssertableCodeSystem(loaded)
+    && typeof loaded.version === 'string'
+    && matchesCodeSystemVersion(loaded.version, codeSystemVersion)) {
+    return false;
+  }
+  return true;
 }
 

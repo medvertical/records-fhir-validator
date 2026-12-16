@@ -13,17 +13,9 @@ import type { ReferenceTargetValidator } from '../../validators/reference-target
 import type { BundleValidator } from '../../validators/bundle-validator.js';
 import type { QuestionnaireValidator } from '../../validators/questionnaire-validator.js';
 import { getValidationTargets, shouldValidateRequired } from '../../business-rules/index.js';
-import {
-  ContentReferenceElementsCache,
-  expandContentReferenceElements,
-  instanceElementPaths,
-  loadContentReferenceSources,
-} from '../content-reference-elements.js';
-import {
-  hasElementDefinitionRules,
-  shouldSkipRulesForSiblingSliceTarget,
-  shouldSkipSnapshotElement,
-} from './structural-element-rules.js';
+import { ContentReferenceElementsCache, expandContentReferenceElements, instanceElementPaths, loadContentReferenceSources } from '../content-reference-elements.js';
+import { hasElementDefinitionRules, shouldSkipRulesForSiblingSliceTarget, shouldSkipSnapshotElement } from './structural-element-rules.js';
+import { validateNarrativeProfileControls } from '../../validators/narrative-control-rules.js';
 import { shouldSuppressServerManagedMetadataIssue } from '../server-managed-metadata-issue-filter.js';
 import {
   elementActuallyExists,
@@ -74,15 +66,14 @@ interface StructuralSnapshotParams {
   deps: StructuralSnapshotDeps;
   /** Resolves contained / bundle-entry references for reference-target typing. */
   resolveReference?: (reference: string) => unknown;
+  enclosingBundle?: Record<string, unknown>;
+  enforceAggregationOutsideBundles?: boolean;
   mustSupportSeverity?: 'error' | 'warning' | 'information';
 }
-
-interface SnapshotElementParams extends StructuralSnapshotParams {
-  elementDef: ElementDefinition;
-}
+interface SnapshotElementParams extends StructuralSnapshotParams { elementDef: ElementDefinition; }
 
 export async function validateStructuralSnapshot(params: StructuralSnapshotParams): Promise<ValidationIssue[]> {
-  const { resource, structureDef, effectiveProfileUrl, getValueAtPath, fhirVersion, deps, resolveReference } = params;
+  const { resource, structureDef, effectiveProfileUrl, getValueAtPath, fhirVersion, deps, resolveReference, enclosingBundle, enforceAggregationOutsideBundles } = params;
   const issues: ValidationIssue[] = [];
   const loadDefinition = deps.loadStructureDefinition;
   const present = instanceElementPaths(resource);
@@ -127,7 +118,8 @@ export async function validateStructuralSnapshot(params: StructuralSnapshotParam
         ? deps.loadReferencedProfile(url, structureDef, fhirVersion)
         : loadDefinition!(url, fhirVersion)).catch(() => null)));
   }
-  issues.push(...deps.referenceTargetValidator.validate(resource, structureDef, resolveReference, targetProfileTypeResolver));
+  issues.push(...deps.referenceTargetValidator.validate(resource, structureDef, resolveReference, targetProfileTypeResolver, enclosingBundle, enforceAggregationOutsideBundles));
+  issues.push(...validateNarrativeProfileControls(resource, structureDef, resourceType));
 
   if (resourceType === 'Bundle') {
     const emptyPaths = new Set(issues.filter(i => i.code === 'structural-empty-value' && i.path).map(i => i.path));

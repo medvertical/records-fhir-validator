@@ -27,7 +27,9 @@ const ELEMENT_ATTRIBUTES = new Set([
 
 const FORBIDDEN_PATTERNS = [/<script[\s>]/i];
 
-const ACTIVE_LINK_SCHEME_RE = /^(javascript|vbscript):/i;
+const ACTIVE_LINK_SCHEMES = new Set(['javascript', 'vbscript']);
+const ALLOWED_HREF_SCHEMES = new Set(['http', 'https', 'ftp', 'mailto', 'tel']);
+const ALLOWED_IMG_SRC_SCHEMES = new Set(['http', 'https', 'data']);
 
 export interface ActiveNarrativeLinkFinding {
   scheme: string;
@@ -35,13 +37,17 @@ export interface ActiveNarrativeLinkFinding {
   index: number;
 }
 
+export interface DisallowedNarrativeLinkFinding extends ActiveNarrativeLinkFinding {
+  kind: 'active-content' | 'invalid-scheme';
+}
+
 /**
  * Scan `<a href>` and `<img src>` attributes for active script schemes
- * (`javascript:`, `vbscript:`) after decoding XML entities and stripping ASCII
- * control/whitespace characters, matching browser URL scheme normalization.
+ * (`javascript:`, `vbscript:`) and non-hyperlinkable schemes (such as `urn:`
+ * on links), matching browser URL scheme normalization.
  */
-export function findActiveNarrativeLinks(div: string): ActiveNarrativeLinkFinding[] {
-  const findings: ActiveNarrativeLinkFinding[] = [];
+export function findDisallowedNarrativeLinkSchemes(div: string): DisallowedNarrativeLinkFinding[] {
+  const findings: DisallowedNarrativeLinkFinding[] = [];
   const tags = withoutCommentsAndCdata(div)
     .matchAll(/<(?:[a-zA-Z][a-zA-Z0-9]*:)?(a|img)\b((?:[^>"']|"[^"]*"|'[^']*')*)>/g);
   let index = 0;
@@ -50,13 +56,26 @@ export function findActiveNarrativeLinks(div: string): ActiveNarrativeLinkFindin
     if (raw === undefined) continue;
     const url = decodeXhtmlEntities(raw);
     const normalized = [...url].filter(ch => ch.charCodeAt(0) > 0x20).join('');
-    const match = normalized.match(ACTIVE_LINK_SCHEME_RE);
-    if (match) {
-      findings.push({ scheme: match[1].toLowerCase(), url, index });
+    const scheme = normalized.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):/)?.[1].toLowerCase();
+    if (scheme !== undefined) {
+      if (ACTIVE_LINK_SCHEMES.has(scheme)) {
+        findings.push({ kind: 'active-content', scheme, url, index });
+      } else {
+        const allowed = tagName === 'a' ? ALLOWED_HREF_SCHEMES : ALLOWED_IMG_SRC_SCHEMES;
+        if (!allowed.has(scheme)) {
+          findings.push({ kind: 'invalid-scheme', scheme, url, index });
+        }
+      }
     }
     index += 1;
   }
   return findings;
+}
+
+export function findActiveNarrativeLinks(div: string): ActiveNarrativeLinkFinding[] {
+  return findDisallowedNarrativeLinkSchemes(div)
+    .filter(finding => finding.kind === 'active-content')
+    .map(({ scheme, url, index }) => ({ scheme, url, index }));
 }
 
 export function findXxeDeclarations(div: string): Array<'doctype' | 'entity'> {

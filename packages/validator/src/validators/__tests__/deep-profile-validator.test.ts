@@ -384,4 +384,56 @@ describe('DeepProfileValidator', () => {
       }),
     }));
   });
+
+  it('reports per-field profile-fixed-value-mismatch errors for complex fixed Quantity objects', () => {
+    const profile: StructureDefinition = {
+      resourceType: 'StructureDefinition',
+      url: 'http://example.org/StructureDefinition/cholesterol-fixed-high',
+      name: 'CholesterolFixedHigh',
+      status: 'active',
+      kind: 'resource',
+      abstract: false,
+      type: 'Observation',
+      snapshot: {
+        element: [
+          {
+            id: 'Observation.referenceRange.high',
+            path: 'Observation.referenceRange.high',
+            fixedQuantity: {
+              value: 4.5,
+              unit: 'mmol/L',
+              system: 'http://unitsofmeasure.org',
+              code: 'mmol/L',
+            },
+          },
+        ],
+      },
+    };
+
+    const issues = deepProfileValidator.validate({
+      resource: {
+        resourceType: 'Observation',
+        referenceRange: [
+          {
+            high: {
+              value: 5.0,
+              unit: 'mg/dL',
+              system: 'http://example.org/units',
+              code: 'mg/dL',
+            },
+          },
+        ],
+      },
+      resourceType: 'Observation',
+      structureDef: profile,
+    });
+
+    const fixedIssues = issues.filter(issue => issue.code === 'profile-fixed-value-mismatch');
+    expect(fixedIssues.map(issue => issue.path)).toEqual([
+      'Observation.referenceRange[0].high.value',
+      'Observation.referenceRange[0].high.unit',
+      'Observation.referenceRange[0].high.system',
+      'Observation.referenceRange[0].high.code',
+    ]);
+  });
 });

@@ -1,25 +1,29 @@
 import { buildJsonSourceMap, visitJsonNumberTokens } from '../core/json-source-map.js';
 import type { FhirInputLimits, FhirInputLocation, ParsedFhirInput } from './fhir-input-types.js';
 import { recordNumberSource } from './number-source.js';
+import { recordResourceRawFormat } from './raw-format.js';
 
 type JsonReviverContext = { source?: string };
 const hasJsonReviverSource = JSON.parse('0', (_key, _value, context?: JsonReviverContext) => context?.source) === '0';
 
 export function parseJsonWithNumberSources(source: string): unknown {
+  let parsed: unknown;
   if (!hasJsonReviverSource) {
     // Node 20 does not pass source text to the reviver.
-    const parsed: unknown = JSON.parse(source);
+    parsed = JSON.parse(source);
     visitJsonNumberTokens(source, parsed, recordNumberSource);
-    return parsed;
+  } else {
+    parsed = JSON.parse(source, function (
+      this: object, key: string, value: unknown, context?: JsonReviverContext,
+    ): unknown {
+      if (typeof value === 'number' && typeof context?.source === 'string') {
+        recordNumberSource(this, key, context.source, value);
+      }
+      return value;
+    });
   }
-  return JSON.parse(source, function (
-    this: object, key: string, value: unknown, context?: JsonReviverContext,
-  ): unknown {
-    if (typeof value === 'number' && typeof context?.source === 'string') {
-      recordNumberSource(this, key, context.source, value);
-    }
-    return value;
-  });
+  recordResourceRawFormat(parsed, 'json');
+  return parsed;
 }
 
 /** Keep raw JSON number tokens while exposing ordinary FHIR JSON numbers. */

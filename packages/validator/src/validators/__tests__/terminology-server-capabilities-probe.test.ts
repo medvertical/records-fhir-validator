@@ -202,7 +202,7 @@ describe('terminology-server-capabilities-probe', () => {
       undefined,
       'R4',
     );
-    expect(loincOverride).toEqual({ url: serverUrl, auth: undefined });
+    expect(loincOverride).toEqual({ url: serverUrl, auth: undefined, isGenericRoute: true });
   });
 
   it('detects CapabilityStatement rest[mode=server].interaction[code=batch] and honors negative caching', async () => {

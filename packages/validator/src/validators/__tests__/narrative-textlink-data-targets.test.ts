@@ -35,4 +35,85 @@ describe('Narrative textLink target identity and unavailable context', () => {
       }
     });
   }
+
+  it('reports duplicate textLink targets across Bundle.entry.id and resource elements, plus invalid selector root types', () => {
+    const composition = {
+      resourceType: 'Composition',
+      id: 'comp-1',
+      text: {
+        status: 'generated',
+        div: '<div xmlns="http://www.w3.org/1999/xhtml"><span id="AAA">James</span><span id="AAAX">Judge</span></div>',
+        extension: [
+          {
+            url: 'http://hl7.org/fhir/StructureDefinition/textLink',
+            extension: [
+              { url: 'htmlid', valueString: 'AAA' },
+              { url: 'data', valueUri: 'Patient/AAA#AAA' },
+            ],
+          },
+          {
+            url: 'http://hl7.org/fhir/StructureDefinition/textLink',
+            extension: [
+              { url: 'htmlid', valueString: 'AAAX' },
+              { url: 'data', valueUri: 'https://example.org/fhir/Patient/AAA' },
+              { url: 'selector', valueString: 'Practitioner.name.given' },
+            ],
+          },
+        ],
+      },
+    };
+    const bundle = {
+      resourceType: 'Bundle',
+      type: 'document',
+      entry: [
+        { fullUrl: 'https://example.org/fhir/Composition/comp-1', resource: composition },
+        {
+          id: 'AAA',
+          fullUrl: 'https://example.org/fhir/Patient/AAA',
+          resource: { resourceType: 'Patient', id: 'AAA' },
+        },
+      ],
+    };
+
+    const issues = new NarrativeValidator()
+      .validateNarrative(composition, 'Composition', bundle)
+      .filter(issue => issue.code?.startsWith('narrative-textlink-'));
+
+    expect(issues.map(issue => ({ code: issue.code, severity: issue.severity }))).toEqual([
+      { code: 'narrative-textlink-target-multiple', severity: 'error' },
+      { code: 'narrative-textlink-selector-invalid', severity: 'error' },
+    ]);
+  });
+
+  it('also emits structural-internal-uri-unresolved at the child valueUri path when a #fragment target is missing', () => {
+    const composition = {
+      resourceType: 'Composition',
+      id: 'comp-missing-fragment',
+      text: {
+        status: 'generated',
+        div: '<div xmlns="http://www.w3.org/1999/xhtml"><span id="h1">Text</span></div>',
+        extension: [
+          {
+            url: 'http://hl7.org/fhir/StructureDefinition/textLink',
+            extension: [
+              { url: 'htmlid', valueString: 'h1' },
+              { url: 'data', valueUri: '#AAA1234XJ' },
+            ],
+          },
+        ],
+      },
+    };
+
+    const issues = new NarrativeValidator().validateNarrative(composition, 'Composition');
+    expect(issues).toContainEqual(expect.objectContaining({
+      code: 'narrative-textlink-target-not-found',
+      severity: 'error',
+      path: 'Composition.text',
+    }));
+    expect(issues).toContainEqual(expect.objectContaining({
+      code: 'structural-internal-uri-unresolved',
+      severity: 'error',
+      path: 'Composition.text.extension[0].extension[1].valueUri',
+    }));
+  });
 });

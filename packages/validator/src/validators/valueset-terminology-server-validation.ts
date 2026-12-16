@@ -7,7 +7,10 @@ import type { ValueSetPackageLoader } from './valueset-package-loader.js';
 import type {
   CodeBindingOutcome,
   TerminologyServerOverride,
+  ValueSet,
 } from './valueset-types.js';
+import { codeSystemCanonicalsEquivalent } from './code-system-canonical-aliases.js';
+import { isVerifiedCodeSystemResult } from './code-system-validation-evidence.js';
 import { loadInlineValueSet } from './valueset-inline-definition.js';
 
 type ValidateCodeViaTerminologyServerOptions = {
@@ -54,6 +57,91 @@ function recordProbedKey(probed: Set<string>, key: string): void {
   probed.add(key);
 }
 
+function resolveWholeCodeSystemInclude(
+  valueSet: ValueSet | undefined,
+  system: string | undefined,
+  requestedCodeSystemVersion: string | undefined,
+): { system: string; version?: string } | undefined {
+  if (!valueSet || !system || !valueSet.compose || valueSet.expansion?.contains?.length) return undefined;
+  const withContained = valueSet as ValueSet & { contained?: unknown[] };
+  if (withContained.contained?.length || valueSet.compose.exclude?.length) return undefined;
+  const includes = valueSet.compose.include ?? [];
+  if (includes.length === 0) return undefined;
+  const [canonicalSystem, pipedSystemVersion] = system.split('|');
+  if (!canonicalSystem) return undefined;
+  const callerVersion = requestedCodeSystemVersion ?? (pipedSystemVersion || undefined);
+  const explicitVersions = new Set<string>();
+  let hasUnversioned = false;
+  for (const entry of includes) {
+    if (
+      !entry.system ||
+      !codeSystemCanonicalsEquivalent(entry.system, canonicalSystem) ||
+      entry.concept?.length ||
+      entry.filter?.length ||
+      entry.valueSet?.length
+    ) {
+      return undefined;
+    }
+    const rawVersion = entry.version ?? (entry.system.split('|')[1] || undefined);
+    const entryVersion = rawVersion === '*' ? undefined : rawVersion;
+    if (entryVersion) explicitVersions.add(entryVersion);
+    else hasUnversioned = true;
+  }
+  if (explicitVersions.size > 1 || (explicitVersions.size === 1 && hasUnversioned)) return undefined;
+  const composeVersion = [...explicitVersions][0];
+  if (callerVersion && composeVersion && callerVersion !== composeVersion) return undefined;
+  const effectiveVersion = callerVersion ?? composeVersion;
+  return { system: canonicalSystem, ...(effectiveVersion ? { version: effectiveVersion } : {}) };
+}
+
+async function fallbackToWholeCodeSystem(
+  apiClient: TerminologyApiClient,
+  code: string,
+  wholeSystem: { system: string; version?: string } | undefined,
+  bindingStrength: BindingStrength | undefined,
+  candidate: TerminologyServerOverride | undefined,
+  byInline: RemoteValueSetValidationResult,
+): Promise<RemoteValueSetValidationResult> {
+  if (
+    byInline.outcome !== 'unverified' ||
+    !wholeSystem ||
+    typeof apiClient.validateCodeInCodeSystem !== 'function' ||
+    byInline.reason === 'delegation-disabled' ||
+    byInline.reason === 'no-server'
+  ) {
+    return byInline;
+  }
+  const csResult = await apiClient.validateCodeInCodeSystem(
+    code,
+    wholeSystem.system,
+    undefined,
+    candidate,
+    wholeSystem.version,
+  );
+  const serverUrl = candidate?.url ?? byInline.serverUrl;
+  if (csResult.valid && isVerifiedCodeSystemResult(csResult) && csResult.reason === undefined) {
+    return {
+      accepted: true,
+      outcome: 'valid',
+      ...(serverUrl ? { serverUrl } : {}),
+      ...(wholeSystem.version ? { requestedCodeSystemVersion: wholeSystem.version } : {}),
+      ...(csResult.codeSystemVersion ? { codeSystemVersion: csResult.codeSystemVersion } : {}),
+      codeSystemUrl: wholeSystem.system,
+    };
+  }
+  if (!csResult.valid && csResult.reason === 'code-unknown' && !csResult.incompleteCodeSystem) {
+    return {
+      accepted: bindingStrength !== 'required',
+      outcome: 'invalid',
+      ...(serverUrl ? { serverUrl } : {}),
+      ...(wholeSystem.version ? { requestedCodeSystemVersion: wholeSystem.version } : {}),
+      ...(csResult.codeSystemVersion ? { codeSystemVersion: csResult.codeSystemVersion } : {}),
+      codeSystemUrl: wholeSystem.system,
+    };
+  }
+  return csResult.reason === 'server-failure' ? { ...byInline, reason: 'server-failure' } : byInline;
+}
+
 export async function validateCodeViaTerminologyServerResult({
   apiClient,
   packageLoader,
@@ -78,6 +166,7 @@ export async function validateCodeViaTerminologyServerResult({
   }
   const resolvedCanonical = valueSet?.version && !valueSetUrl.includes('|')
     ? `${valueSetUrl}|${valueSet.version}` : valueSetUrl;
+  const wholeSystem = resolveWholeCodeSystemInclude(valueSet, system, codeSystemVersion);
   const probeState = getProbeState(apiClient);
   const runServerAttempt = async (
     candidate: TerminologyServerOverride | undefined,
@@ -91,7 +180,16 @@ export async function validateCodeViaTerminologyServerResult({
       codeSystemVersion,
     );
     if (byCanonical.outcome !== 'unverified' || !valueSet) return byCanonical;
-    return apiClient.validateCodeAttempt(code, system, resolvedCanonical, bindingStrength, candidate, codeSystemVersion, valueSet);
+    const byInline = await apiClient.validateCodeAttempt(
+      code,
+      system,
+      resolvedCanonical,
+      bindingStrength,
+      candidate,
+      codeSystemVersion,
+      valueSet,
+    );
+    return fallbackToWholeCodeSystem(apiClient, code, wholeSystem, bindingStrength, candidate, byInline);
   };
   const validateOnServer = async (
     candidate: TerminologyServerOverride | undefined,

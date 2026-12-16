@@ -14,6 +14,10 @@ import { createValidationIssue } from '../issues/index.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createSliceDefinitionMatcher } from './constraint-slice-targets.js';
 import {
+  extractAllowedAggregationModes,
+  validateReferenceAggregation,
+} from './reference-aggregation-validator.js';
+import {
   extractResourceTypeFromCanonical,
   extractTargetTypeFromReference,
   isAbsoluteUri,
@@ -42,6 +46,7 @@ export interface ProfiledTargetHit {
 interface AllowedTargetRule {
   element: ElementDefinition;
   allowed: Set<string> | null;
+  allowedAggregation: Set<string> | null;
 }
 
 interface ReferenceHit {
@@ -62,13 +67,15 @@ export class ReferenceTargetValidator {
     structureDef: StructureDefinition,
     resolveReference?: ReferenceResolver,
     targetProfileTypeResolver?: TargetProfileTypeResolver,
+    enclosingBundle?: Record<string, unknown>,
+    enforceAggregationOutsideBundles = true,
   ): ValidationIssue[] {
     if (!isRecord(resource)) return [];
     const elements = getSnapshotElements(structureDef);
     if (elements.length === 0) return [];
 
     const rules = buildAllowedTargetRules(elements, this.profileTypeResolver, targetProfileTypeResolver);
-    const matchesSlice = rules.some(rule => rule.allowed !== null && rule.allowed.size > 0)
+    const matchesSlice = rules.some(rule => (rule.allowed !== null && rule.allowed.size > 0) || rule.allowedAggregation !== null)
       ? createSliceDefinitionMatcher(elements)
       : undefined;
 
@@ -77,10 +84,24 @@ export class ReferenceTargetValidator {
       ? resource.resourceType
       : 'Unknown';
 
-    for (const { element, allowed } of rules) {
-      if (allowed === null || allowed.size === 0) continue;
+    for (const { element, allowed, allowedAggregation } of rules) {
+      const hasTargetTypeRule = allowed !== null && allowed.size > 0;
+      if (!hasTargetTypeRule && allowedAggregation === null) continue;
 
       for (const hit of collectReferenceHits(resource, element, matchesSlice)) {
+        if (allowedAggregation !== null) {
+          const aggregationIssue = validateReferenceAggregation({
+            reference: hit.reference,
+            path: hit.path,
+            resourceType,
+            profileUrl: structureDef.url,
+            allowedModes: allowedAggregation,
+            enclosingBundle,
+            enforceOutsideBundles: enforceAggregationOutsideBundles,
+          });
+          if (aggregationIssue) issues.push(aggregationIssue);
+        }
+        if (!hasTargetTypeRule) continue;
         const targetType = extractTargetTypeFromReference(hit.reference) ??
           resolveTargetTypeViaResolver(hit.reference, resolveReference) ??
           resolveContainedTargetType(hit.reference, resource);
@@ -165,7 +186,7 @@ export class ReferenceTargetValidator {
     const urls = new Set<string>();
     for (const element of getSnapshotElements(structureDef)) {
       for (const canonical of getReferenceTypes(element).flatMap(getTargetProfiles)) {
-        if (isProfiledCanonical(canonical) && !this.profileTypeResolver?.(canonical.split('|')[0])) urls.add(canonical);
+        if (!canonical.startsWith('#') && isProfiledCanonical(canonical) && !this.profileTypeResolver?.(canonical.split('|')[0])) urls.add(canonical);
       }
     }
     return [...urls];
@@ -243,7 +264,11 @@ function buildAllowedTargetRules(
       if (unrestricted) break;
     }
 
-    rules.push({ element, allowed: unrestricted ? null : allowed });
+    rules.push({
+      element,
+      allowed: unrestricted ? null : allowed,
+      allowedAggregation: extractAllowedAggregationModes(referenceTypes),
+    });
   }
 
   return rules;
@@ -301,7 +326,7 @@ function deduplicateIssues(issues: ValidationIssue[]): ValidationIssue[] {
     const allowed = Array.isArray(details.allowedTargets)
       ? details.allowedTargets.join('|')
       : '';
-    const key = `${issue.path}|${details.actualTarget ?? ''}|${details.declaredTargetType ?? ''}|${allowed}`;
+    const key = `${issue.code ?? ''}|${issue.path}|${details.actualTarget ?? ''}|${details.declaredTargetType ?? ''}|${allowed}|${details.actualAggregation ?? ''}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;

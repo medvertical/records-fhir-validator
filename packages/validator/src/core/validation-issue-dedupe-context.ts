@@ -34,6 +34,7 @@ import {
 } from './validation-issue-dedupe-utils.js';
 import {
   getEffectiveRuleId,
+  getExtensionNotFoundKey,
   getSpecificConstraintKey,
   isInvariantSpecificConstraintIssue,
   isSpecificNameInvariantIssue,
@@ -70,6 +71,8 @@ export interface DedupeContext {
   bundleRequestMissingUrlPaths: Set<string>;
   bundleCrossEntryReferenceKeys: Set<string>;
   terminologyMissingSystemPaths: Set<string>;
+  terminologyWarningMissingSystemPaths: Set<string>;
+  terminologyMissingCodePaths: Set<string>;
   specificRequiredElementPaths: Set<string>;
   structuralDateTimeMissingTimezonePaths: Set<string>;
   specificCanonicalInvalidPaths: Set<string>;
@@ -77,6 +80,7 @@ export interface DedupeContext {
   questionnaireQue1Paths: Set<string>;
   questionnaireAnswerOptionDisallowedPaths: Set<string>;
   sliceSpecificMustSupportPaths: Set<string>;
+  extensionNotFoundKeys: Set<string>;
   preferredInvalidUriIssues: Map<string, ValidationIssue>;
   preferredDisplayMismatchIssues: Map<string, ValidationIssue>;
   preferredTerminologyCodeInvalidIssues: Map<string, ValidationIssue>;
@@ -127,6 +131,8 @@ function createDedupeContext(issues: ValidationIssue[]): DedupeContext {
     bundleRequestMissingUrlPaths: new Set(),
     bundleCrossEntryReferenceKeys: new Set(),
     terminologyMissingSystemPaths: new Set(),
+    terminologyWarningMissingSystemPaths: new Set(),
+    terminologyMissingCodePaths: new Set(),
     specificRequiredElementPaths: new Set(),
     structuralDateTimeMissingTimezonePaths: new Set(),
     specificCanonicalInvalidPaths: new Set(),
@@ -134,6 +140,7 @@ function createDedupeContext(issues: ValidationIssue[]): DedupeContext {
     questionnaireQue1Paths: new Set(),
     questionnaireAnswerOptionDisallowedPaths: new Set(),
     sliceSpecificMustSupportPaths: new Set(),
+    extensionNotFoundKeys: new Set(),
     preferredInvalidUriIssues: new Map(),
     preferredDisplayMismatchIssues: new Map(),
     preferredTerminologyCodeInvalidIssues: new Map(),
@@ -271,7 +278,14 @@ function indexReferenceAndProfileIssues(context: DedupeContext, issue: Validatio
     if (key) context.bundleCrossEntryReferenceKeys.add(key);
   }
   if (issue.aspect === 'terminology' && issue.code === 'terminology-coding-missing-system') {
-    context.terminologyMissingSystemPaths.add(normalizeIssuePathForDedupe(issue));
+    const path = normalizeIssuePathForDedupe(issue);
+    context.terminologyMissingSystemPaths.add(path);
+    if (issue.severity === 'warning' || issue.severity === 'error') {
+      context.terminologyWarningMissingSystemPaths.add(path);
+    }
+  }
+  if (issue.code === 'terminology-coding-missing-code') {
+    context.terminologyMissingCodePaths.add(normalizeRequiredElementPath(issue));
   }
   if (isSpecificRequiredElementMissingIssue(issue)) {
     const path = normalizeRequiredElementPath(issue);
@@ -294,5 +308,9 @@ function indexReferenceAndProfileIssues(context: DedupeContext, issue: Validatio
   if (answerOptionPath) context.questionnaireAnswerOptionDisallowedPaths.add(answerOptionPath);
   if (isSliceSpecificMustSupportIssue(issue)) {
     context.sliceSpecificMustSupportPaths.add(getScopedMustSupportPath(issue));
+  }
+  const extensionNotFoundKey = getExtensionNotFoundKey(issue);
+  if (extensionNotFoundKey) {
+    context.extensionNotFoundKeys.add(extensionNotFoundKey);
   }
 }

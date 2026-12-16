@@ -39,6 +39,7 @@ describe('mapToHl7IssueType', () => {
     expect(mapToHl7IssueType('structural-invalid-id')).toBe('invalid');
     expect(mapToHl7IssueType('structural-empty-array')).toBe('invalid');
     expect(mapToHl7IssueType('structural-contained-id-missing')).toBe('invalid');
+    expect(mapToHl7IssueType('structural-additional-resource-definition-invalid')).toBe('invalid');
     expect(mapToHl7IssueType('string-whitespace-only')).toBe('invalid');
     expect(mapToHl7IssueType('bundle-link-relation-duplicate')).toBe('invalid');
     expect(mapToHl7IssueType('structural-other-thing')).toBe('structure');
@@ -47,8 +48,19 @@ describe('mapToHl7IssueType', () => {
   it('maps profile codes to correct HL7 types', () => {
     expect(mapToHl7IssueType('constraint-violation-que-1b')).toBe('invariant');
     expect(mapToHl7IssueType('profile-constraint-violation')).toBe('invariant');
+    expect(mapToHl7IssueType('profile-slice-fixed-value-mismatch')).toBe('invalid');
+    expect(mapToHl7IssueType('profile-slice-ambiguous-match')).toBe('invalid');
+    expect(mapToHl7IssueType('profile-slice-pattern-mismatch')).toBe('value');
+    expect(mapToHl7IssueType('profile-min-value-duration-violation')).toBe('invalid');
+    expect(mapToHl7IssueType('profile-max-value-duration-violation')).toBe('invalid');
+    expect(mapToHl7IssueType('ele-1-violation')).toBe('invariant');
+    expect(mapToHl7IssueType('cmp-1-violation')).toBe('invariant');
+    expect(mapToHl7IssueType('cmp-2-violation')).toBe('invariant');
     expect(mapToHl7IssueType('profile-slice-matching')).toBe('structure');
+    expect(mapToHl7IssueType('narrative-missing-div')).toBe('structure');
+    expect(mapToHl7IssueType('structural-xml-element-empty')).toBe('invalid');
     expect(mapToHl7IssueType('profile-extension-missing')).toBe('extension');
+    expect(mapToHl7IssueType('profile-extension-url-not-absolute')).toBe('invalid');
     expect(mapToHl7IssueType('profile-extension-context-wrong')).toBe('structure');
     expect(mapToHl7IssueType('profile-not-found')).toBe('structure');
     expect(mapToHl7IssueType('profile-not-resolved')).toBe('structure');
@@ -66,6 +78,7 @@ describe('mapToHl7IssueType', () => {
 
   it('maps unresolvable CodeSystem diagnostics to not-found', () => {
     expect(mapToHl7IssueType('terminology-codesystem-unresolvable')).toBe('not-found');
+    expect(mapToHl7IssueType('terminology-ucum-annotation')).toBe('business-rule');
   });
 
   it('maps reference codes to correct HL7 types', () => {
@@ -78,6 +91,7 @@ describe('mapToHl7IssueType', () => {
     expect(mapToHl7IssueType('reference-unresolved')).toBe('not-found');
     expect(mapToHl7IssueType('reference-recursive-timeout')).toBe('timeout');
     expect(mapToHl7IssueType('reference-bundle-entry')).toBe('structure');
+    expect(mapToHl7IssueType('reference-syntax-suspicious')).toBe('structure');
     expect(mapToHl7IssueType('reference-other')).toBe('invalid');
   });
 
@@ -94,6 +108,7 @@ describe('mapToHl7IssueType', () => {
   });
 
   it('maps invariant codes', () => {
+    expect(mapToHl7IssueType('dom-6')).toBe('invariant');
     expect(mapToHl7IssueType('invariant-dom-6')).toBe('invariant');
   });
 

@@ -28,11 +28,11 @@ const KNOWN_CODE_SYSTEM_URL_PATTERNS: readonly RegExp[] = [
   /^http:\/\/hl7\.org\/fhir\//,
   /^http:\/\/terminology\.hl7\.org\//,
   /^http:\/\/loinc\.org\/?$/,
-  /^https?:\/\/snomed\.info\/sct/,
+  /^https?:\/\/snomed\.info\/sct\/?$/,
   /^http:\/\/unitsofmeasure\.org\/?$/,
   /^http:\/\/www\.nlm\.nih\.gov\/research\/umls\/rxnorm/,
   /^urn:oid:/,
-  /^urn:iso:/,
+  /^urn:iso:std:iso:(?:3166(?::-2)?|4217|639(?:-[123])?|11073:10101)(?:$|:)/,
   /^urn:ietf:/,
   /^urn:uuid:/,
   /^http:\/\/hl7\.org\/fhir\/sid\/icd/,
@@ -51,13 +51,12 @@ const KNOWN_CODE_SYSTEM_URL_PATTERNS: readonly RegExp[] = [
   /^http:\/\/fdasis\.nlm\.nih\.gov/,
   /^http:\/\/ncimeta\.nci\.nih\.gov/,
   /^http:\/\/varnomen\.hgvs\.org/,
-  /^http:\/\/www\.genenames\.org/,
   /^http:\/\/clinicaltrials\.gov/,
   /^http:\/\/www\.ada\.org\/snodent/,
   /^http:\/\/cts2\.nlm\.nih\.gov/,
   /^http:\/\/standardterms\.edqm\.eu\/?$/,
   /^http:\/\/fhir\.nl\//,
-  /^http:\/\/fhir\.ch\//,
+  /^http:\/\/fhir\.ch\/(?!ig\/local(?:\/|$))/,
   /^https:\/\/fhir\.hl7\.org\.uk\//,
   /^https:\/\/hl7chile\.cl\/fhir\//,
   /^https?:\/\/fhir\.ee\//,
@@ -68,8 +67,26 @@ const KNOWN_CODE_SYSTEM_URL_PATTERNS: readonly RegExp[] = [
   /^http:\/\/fhir\.synapxe\.sg\/CodeSystem\//,
 ];
 
+const LOINC_VERSION_PATTERN = /^\d+\.\d+(?:\.\d+)?$/;
+
+export function isInvalidKnownCodeSystemVersion(
+  systemUrl: string,
+  codeSystemVersion: string | undefined,
+): boolean {
+  if (typeof codeSystemVersion !== 'string') return false;
+  const trimmed = codeSystemVersion.trim();
+  if (!trimmed) return false;
+  return (systemUrl === 'http://loinc.org' || systemUrl === 'http://loinc.org/')
+    && !LOINC_VERSION_PATTERN.test(trimmed);
+}
+
+const SYNTHETIC_TEST_CODE_SYSTEM_PATTERN = /^http:\/\/hl7\.org\/fhir\/test\//;
+
 export function validateCodeSystemUrl(systemUrl: string): { valid: boolean; message?: string } {
-  if (KNOWN_CODE_SYSTEM_URL_PATTERNS.some(pattern => pattern.test(systemUrl))) {
+  if (
+    !SYNTHETIC_TEST_CODE_SYSTEM_PATTERN.test(systemUrl)
+    && KNOWN_CODE_SYSTEM_URL_PATTERNS.some(pattern => pattern.test(systemUrl))
+  ) {
     return { valid: true };
   }
 

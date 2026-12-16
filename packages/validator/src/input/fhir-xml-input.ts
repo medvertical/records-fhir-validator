@@ -1,5 +1,6 @@
 import { SaxesParser } from 'saxes';
 import type { FhirInputDiagnostic, FhirInputLimits, ParsedFhirInput } from './fhir-input-types.js';
+import { recordResourceRawFormat } from './raw-format.js';
 import {
   convertFhirXmlRoot,
   createXmlNode,
@@ -9,6 +10,7 @@ import {
 } from './fhir-xml-node-converter.js';
 
 const XMLNS_NAMESPACE = 'http://www.w3.org/2000/xmlns/';
+const XSI_NAMESPACE = 'http://www.w3.org/2001/XMLSchema-instance';
 
 export interface FhirXmlParseOptions {
   /**
@@ -35,6 +37,15 @@ export function parseFhirXml(
   if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(source)) {
     throw new Error('FHIR XML DTD and entity declarations are not allowed');
   }
+  const withoutBom = source.replace(/^\uFEFF/, '');
+  const xmlDeclMatch = withoutBom.match(/^<\?xml\b([^?]*)\?>/);
+  if (xmlDeclMatch) {
+    const encodingMatch = xmlDeclMatch[1].match(/\bencoding\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+    const declaredEncoding = encodingMatch?.[1] ?? encodingMatch?.[2];
+    if (declaredEncoding !== undefined && declaredEncoding.toLowerCase() !== 'utf-8') {
+      throw new Error(`The XML encoding is invalid (must be UTF-8, not '${declaredEncoding}')`);
+    }
+  }
 
   const maxDepth = positiveLimit(limits.maxDepth, DEFAULT_MAX_DEPTH);
   const maxNodes = positiveLimit(limits.maxNodes, DEFAULT_MAX_NODES);
@@ -56,7 +67,7 @@ export function parseFhirXml(
     }
     if (tag.uri === FHIR_XML_NAMESPACE) {
       const foreignAttribute = Object.values(tag.attributes).find((attribute) =>
-        attribute.uri !== '' && attribute.uri !== XMLNS_NAMESPACE,
+        attribute.uri !== '' && attribute.uri !== XMLNS_NAMESPACE && attribute.uri !== XSI_NAMESPACE,
       );
       if (foreignAttribute) {
         throw new Error(`FHIR XML contains unsupported attribute namespace: ${foreignAttribute.uri}`);
@@ -88,7 +99,7 @@ export function parseFhirXml(
   });
 
   try {
-    parser.write(source.replace(/^\uFEFF/, '')).close();
+    parser.write(withoutBom).close();
   } catch (error) {
     throw error instanceof Error ? error : new Error(String(error));
   }
@@ -101,6 +112,7 @@ export function parseFhirXml(
   const sourceMap: ParsedFhirInput['sourceMap'] = {};
   const diagnostics: FhirInputDiagnostic[] = [];
   const resource = convertFhirXmlRoot(root, sourceMap, options.fhirVersion, diagnostics);
+  recordResourceRawFormat(resource, 'xml');
   return {
     format: 'xml',
     resources: [resource],

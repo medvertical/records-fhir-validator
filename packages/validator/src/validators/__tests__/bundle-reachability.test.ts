@@ -168,4 +168,61 @@ describe('validateBundleReachability', () => {
       ]);
     });
   });
+
+  it('marks an in-bundle document stylesheet Binary reachable from Bundle.link', () => {
+    const issues = validateBundleReachability({
+      resourceType: 'Bundle',
+      type: 'document',
+      link: [
+        { relation: 'stylesheet', url: 'Binary/css' },
+      ],
+      entry: [
+        {
+          fullUrl: 'http://hl7.org/fhir/test/Composition/test-css-document',
+          resource: { resourceType: 'Composition', id: 'test-document-good' },
+        },
+        {
+          fullUrl: 'http://hl7.org/fhir/test/Binary/css',
+          resource: { resourceType: 'Binary', id: 'css' },
+        },
+        {
+          fullUrl: 'http://hl7.org/fhir/test/Binary/orphan',
+          resource: { resourceType: 'Binary', id: 'orphan' },
+        },
+      ],
+    }, 'document');
+
+    expect(issues).toEqual([
+      expect.objectContaining({
+        code: 'bundle-entry-not-reachable',
+        path: 'Bundle.entry[2]',
+        severity: 'error',
+      }),
+    ]);
+  });
+
+  it('does not treat relative references from an id-less entry with RESTful fullUrl as reaching target entries', () => {
+    const issues = validateBundleReachability({
+      resourceType: 'Bundle',
+      type: 'document',
+      entry: [
+        {
+          fullUrl: 'http://zrbj.eu/x/Composition/666',
+          resource: { resourceType: 'Composition', author: [{ reference: 'Organization/666' }] },
+        },
+        {
+          fullUrl: 'http://zrbj.eu/x/Organization/666',
+          resource: { resourceType: 'Organization', id: '666' },
+        },
+      ],
+    }, 'document');
+
+    expect(issues).toEqual([
+      expect.objectContaining({
+        code: 'bundle-entry-not-reachable',
+        path: 'Bundle.entry[1]',
+        severity: 'error',
+      }),
+    ]);
+  });
 });

@@ -4,7 +4,7 @@ import { getValidationTargets, type ValidationTarget } from '../business-rules/e
 import { isRecord, resourceTypeOf } from '../core/fhir-resource.js';
 import { resolveFhirSegmentValue } from '../core/fhir-primitive-sidecar.js';
 import { createSliceDefinitionMatcher } from './constraint-slice-targets.js';
-import { checkExtensionPathCardinality } from './extension-cardinality-rules.js';
+import { checkExtensionPathCardinality, mergeSameUrlExtensionCardinality } from './extension-cardinality-rules.js';
 import { normalizeExtensionUrlForMatching } from './extension-definition-extractor.js';
 import type { ExtensionDefinition } from './extension-types.js';
 
@@ -54,8 +54,17 @@ export function checkSliceScopedExtensionCardinality(
   const matchesSlice = createSliceDefinitionMatcher(elements);
   const issues: ValidationIssue[] = [];
 
+  const grouped = new Map<string, { url: string; ancestors: ElementDefinition[]; defs: ExtensionDefinition[] }>();
   for (const [url, definition] of definitions) {
     const ancestors = getParentSliceAncestors(definition, elements);
+    const scopeKey = `${url}|${ancestors.map(a => a.id ?? '').join('>')}`;
+    const bucket = grouped.get(scopeKey) ?? { url, ancestors, defs: [] };
+    bucket.defs.push(definition);
+    grouped.set(scopeKey, bucket);
+  }
+
+  for (const { url, ancestors, defs } of grouped.values()) {
+    const merged = mergeSameUrlExtensionCardinality(defs);
     for (const parentTarget of parentTargets) {
       if (!isRecord(parentTarget.value)) continue;
       if (!parentTargetMatchesAncestors(parentTarget, ancestors, matchesSlice, resource)) continue;
@@ -63,7 +72,7 @@ export function checkSliceScopedExtensionCardinality(
       const count = countExtensionsWithUrl(parentTarget.value, leafKey, url);
       issues.push(...checkExtensionPathCardinality(
         elementPath,
-        new Map([[url, definition]]),
+        new Map([[url, merged]]),
         new Map([[url, count]]),
         profileUrl,
         resourceTypeOf(resource, 'Unknown'),

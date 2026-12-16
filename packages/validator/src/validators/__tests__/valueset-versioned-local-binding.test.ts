@@ -112,4 +112,19 @@ describe('exact local CodeSystem versions in ValueSet bindings', () => {
     // Unversioned ValueSet lookup still stays unverified for unlisted codes.
     await expect(enumerated.resolve(url, '__not_in_valueset__')).resolves.toBe('unverified');
   });
+
+  it('rejects explicit versioned and multi-edition exclusions even without an exact local CodeSystem', async () => {
+    const excluded = harness(
+      [{ system }],
+      [
+        { system, version: '1.01', concept: [{ code: 'excluded-code' }] },
+        { system, version: '1.02', concept: [{ code: 'excluded-code' }] },
+      ],
+    );
+    excluded.loader.loadCodeSystem.mockResolvedValue(null);
+
+    await expect(resolveVersionedLocalBinding(excluded.loader, 'excluded-code', system, '1.02', url, 'R4')).resolves.toBe('invalid');
+    await expect(resolveVersionedLocalBinding(excluded.loader, 'excluded-code', system, '1.03', url, 'R4')).resolves.toBe('unverified');
+    await expect(resolveVersionedLocalBinding(excluded.loader, 'other-code', system, '1.02', url, 'R4')).resolves.toBe('unverified');
+  });
 });

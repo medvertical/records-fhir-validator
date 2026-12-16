@@ -10,6 +10,7 @@ import {
   isSafePackageId,
   isSafePackageVersion,
 } from '../package/package-artifact-policy.js';
+import { resolveDefaultBundledProfilesPath } from '../core/sd-loader-bundled-path.js';
 
 export interface StoredPackageArtifact {
   id: string;
@@ -126,19 +127,39 @@ export async function storePackageArchive(params: {
   }
 }
 
+const CORE_PACKAGE_BY_RELEASE: Record<'R4' | 'R5' | 'R6', { id: string; version: string }> = {
+  R4: { id: 'hl7.fhir.r4.core', version: '4.0.1' },
+  R5: { id: 'hl7.fhir.r5.core', version: '5.0.0' },
+  R6: { id: 'hl7.fhir.r6.core', version: '6.0.0-ballot4' },
+};
+
+async function linkIdempotentDir(targetDir: string, linkPath: string): Promise<void> {
+  try {
+    const existing = await fs.readlink(linkPath);
+    if (existing === targetDir) return;
+    await fs.rm(linkPath, { recursive: true, force: true });
+  } catch {
+    // Link absent; create below.
+  }
+  await fs.symlink(targetDir, linkPath, 'dir').catch(async (error: NodeJS.ErrnoException) => {
+    if (error.code !== 'EEXIST') throw error;
+  });
+}
+
 /**
  * Materialize an isolated FHIR package store view for a compiled pack:
  *   `<storeRoot>/views/<packId>-<viewKey>/<id>#<version> -> ../../by-sha256/<sha256>`
- *
- * Compatible with `StructureDefinitionLoader` (`packageCachePath`) and
- * `ValueSetValidator` (`terminologyPackageDirectories`) without duplicating bytes.
+ * Also links the single matching core FHIR package when available so core R4/R5/R6
+ * ValueSets remain resolvable without exposing unrelated bundled IGs.
  */
 export async function materializePackPackageView(params: {
   storeRoot: string;
   packId: string;
   packages: ReadonlyArray<{ id: string; version: string; sha256: string }>;
+  fhirVersion?: 'R4' | 'R5' | 'R6';
+  includeBundledCorePackage?: boolean;
 }): Promise<MaterializedPackView> {
-  const { storeRoot, packId, packages } = params;
+  const { storeRoot, packId, packages, fhirVersion = 'R4', includeBundledCorePackage = true } = params;
   if (!/^[a-z0-9][a-z0-9._-]*$/i.test(packId)) {
     throw new Error(`Unsafe packId '${packId}'`);
   }
@@ -163,15 +184,19 @@ export async function materializePackPackageView(params: {
       throw new Error(`Content-addressed package missing from store: ${pkg.id}#${pkg.version}@${pkg.sha256}`);
     }
     const linkPath = path.join(viewDir, `${pkg.id}#${pkg.version}`);
-    const relativeTarget = path.relative(viewDir, targetDir);
-    try {
-      const existing = await fs.readlink(linkPath);
-      if (existing === relativeTarget) continue;
-      await fs.rm(linkPath, { recursive: true, force: true });
-    } catch {
-      // Link absent; create below.
+    await linkIdempotentDir(path.relative(viewDir, targetDir), linkPath);
+  }
+
+  if (includeBundledCorePackage) {
+    const core = CORE_PACKAGE_BY_RELEASE[fhirVersion];
+    const alreadyPresent = normalized.some(pkg => pkg.id === core.id);
+    const bundledRoot = resolveDefaultBundledProfilesPath();
+    if (!alreadyPresent && bundledRoot) {
+      const coreDir = path.join(bundledRoot, `${core.id}#${core.version}`);
+      if (await directoryExists(path.join(coreDir, 'package'))) {
+        await linkIdempotentDir(coreDir, path.join(viewDir, `${core.id}#${core.version}`));
+      }
     }
-    await fs.symlink(relativeTarget, linkPath, 'dir');
   }
 
   return { viewKey, viewDir, packageCount: normalized.length };

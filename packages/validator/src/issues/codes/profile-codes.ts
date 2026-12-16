@@ -192,6 +192,16 @@ export const ProfileCodes = {
         severity: 'error',
         description: 'Slicing constraint violated',
     },
+    'profile-type-profile-choice-unmatched': {
+        aspect: 'profile',
+        severity: 'error',
+        description: 'Complex element does not conform to any allowed type.profile alternative',
+    },
+    'profile-type-profile-choice-multiple': {
+        aspect: 'profile',
+        severity: 'warning',
+        description: 'Complex element matches more than one allowed type.profile alternative',
+    },
     'profile-mustsupport-missing': {
         aspect: 'profile',
         severity: 'warning',

@@ -2,17 +2,22 @@ import { describe, expect, it, vi } from 'vitest';
 import { ValueSetValidator } from '../valueset-validator';
 import { parseCodeSystemValidationParameters } from '../terminology-code-system-result.js';
 
-function confirmed(fields: { display?: string; inactive?: boolean } = {}) {
+function createValidator(): ValueSetValidator {
+  return new ValueSetValidator(undefined, undefined, []);
+}
+
+function confirmed(fields: { display?: string; inactive?: boolean; codeSystemVersion?: string } = {}) {
   return parseCodeSystemValidationParameters({ resourceType: 'Parameters', parameter: [
     { name: 'result', valueBoolean: true },
     ...(fields.display ? [{ name: 'display', valueString: fields.display }] : []),
     ...(fields.inactive !== undefined ? [{ name: 'inactive', valueBoolean: fields.inactive }] : []),
+    ...(fields.codeSystemVersion ? [{ name: 'version', valueString: fields.codeSystemVersion }] : []),
   ] }, 'fixture-code', 'http://snomed.info/sct');
 }
 
 describe('ValueSetValidator CodeSystem display fallback', () => {
   it('suppresses a primary display mismatch when another enabled terminology server accepts the display', async () => {
-    const validator = new ValueSetValidator();
+    const validator = createValidator();
     validator.setResolutionConfig({
       strategy: 'server-first',
       serverUrl: 'https://primary.example/fhir',
@@ -73,7 +78,7 @@ describe('ValueSetValidator CodeSystem display fallback', () => {
   });
 
   it('does not use a fallback terminology server for another FHIR release', async () => {
-    const validator = new ValueSetValidator();
+    const validator = createValidator();
     validator.setResolutionConfig({
       strategy: 'server-first',
       serverUrl: 'https://primary-r5.example/fhir',
@@ -111,7 +116,7 @@ describe('ValueSetValidator CodeSystem display fallback', () => {
   });
 
   it('keeps SNOMED code-unknown results when an enabled preferred SNOMED server was used', async () => {
-    const validator = new ValueSetValidator();
+    const validator = createValidator();
     validator.setResolutionConfig({
       strategy: 'server-first',
       serverUrl: 'https://primary.example/fhir',
@@ -144,7 +149,7 @@ describe('ValueSetValidator CodeSystem display fallback', () => {
   });
 
   it('falls back from a generic server code-unknown result when another enabled server validates the code', async () => {
-    const validator = new ValueSetValidator();
+    const validator = createValidator();
     validator.setResolutionConfig({
       strategy: 'server-first',
       serverUrl: 'https://generic.example/fhir',
@@ -200,7 +205,7 @@ describe('ValueSetValidator CodeSystem display fallback', () => {
   });
 
   it('keeps preferred-server code-unknown results even when fallback servers are configured', async () => {
-    const validator = new ValueSetValidator();
+    const validator = createValidator();
     validator.setResolutionConfig({
       strategy: 'server-first',
       serverUrl: 'https://generic.example/fhir',
@@ -246,7 +251,7 @@ describe('ValueSetValidator CodeSystem display fallback', () => {
   });
 
   it('treats SNOMED code-unknown as unverifiable when no preferred SNOMED server is configured', async () => {
-    const validator = new ValueSetValidator();
+    const validator = createValidator();
     validator.setResolutionConfig({
       strategy: 'server-first',
       serverUrl: 'https://generic.example/fhir',
@@ -278,7 +283,7 @@ describe('ValueSetValidator CodeSystem display fallback', () => {
   });
 
   it('treats unknown LOINC answer-list codes as unverifiable when the server lacks answer lists', async () => {
-    const validator = new ValueSetValidator();
+    const validator = createValidator();
     validator.setResolutionConfig({
       strategy: 'server-first',
       serverUrl: 'https://loinc.example/fhir',
@@ -300,7 +305,7 @@ describe('ValueSetValidator CodeSystem display fallback', () => {
   });
 
   it('treats composite HGNC fusion notation as unverifiable by single-concept terminology servers', async () => {
-    const validator = new ValueSetValidator();
+    const validator = createValidator();
     validator.setResolutionConfig({
       strategy: 'server-first',
       serverUrl: 'https://hgnc.example/fhir',
@@ -323,7 +328,7 @@ describe('ValueSetValidator CodeSystem display fallback', () => {
   });
 
   it('suppresses CodeSystem display mismatches that differ only in case or whitespace', async () => {
-    const validator = new ValueSetValidator();
+    const validator = createValidator();
     validator.setResolutionConfig({
       strategy: 'server-first',
       serverUrl: 'https://primary.example/fhir',
@@ -359,7 +364,7 @@ describe('ValueSetValidator CodeSystem display fallback', () => {
   });
 
   it('keeps CodeSystem display mismatches when the display is a different clinical label', async () => {
-    const validator = new ValueSetValidator();
+    const validator = createValidator();
     validator.setResolutionConfig({
       strategy: 'server-first',
       serverUrl: 'https://primary.example/fhir',
@@ -396,7 +401,7 @@ describe('ValueSetValidator CodeSystem display fallback', () => {
   });
 
   it('suppresses primary inactive warnings when another enabled terminology server reports the code as active', async () => {
-    const validator = new ValueSetValidator();
+    const validator = createValidator();
     validator.setResolutionConfig({
       strategy: 'server-first',
       serverUrl: 'https://primary.example/fhir',
@@ -454,7 +459,7 @@ describe('ValueSetValidator CodeSystem display fallback', () => {
   });
 
   it('suppresses primary inactive warnings when another terminology server omits the inactive flag', async () => {
-    const validator = new ValueSetValidator();
+    const validator = createValidator();
     validator.setResolutionConfig({
       strategy: 'server-first',
       serverUrl: 'https://primary.example/fhir',
@@ -505,7 +510,7 @@ describe('ValueSetValidator CodeSystem display fallback', () => {
   });
 
   it('keeps inactive warnings when all terminology servers report the code as inactive', async () => {
-    const validator = new ValueSetValidator();
+    const validator = createValidator();
     validator.setResolutionConfig({
       strategy: 'server-first',
       serverUrl: 'https://primary.example/fhir',
@@ -550,6 +555,127 @@ describe('ValueSetValidator CodeSystem display fallback', () => {
     expect(result.valid).toBe(true);
     expect(result.inactive).toBe(true);
     expect(result.issues).toHaveLength(1);
+    expect(validateCodeInCodeSystem).toHaveBeenCalledTimes(2);
+  });
+
+  it('delegates to remote terminology servers when a non-imported local external CodeSystem rejects a code or display', async () => {
+    const validator = createValidator();
+    validator.setResolutionConfig({
+      strategy: 'server-first',
+      servers: [{
+        id: 'loinc',
+        url: 'https://loinc.example/fhir',
+        enabled: true,
+        fhirVersions: ['R4'],
+        preferredSystems: ['http://loinc.org'],
+      }],
+    });
+    const validateLocal = vi
+      .fn()
+      .mockResolvedValueOnce({
+        valid: false,
+        reason: 'code-unknown',
+        message: "Unknown code '105511-0' in CodeSystem 'http://loinc.org' version '3.1.0'",
+      })
+      .mockResolvedValueOnce({
+        valid: false,
+        reason: 'display-mismatch',
+        message: "Wrong Display Name 'Pathology' for http://loinc.org#LP7839-6. Valid display is 'PATH'",
+      });
+    (validator as any).codeSystems.validateLocal = validateLocal;
+    const validateCodeInCodeSystem = vi
+      .fn()
+      .mockResolvedValueOnce(confirmed({
+        display: 'Was consent given',
+        codeSystemVersion: '2.82',
+      }))
+      .mockResolvedValueOnce(confirmed({
+        display: 'Pathology',
+        codeSystemVersion: '2.82',
+      }));
+    (validator as any).apiClient.validateCodeInCodeSystem = validateCodeInCodeSystem;
+
+    const codeResult = await validator.validateCodeInCodeSystem('105511-0', 'http://loinc.org', 'Was consent given', 'R4');
+    expect(codeResult.valid).toBe(true);
+    expect(codeResult.display).toBe('Was consent given');
+
+    const displayResult = await validator.validateCodeInCodeSystem('LP7839-6', 'http://loinc.org', 'Pathology', 'R4');
+    expect(displayResult.valid).toBe(true);
+    expect(displayResult.display).toBe('Pathology');
+
+    expect(validateCodeInCodeSystem).toHaveBeenCalledTimes(2);
+    expect(validateCodeInCodeSystem).toHaveBeenNthCalledWith(
+      1,
+      '105511-0',
+      'http://loinc.org',
+      'Was consent given',
+      { url: 'https://loinc.example/fhir', auth: undefined },
+    );
+  });
+
+  it('keeps local rejection for verified imported external inventories without remote fallback', async () => {
+    const { verifiedCodeSystemResult } = await import('../code-system-validation-evidence');
+    const validator = createValidator();
+    validator.setResolutionConfig({
+      strategy: 'server-first',
+      serverUrl: 'https://loinc.example/fhir',
+    });
+    const verifiedLocal = verifiedCodeSystemResult({
+      valid: false,
+      reason: 'display-mismatch',
+      message: "Wrong Display Name 'Wrong' for http://loinc.org#105511-0. Valid display is 'Was consent given'",
+    });
+    (validator as any).codeSystems.validateLocal = vi.fn().mockResolvedValue(verifiedLocal);
+    const validateCodeInCodeSystem = vi.fn();
+    (validator as any).apiClient.validateCodeInCodeSystem = validateCodeInCodeSystem;
+
+    const result = await validator.validateCodeInCodeSystem('105511-0', 'http://loinc.org', 'Wrong', 'R4');
+    expect(result.valid).toBe(false);
+    expect(result.reason).toBe('display-mismatch');
+    expect(validateCodeInCodeSystem).not.toHaveBeenCalled();
+
+    // Server failure falls back to non-imported local result when remote is unavailable
+    (validator as any).codeSystems.validateLocal = vi.fn().mockResolvedValue({
+      valid: false,
+      reason: 'code-unknown',
+      message: 'unknown',
+    });
+    validateCodeInCodeSystem.mockResolvedValue({
+      valid: false,
+      reason: 'server-failure',
+      message: 'timeout',
+    });
+    const fallbackResult = await validator.validateCodeInCodeSystem('105511-0', 'http://loinc.org', undefined, 'R4');
+    expect(fallbackResult.valid).toBe(false);
+    expect(fallbackResult.reason).toBe('code-unknown');
+  });
+
+  it('does not short-circuit server-first validation on an unverified local external CodeSystem hit', async () => {
+    const validator = createValidator();
+    validator.setResolutionConfig({
+      strategy: 'server-first',
+      serverUrl: 'https://generic.example/fhir',
+      servers: [
+        { id: 'generic', url: 'https://generic.example/fhir', enabled: true, fhirVersions: ['R4'] },
+        { id: 'tx-r4', url: 'https://tx.fhir.org/r4', enabled: true, fhirVersions: ['R4'] },
+      ],
+    });
+    (validator as any).codeSystems.validateLocal = vi.fn().mockResolvedValue({
+      valid: true,
+      display: 'History and physical note',
+    });
+    const validateCodeInCodeSystem = vi
+      .fn()
+      .mockResolvedValueOnce({
+        valid: false,
+        reason: 'code-unknown',
+        message: "Unknown code '34117-2' in the CodeSystem 'http://loinc.org'",
+      })
+      .mockResolvedValueOnce(confirmed({ display: 'History and physical note' }));
+    (validator as any).apiClient.validateCodeInCodeSystem = validateCodeInCodeSystem;
+
+    const result = await validator.validateCodeInCodeSystem('34117-2', 'http://loinc.org', 'History and physical note', 'R4');
+    expect(result.valid).toBe(true);
     expect(validateCodeInCodeSystem).toHaveBeenCalledTimes(2);
   });
 });

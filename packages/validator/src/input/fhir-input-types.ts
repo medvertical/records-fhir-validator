@@ -10,7 +10,13 @@ export interface FhirInputLocation {
  * adapter has to say so while it still can.
  */
 export interface FhirInputDiagnostic {
-  code: 'xml-text-not-allowed' | 'xml-attribute-undefined' | 'xml-attribute-empty';
+  code:
+    | 'xml-text-not-allowed'
+    | 'xml-attribute-undefined'
+    | 'xml-attribute-empty'
+    | 'xml-element-undefined'
+    | 'xml-element-out-of-order'
+    | 'xml-element-empty';
   path: string;
   message: string;
   location?: FhirInputLocation;

@@ -1,6 +1,7 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../../issues/index.js';
 import { hasBareReferenceToContainer } from './structural-reference-traversal.js';
+import { extractNarrativeImageFragmentIds } from '../../validators/narrative-fragment-targets.js';
 
 type ObjectRecord = Record<string, unknown>;
 
@@ -191,7 +192,9 @@ export function validateContainedResourcesReferenced(resource: unknown, resource
     if (!isObjectRecord(obj)) return;
     for (const key of Object.keys(obj)) {
       const val = obj[key];
-      if (typeof val === 'string' && val.startsWith('#') && val.length > 1) {
+      if (key === 'div' && typeof val === 'string') {
+        for (const id of extractNarrativeImageFragmentIds(val)) referencedIds.add(id);
+      } else if (typeof val === 'string' && val.startsWith('#') && val.length > 1) {
         referencedIds.add(val.substring(1));
       } else {
         collectRefs(val);

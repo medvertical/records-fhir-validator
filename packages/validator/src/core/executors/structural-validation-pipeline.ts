@@ -126,13 +126,14 @@ export class StructuralValidationPipeline {
 
     if (structureDef?.snapshot?.element) {
       issues.push(...await validateStructuralSnapshot({
-        structureDef,
-        resource,
-        effectiveProfileUrl,
-        getValueAtPath,
-        fhirVersion: fhirVersion || 'R4',
-        deps: this.createSnapshotValidationDeps(),
+        structureDef, resource, effectiveProfileUrl, getValueAtPath,
+        fhirVersion: fhirVersion || 'R4', deps: this.createSnapshotValidationDeps(),
         resolveReference: ctx.referenceResolver ?? undefined,
+        enclosingBundle: ctx.enclosingBundle ?? (resource.resourceType === 'Bundle' ? resource : undefined),
+        enforceAggregationOutsideBundles:
+          isObjectRecord(settings) && typeof settings.enforceAggregationOutsideBundles === 'boolean'
+            ? settings.enforceAggregationOutsideBundles
+            : (fhirVersion || 'R4') === 'R4',
         mustSupportSeverity,
       }));
     }

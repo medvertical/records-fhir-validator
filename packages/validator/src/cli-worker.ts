@@ -2,9 +2,10 @@ import { resolve } from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
 import {
   createDefaultCliValidateRequest,
-  resolveCliExecutionContext,
+  prepareCliExecutionContext,
   validateSingleFile,
 } from './cli-runner.js';
+import { createCliPackValidateRequest } from './cli-pack-executor.js';
 import type { CliOptions, CliWorkerRequest, CliWorkerResponse } from './cli-types.js';
 import { setEngineLogger } from './logger.js';
 import { withBatchProfileMetadataCache } from './validation-dependency-snapshot.js';
@@ -73,8 +74,13 @@ async function runWorkerLoop(): Promise<void> {
     return queue.shift() ?? null;
   };
 
-  const validateRequest = createDefaultCliValidateRequest(options);
-  const executionContext = resolveCliExecutionContext(options);
+  const executionContext = await prepareCliExecutionContext(options);
+  const validateRequest = executionContext?.compiledPack
+    ? (() => {
+      executionContext.packExecutorHandledPolicy = true;
+      return createCliPackValidateRequest(options, executionContext.compiledPack, executionContext.packageViewDir);
+    })()
+    : createDefaultCliValidateRequest(options);
 
   await withBatchProfileMetadataCache(async () => {
     while (true) {

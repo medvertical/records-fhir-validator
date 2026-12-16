@@ -15,21 +15,16 @@ import {
   hasBundleEntryResourceIdentity,
   isIndexedBundleEntryResourcePath,
 } from './validation-issue-dedupe-common.js';
+import {
+  hasExtensionSelectorPath,
+  INDEXED_EXTENSION_SELECTOR_RE,
+  isCrossSelectorExtensionMatch,
+  normalizeDeclaredExtensionPath,
+  preferCrossSelectorExtensionIssue,
+  URL_EXTENSION_SELECTOR_RE,
+} from './validation-issue-dedupe-extension-path.js';
 
 const SEVERITY_RANK: Record<string, number> = { information: 0, info: 0, warning: 1, error: 2, fatal: 3 };
-
-const INDEXED_EXTENSION_SELECTOR_RE = /(?:^|\.)(?:extension|modifierExtension)\[\d+\]/;
-const URL_EXTENSION_SELECTOR_RE = /(?:^|\.)(?:extension|modifierExtension)\[url=(?:'[^']*'|"[^"]*")\]/;
-const ANY_EXTENSION_SELECTOR_RE = /((?:^|\.)(?:extension|modifierExtension))\[(?:\d+|url=(?:'[^']*'|"[^"]*"))\]/g;
-
-function normalizeDeclaredExtensionPath(path: string): string {
-  return path.replace(ANY_EXTENSION_SELECTOR_RE, '$1');
-}
-
-function isCrossSelectorExtensionMatch(existingPath: string, incomingPath: string): boolean {
-  return (INDEXED_EXTENSION_SELECTOR_RE.test(existingPath) && URL_EXTENSION_SELECTOR_RE.test(incomingPath))
-    || (URL_EXTENSION_SELECTOR_RE.test(existingPath) && INDEXED_EXTENSION_SELECTOR_RE.test(incomingPath));
-}
 
 /** Profile-independent findings can recur at different severities across declared profile passes. */
 export function mergeDeclaredProfileIssues(existing: ValidationIssue[], incoming: ValidationIssue[]): void {
@@ -109,15 +104,38 @@ export function dedupeIssues(issues: ValidationIssue[]): ValidationIssue[] {
  */
 export function dedupeExactIssues(issues: ValidationIssue[]): ValidationIssue[] {
   const positions = new Map<string, number>();
+  const extensionPositions = new Map<string, number[]>();
   const out: ValidationIssue[] = [];
   for (const issue of issues) {
-    const key = getSemanticDedupeKey(issue, getIssueRuleKey(issue));
+    const ruleKey = getIssueRuleKey(issue);
+    const key = getSemanticDedupeKey(issue, ruleKey);
     const existingPosition = positions.get(key);
     if (existingPosition !== undefined) {
       if (preferRebasedBundleEntryIssue(issue, out[existingPosition])) {
         out[existingPosition] = issue;
       }
       continue;
+    }
+    const rawPath = issue.path ?? '';
+    if (hasExtensionSelectorPath(rawPath)) {
+      const extKey = getSemanticDedupeKey(
+        { ...issue, path: normalizeDeclaredExtensionPath(rawPath) },
+        ruleKey,
+      );
+      const candidates = extensionPositions.get(extKey);
+      const crossMatch = candidates?.find(index =>
+        out[index].message === issue.message
+        && isCrossSelectorExtensionMatch(out[index].path ?? '', rawPath));
+      if (crossMatch !== undefined) {
+        if (preferCrossSelectorExtensionIssue(issue, out[crossMatch], preferRebasedBundleEntryIssue)) {
+          out[crossMatch] = issue;
+          positions.set(key, crossMatch);
+        }
+        continue;
+      }
+      const nextIndex = out.length;
+      if (candidates) candidates.push(nextIndex);
+      else extensionPositions.set(extKey, [nextIndex]);
     }
     positions.set(key, out.length);
     out.push(issue);
@@ -260,7 +278,9 @@ function getSemanticDedupeKey(issue: ValidationIssue, ruleKey: string): string {
     const targetId = getIssueDetails(issue)?.targetId;
     return `${issue.code}:${pathKey}:${severityKey}:${String(targetId ?? issue.message)}`;
   }
-  if (issue.code === 'narrative-url-invalid' || issue.code === 'narrative-forbidden-content') {
+  if (issue.code === 'narrative-url-invalid'
+    || issue.code === 'narrative-forbidden-content'
+    || issue.code === 'narrative-source-class-missing') {
     const details = getIssueDetails(issue);
     const identity = details?.occurrenceIndex !== undefined
       ? `${String(details.occurrenceIndex)}:${String(details.url ?? issue.message)}`
@@ -294,6 +314,12 @@ function getSemanticDedupeKey(issue: ValidationIssue, ruleKey: string): string {
   // cardinalities/messages at that path.
   if (issue.code === 'structural-cardinality-min') {
     return getCardinalityDedupeKey(issue, pathKey, severityKey);
+  }
+  if (issue.code === 'required') {
+    const details = getIssueDetails(issue);
+    if (typeof details?.ambiguityKind === 'string') {
+      return `${issue.code}:${pathKey}:${severityKey}:${details.ambiguityKind}:${String(details.matchedEntryIndex ?? '')}`;
+    }
   }
   // Generic HL7 issue codes (and other diagnostics without an explicit rule)
   // can legitimately describe multiple failures at the same element. The

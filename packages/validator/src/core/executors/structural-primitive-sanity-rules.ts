@@ -1,5 +1,6 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../../issues/index.js';
+import { getResourceRawFormat } from '../../input/raw-format.js';
 import {
   findIllegalXmlCharacters,
   formatIllegalXmlCharacterMessage,
@@ -72,13 +73,15 @@ export function validateNoNullValues(resource: unknown, resourceType: string): V
 
 export function validateWhitespaceOnlyPrimitives(resource: unknown, resourceType: string): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
+  const isXml = isObjectRecord(resource) && getResourceRawFormat(resource) === 'xml';
   walkStringPrimitives(resource, resourceType, (value, path) => {
     if (!isWhitespaceOnlyString(value)) return;
-    // Standard XML whitespace (` `, `\t`, `\r`, `\n`) is informational per HL7
-    // (R4 ws-json, R5 primitive-good-ws-json); exotic Unicode / control whitespace
-    // (NEL, NBSP, vertical tab, etc.) remains a warning (R5 params-ws).
+    // Standard XML whitespace (` `, `\t`, `\r`, `\n`) is informational on JSON
+    // (R4 ws-json, R5 primitive-good-ws-json), warning on XML (R4 ws-xml);
+    // exotic Unicode / control whitespace remains a warning (R5 params-ws).
     const isSimpleAsciiWhitespace = /^[ \t\r\n]+$/.test(value);
-    issues.push(whitespaceIssue(path, resourceType, isSimpleAsciiWhitespace ? 'information' : 'warning'));
+    const severity = isSimpleAsciiWhitespace && !isXml ? 'information' : 'warning';
+    issues.push(whitespaceIssue(path, resourceType, severity, isSimpleAsciiWhitespace, isXml));
   });
   return issues;
 }
@@ -250,13 +253,15 @@ function whitespaceIssue(
   path: string,
   resourceType: string,
   severity: 'warning' | 'information' = 'warning',
+  isSimpleAsciiWhitespace = false,
+  isXml = false,
 ): ValidationIssue {
   return createValidationIssue({
     code: 'string-whitespace-only',
     path,
     resourceType,
-    customMessage: severity === 'information'
-      ? 'This value contains only whitespace. Handling whitespace is tricky if this resource is represented in XML/RDF due to schema rules about whitespace, so this is not an error, but it is not recommended if it can be avoided'
+    customMessage: isSimpleAsciiWhitespace
+      ? `This value contains only whitespace. Handling whitespace is tricky ${isXml ? 'in XML/RDF' : 'if this resource is represented in XML/RDF'} due to schema rules about whitespace, so this is not an error, but it is not recommended if it can be avoided`
       : 'Primitive types should not only be whitespace',
     severityOverride: severity,
   });
@@ -281,9 +286,12 @@ function findEmptyArrays(
         if (key.startsWith('_') && Array.isArray(obj[key.slice(1)]) && (obj[key.slice(1)] as unknown[]).length === 0) {
           continue;
         }
+        const reportedPath = key.startsWith('_') && key.length > 1
+          ? `${path}.${key.slice(1)}`
+          : currentPath;
         issues.push(createValidationIssue({
           code: 'structural-empty-array',
-          path: currentPath,
+          path: reportedPath,
           resourceType: path.split('.')[0],
           customMessage: 'Array cannot be empty - omit the property instead',
           severityOverride: 'error',

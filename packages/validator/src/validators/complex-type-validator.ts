@@ -9,8 +9,7 @@ import { logger } from '../logger.js';
 import {
     isPrimitiveType,
 } from '../core/executors/structural-executor-helpers.js';
-import { checkExtensionExt1, checkPeriodPer1 } from './complex-type-invariants.js';
-import { checkRangeBounds, isRangeBoundType } from './range-bound-invariants.js';
+import { validateCoreTypeInvariants } from './complex-type-core-invariants.js';
 import {
     narrowChoiceTypeForConcreteSegment,
     rewriteChoiceTypeBasePath,
@@ -21,10 +20,12 @@ import { ComplexTypeDefinitionResolver } from './complex-type-definition-resolve
 import { validateComplexTypeSubElement } from './complex-type-sub-element-validation.js';
 import { DatatypeInvariantEvaluator } from './datatype-invariant-evaluator.js';
 import { withoutExemptExtensionExampleUrls } from './example-url-rule.js';
-import { checkAttachmentHasContent } from './attachment-validator.js';
 import { createProfileBindingSelector } from './profile-binding-selection.js';
-import { checkUriIdentifierValue } from './identifier-uri-value-rule.js';
 import { validateChoiceTypeProperties } from './choice-type-property-validator.js';
+import {
+    validateComplexTypeProfileChoices,
+    validateSingleTypeProfileResolution,
+} from './complex-type-profile-choice-validator.js';
 
 export class ComplexTypeValidator {
     private valueSetValidator: ValueSetValidator;
@@ -91,31 +92,28 @@ export class ComplexTypeValidator {
                 return issues;
             }
 
-            if (primaryType.code === 'Extension') {
-                const ext1Issue = checkExtensionExt1(value, basePath);
-                if (ext1Issue) issues.push(ext1Issue);
-            }
+            issues.push(...this.validateCoreTypeInvariants(value, primaryType.code, basePath, fhirVersion));
 
-            // The resource walker finds attachments by name and shape; here the
-            // type is known, e.g. for RelatedArtifact.document or Library.content.
-            if (primaryType.code === 'Attachment') {
-                const noContentIssue = checkAttachmentHasContent(value as Record<string, unknown>, basePath);
-                if (noContentIssue) issues.push(noContentIssue);
-            }
-
-            if (primaryType.code === 'Identifier') {
-                const uriValueIssue = checkUriIdentifierValue(value as Record<string, unknown>, basePath);
-                if (uriValueIssue) issues.push(uriValueIssue);
-            }
-
-            if (primaryType.code === 'Period') {
-                const per1Issue = checkPeriodPer1(value, basePath);
-                if (per1Issue) issues.push(per1Issue);
-            }
-
-            if (isRangeBoundType(primaryType.code)) {
-                const boundsIssue = checkRangeBounds(value, basePath, primaryType.code, fhirVersion);
-                if (boundsIssue) issues.push(boundsIssue);
+            if (Array.isArray(primaryType.profile) && primaryType.profile.length > 1) {
+                issues.push(...await validateComplexTypeProfileChoices({
+                    value: value as Record<string, unknown>,
+                    typeCode: primaryType.code,
+                    profileUrls: primaryType.profile,
+                    basePath,
+                    parentStructureDef,
+                    fhirVersion,
+                    sdLoader: this.sdLoader,
+                    datatypeInvariantEvaluator: this.datatypeInvariantEvaluator,
+                }));
+            } else if (Array.isArray(primaryType.profile) && primaryType.profile.length === 1) {
+                const unresolvedIssue = await validateSingleTypeProfileResolution({
+                    profileUrl: primaryType.profile[0],
+                    basePath,
+                    parentStructureDef,
+                    fhirVersion,
+                    sdLoader: this.sdLoader,
+                });
+                if (unresolvedIssue) issues.push(unresolvedIssue);
             }
 
             const typeDefinition = await this.definitionResolver.loadTypeDefinition(
@@ -175,6 +173,15 @@ export class ComplexTypeValidator {
         }
 
         return issues;
+    }
+
+    private validateCoreTypeInvariants(
+        value: object,
+        typeCode: string,
+        basePath: string,
+        fhirVersion: 'R4' | 'R5' | 'R6',
+    ): ValidationIssue[] {
+        return validateCoreTypeInvariants(value, typeCode, basePath, fhirVersion);
     }
 
     private validateTypeDefinitionRules(

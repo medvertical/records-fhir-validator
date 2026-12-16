@@ -98,7 +98,7 @@ export async function validateAgainstExtensionProfile({
     );
   }
   let structureDef: StructureDefinition = selected;
-  if (!structureDef.snapshot?.element?.length && structureDef.differential?.element?.length) {
+  if (!structureDef.snapshot?.element?.length && (structureDef.differential?.element?.length || structureDef.baseDefinition)) {
     const profileCacheKey = extensionDefinitionCacheKey(selected, context.fhirVersion);
     const generator = snapshotGenerator ?? getOrCreateSharedSnapshotGenerator(sdLoader);
     const { elements, resultKey, ownerKey } = await generator.generateSnapshotWithKey(structureDef, {

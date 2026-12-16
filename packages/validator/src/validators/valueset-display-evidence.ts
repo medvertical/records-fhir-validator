@@ -22,11 +22,13 @@ export function extractAcceptedDisplays(message: string | undefined): string[] {
   if (!message) return [];
   const choices = message.match(/Valid display is one of (\d+) choices:\s*([\s\S]*)$/);
   if (choices) return parseDisplayChoices(choices[2] ?? '', Number(choices[1]), true);
+  const multiple = message.match(/Valid displays(?::|\s+are)\s+([\s\S]*)$/);
+  if (multiple) return parseDisplayChoices(multiple[1] ?? '', undefined, false);
   const single = message.match(/Valid display is\s+([\s\S]*)$/);
   return single ? parseDisplayChoices(single[1] ?? '', 1, false) : [];
 }
 
-function parseDisplayChoices(text: string, count: number, requireLanguage: boolean): string[] {
+function parseDisplayChoices(text: string, count: number | undefined, requireLanguage: boolean): string[] {
   const displays: string[] = [];
   let remaining = text.trim();
   while (remaining.startsWith("'")) {
@@ -37,10 +39,10 @@ function parseDisplayChoices(text: string, count: number, requireLanguage: boole
     displays.push(choice[1]);
     remaining = remaining.slice(choice[0].length).trim();
     if (!remaining || remaining === '.' || /^\(for the language\(s\) '[^']*'\)\.?$/.test(remaining)) {
-      return displays.length === count ? displays : [];
+      return count === undefined || displays.length === count ? displays : [];
     }
     const separator = remaining.match(/^(?:,\s*(?:or\s+)?|or\s+)/);
-    if (!separator || displays.length >= count) return [];
+    if (!separator || (count !== undefined && displays.length >= count)) return [];
     remaining = remaining.slice(separator[0].length).trimStart();
   }
   return [];

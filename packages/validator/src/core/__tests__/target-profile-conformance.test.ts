@@ -1,6 +1,11 @@
 import type { ProfileConformanceCheck } from '../../validators/sd-fhirpath-profile-conformance';
 import { describe, expect, it } from 'vitest';
 import { collectExtensionTargetHits, targetProfileResolver, validateReferenceTargetProfileConformance } from '../multi-aspect-target-profile-conformance';
+import {
+  createProfileConformanceCycleTracker,
+  profileConformanceCycleKey,
+  runWithProfileConformanceCycle,
+} from '../profile-conformance-cycle';
 import { ReferenceTargetValidator } from '../../validators/reference-target-validator';
 import type { StructureDefinition } from '../structure-definition-types';
 
@@ -155,5 +160,28 @@ describe('collectExtensionTargetHits', () => {
       { path: 'Location.telecom[1].extension[0].valueReference', reference: '#restrict', profiles: [RESTRICTION], choices: [RESTRICTION], referencingProfile: definition },
       { path: 'Location.status.extension[0].valueReference', reference: '#restrict', profiles: [RESTRICTION], choices: [RESTRICTION], referencingProfile: definition },
     ]);
+  });
+});
+
+describe('profileConformanceCycle (Fix #55)', () => {
+  it('short-circuits active ancestor back-edges and tracks cycle hits so reuse does not leak across sibling roots', async () => {
+    const tracker = createProfileConformanceCycleTracker();
+    const source = { resourceType: 'Patient', id: 'p-source' };
+    const relay = { resourceType: 'Patient', id: 'p-relay' };
+    const profileUrl = 'http://example.test/StructureDefinition/circle|1.0';
+    expect(profileConformanceCycleKey(source, profileUrl)).toBe('Patient/p-source|http://example.test/StructureDefinition/circle');
+
+    const outer = await runWithProfileConformanceCycle(tracker, source, profileUrl, async () => {
+      const inner = await runWithProfileConformanceCycle(tracker, relay, profileUrl, async () => {
+        const backEdge = await runWithProfileConformanceCycle(tracker, source, profileUrl, async () => false);
+        expect(backEdge).toEqual({ shortCircuited: true });
+        return true;
+      });
+      expect(inner).toEqual({ shortCircuited: false, result: true, cycleHitOccurred: true });
+      return inner;
+    });
+
+    expect(outer).toMatchObject({ shortCircuited: false, cycleHitOccurred: true });
+    expect(tracker.active.size).toBe(0);
   });
 });

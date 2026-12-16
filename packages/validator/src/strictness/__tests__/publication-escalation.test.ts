@@ -75,4 +75,23 @@ describe('applyPublicationEscalation', () => {
     expect(out.severity).toBe('warning');
     expect(out).toBe(advisory);
   });
+
+  it('escalates unresolved profile and targetProfile info findings to error in publication mode', () => {
+    const unresolvedProfile = issue('info', 'profile-not-found');
+    const unresolvedTargetProfile: ValidationIssue = {
+      ...issue('information', 'profile-conformance-incomplete'),
+      details: { validationComplete: false, causes: ['profile-not-found'] },
+    } as ValidationIssue;
+    const unresolvedByDetail: ValidationIssue = {
+      ...issue('information', 'custom-profile-check'),
+      details: { profileResolutionStatus: 'unresolved' },
+    } as ValidationIssue;
+
+    const out = applyPublicationEscalation(
+      [unresolvedProfile, unresolvedTargetProfile, unresolvedByDetail],
+      true,
+    );
+    expect(out.map(item => item.severity)).toEqual(['error', 'error', 'error']);
+    expect(out.every(item => (item.details as { publicationEscalated?: boolean }).publicationEscalated === true)).toBe(true);
+  });
 });

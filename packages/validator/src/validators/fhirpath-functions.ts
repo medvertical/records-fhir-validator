@@ -5,7 +5,7 @@ import { normalizeFhirReferenceKey } from '../core/fhir-reference-key.js';
 import { ValueSetCache } from './valueset-cache.js';
 import type { ProfileConformanceLookup } from './sd-fhirpath-profile-conformance.js';
 import { conformsTo } from './fhirpath-conforms-to.js';
-import { resolveWithHost } from './fhirpath-custom-resolve-function.js';
+import { resolveContainedInBundleEntry, resolveWithHost } from './fhirpath-custom-resolve-function.js';
 import type { ReferenceResolver } from './slice-types.js';
 import type { StructureDefinition } from '../core/structure-definition-types.js';
 
@@ -88,9 +88,14 @@ function resolveReferenceValue(item: unknown, context: FHIRPathContext): unknown
             ? context.rootResource.contained
             : [];
         const refId = reference.substring(1);
-        return containedResources.find(resource =>
+        const direct = containedResources.find(resource =>
             isObjectRecord(resource) && resource.id === refId
         );
+        if (direct !== undefined) return direct;
+        if (context.rootResource.resourceType === 'Bundle' && Array.isArray(context.rootResource.entry)) {
+            return resolveContainedInBundleEntry(context.rootResource.entry, referenceValue, refId);
+        }
+        return undefined;
     }
 
     return context.referenceResolver ? resolveWithHost(reference, context.referenceResolver) : undefined;

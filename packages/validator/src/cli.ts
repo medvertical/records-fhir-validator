@@ -6,7 +6,7 @@ import { parseArgs, usage } from './cli-args.js';
 import {
   extractPackPackagePins,
   loadAdvisorRulesFromFile,
-  loadCompiledPackFromFile,
+  loadCompiledPackArchive,
   loadLockfilePackagePins,
 } from './cli-config-loaders.js';
 import { renderCliOutput } from './cli-renderer.js';
@@ -38,17 +38,22 @@ try {
     const lockPins = loadLockfilePackagePins(options.lockfile);
     options.igs = { ...lockPins, ...(options.igs ?? {}) };
   }
+  let skipCacheCheckForEmbeddedPack = false;
   if (options.pack) {
     options.pack = resolve(options.pack);
-    const pack = loadCompiledPackFromFile(options.pack);
-    const packPins = extractPackPackagePins(pack);
-    options.igs = { ...packPins, ...(options.igs ?? {}) };
+    const loadedPack = await loadCompiledPackArchive(options.pack, options.packageCache);
+    if (loadedPack.packageViewDir) {
+      skipCacheCheckForEmbeddedPack = true;
+    } else {
+      const packPins = extractPackPackagePins(loadedPack.pack);
+      options.igs = { ...packPins, ...(options.igs ?? {}) };
+    }
   }
   if (options.advisor) {
     options.advisor = resolve(options.advisor);
     loadAdvisorRulesFromFile(options.advisor);
   }
-  if (options.igs) {
+  if (options.igs && !skipCacheCheckForEmbeddedPack) {
     const cache = new PackageInstallationStore(process.env.FHIR_PACKAGE_CACHE_PATH ?? resolve(homedir(), '.fhir', 'packages'));
     for (const [id, version] of Object.entries(options.igs)) {
       if (!await cache.findInstalledPackage(id, version)) throw new Error(`IG package is not installed: ${id}#${version}`);

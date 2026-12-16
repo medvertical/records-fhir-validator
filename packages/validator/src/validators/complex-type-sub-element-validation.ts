@@ -21,6 +21,7 @@ import {
 } from './complex-type-path-rules.js';
 import { validateHl7IdentifierSystem } from './hl7-sid-registry.js';
 import type { TypeValidator } from './type-validator.js';
+import { resolveContainedValueSet } from './valueset-contained-resolver.js';
 import type { ValueSetValidator } from './valueset-validator.js';
 
 interface ComplexTypeSubElementInput {
@@ -105,7 +106,11 @@ async function validateCodedSubElementBinding(
         item,
         selection.binding,
         itemPath,
-        { profileUrl: input.profileUrl, fhirVersion: input.fhirVersion },
+        {
+          profileUrl: input.profileUrl,
+          fhirVersion: input.fhirVersion,
+          containedValueSet: resolveContainedValueSet(input.parentStructureDef, selection.binding.valueSet) ?? undefined,
+        },
       ));
     } catch (error) {
       issues.push(bindingFailure(itemPath, input, selection.binding));
@@ -280,7 +285,11 @@ async function validateSubValue(
         subValue,
         selection.binding,
         fullPath,
-        { profileUrl: input.profileUrl, fhirVersion: input.fhirVersion },
+        {
+          profileUrl: input.profileUrl,
+          fhirVersion: input.fhirVersion,
+          containedValueSet: resolveContainedValueSet(input.parentStructureDef, selection.binding.valueSet) ?? undefined,
+        },
       ));
     } catch (error) {
       issues.push(bindingFailure(fullPath, input, selection.binding));

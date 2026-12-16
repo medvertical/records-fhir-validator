@@ -41,4 +41,21 @@ describe('validateDom3Constraint', () => {
       contained: [contained],
     }, 'Patient', DOM_3, 'Patient')).not.toThrow();
   });
+
+  it('accepts narrative <img src="#id"/> as contained-resource usage while rejecting commented-out img tags', () => {
+    expect(validateDom3Constraint({
+      resourceType: 'Composition',
+      contained: [{ resourceType: 'Binary', id: 'imageResource' }],
+      section: [{ text: { status: 'additional', div: '<div xmlns="http://www.w3.org/1999/xhtml"><img src="#imageResource" alt="an image"/></div>' } }],
+    }, 'Composition', DOM_3, 'Composition')).toEqual([]);
+
+    expect(validateDom3Constraint({
+      resourceType: 'Composition',
+      contained: [{ resourceType: 'Binary', id: 'imageResource' }],
+      section: [{ text: { status: 'additional', div: '<div xmlns="http://www.w3.org/1999/xhtml"><!-- <img src="#imageResource"/> --></div>' } }],
+    }, 'Composition', DOM_3, 'Composition')).toContainEqual(expect.objectContaining({
+      ruleId: 'dom-3',
+      details: expect.objectContaining({ containedId: 'imageResource' }),
+    }));
+  });
 });

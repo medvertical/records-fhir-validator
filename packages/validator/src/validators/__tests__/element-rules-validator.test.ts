@@ -158,11 +158,15 @@ describe('ElementRulesValidator', () => {
       elementDef,
       'Observation.valueQuantity',
     )).not.toThrow();
-    expect(validator.validate(
+    const issues = validator.validate(
       actual,
       elementDef,
       'Observation.valueQuantity',
-    )).toHaveLength(1);
+    );
+    expect(issues.map((issue) => [issue.code, issue.path])).toEqual([
+      ['profile-fixed-value-mismatch', 'Observation.valueQuantity.self.self'],
+      ['profile-fixed-value-mismatch', 'Observation.valueQuantity.self.different'],
+    ]);
   });
 
   it('matches equivalent cyclic object patterns without recursing forever', () => {

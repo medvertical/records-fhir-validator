@@ -376,6 +376,31 @@ describe('XML serialisation diagnostics', () => {
     expect(parsed.diagnostics?.[0].message).toContain("'@other'");
   });
 
+  it('rejects @value on complex elements in FHIR XML while preserving primitives (Fix #90)', () => {
+    const parsed = parseFhirXml(
+      `<SpecimenDefinition xmlns="http://hl7.org/fhir"><identifier value="12345"/><title value="Test"/></SpecimenDefinition>`,
+      {},
+      { fhirVersion: 'R5' },
+    );
+    const resource = parsed.resources[0] as Record<string, any>;
+    expect(resource.identifier).toEqual({});
+    expect(resource.title).toBe('Test');
+    expect(parsed.diagnostics).toEqual([
+      expect.objectContaining({
+        code: 'xml-attribute-undefined',
+        path: 'SpecimenDefinition.identifier',
+        message: "Undefined attribute '@value' on identifier for type Identifier",
+      }),
+    ]);
+
+    const choiceParsed = parseFhirXml(
+      `<Group xmlns="http://hl7.org/fhir"><characteristic><value value="true"/></characteristic></Group>`,
+      {},
+      { fhirVersion: 'R5' },
+    );
+    expect(choiceParsed.diagnostics ?? []).toEqual([]);
+  });
+
   it('reports an attribute written with an empty value', () => {
     // `url=""` is dropped by the conversion, after which it is
     // indistinguishable from an attribute that was never written.
@@ -403,5 +428,347 @@ describe('XML serialisation diagnostics', () => {
       <text><status value="generated"/><div><p>narrative</p></div></text>
     </List>`);
     expect(parsed.diagnostics ?? []).toEqual([]);
+  });
+
+  it('reports stray text chunks inside known elements that also have child elements', () => {
+    const parsed = parseFhirXml(`<Bundle xmlns="http://hl7.org/fhir">
+      <type value="collection"/> [%loop count=70%]
+      <entry><fullUrl value="urn:uuid:1"/></entry> [%endloop%]
+    </Bundle>`);
+    expect(parsed.diagnostics).toEqual([
+      expect.objectContaining({
+        code: 'xml-text-not-allowed',
+        path: 'Bundle',
+        message: "Text should not be present ('[%loop count=70%]')",
+      }),
+      expect.objectContaining({
+        code: 'xml-text-not-allowed',
+        path: 'Bundle',
+        message: "Text should not be present ('[%endloop%]')",
+      }),
+    ]);
+  });
+
+  it('reports xsi:schemaLocation as xml-attribute-undefined while still rejecting arbitrary foreign attribute namespaces', () => {
+    const parsed = parseFhirXml(
+      '<Bundle xmlns="http://hl7.org/fhir" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://hl7.org/fhir bundle.xsd"><type value="collection"/></Bundle>',
+    );
+    expect(parsed.diagnostics).toEqual([
+      expect.objectContaining({
+        code: 'xml-attribute-undefined',
+        path: 'Bundle',
+        message: "Undefined attribute '@xsi:schemaLocation' on Bundle for type Bundle",
+      }),
+    ]);
+  });
+
+  it('reports undefined child elements on primitives and omits them from the primitive sidecar', () => {
+    const parsed = parseFhirXml(`<Observation xmlns="http://hl7.org/fhir">
+      <status value="final"/>
+      <valueInteger><value value="0"/></valueInteger>
+    </Observation>`);
+    const obs = parsed.resources[0] as Record<string, unknown>;
+    expect(obs._valueInteger).toEqual({});
+    expect(obs.valueInteger).toBeUndefined();
+    expect(parsed.diagnostics).toEqual([
+      expect.objectContaining({
+        code: 'xml-element-undefined',
+        path: 'Observation.valueInteger',
+        message: "Undefined element 'value' at Observation.valueInteger",
+      }),
+    ]);
+  });
+
+  it('reports undefined child elements inside known FHIR XML complex types (Fix #69)', () => {
+    const parsed = parseFhirXml(`<Endpoint xmlns="http://hl7.org/fhir">
+      <connectionType><coding><code value="x"/></coding></connectionType>
+    </Endpoint>`);
+    const endpoint = parsed.resources[0] as Record<string, unknown>;
+    expect(endpoint.connectionType).toEqual({});
+    expect(parsed.diagnostics).toEqual([
+      expect.objectContaining({
+        code: 'xml-element-undefined',
+        path: 'Endpoint.connectionType',
+        message: "Undefined element 'coding' at Endpoint.connectionType",
+      }),
+    ]);
+  });
+
+  it('flags non-XML Unicode whitespace while permitting ASCII XML 1.0 whitespace (Fix #71)', () => {
+    const withUnicodeWs = parseFhirXml(
+      `<Patient xmlns="http://hl7.org/fhir">\u3000<active value="true"/>\u00A0</Patient>`,
+    );
+    expect(withUnicodeWs.diagnostics).toEqual([
+      expect.objectContaining({
+        code: 'xml-text-not-allowed',
+        path: 'Patient',
+        message: "Text should not be present ('\u3000')",
+      }),
+      expect.objectContaining({
+        code: 'xml-text-not-allowed',
+        path: 'Patient',
+        message: "Text should not be present ('\u00A0')",
+      }),
+    ]);
+
+    const withAsciiWs = parseFhirXml(
+      `<Patient xmlns="http://hl7.org/fhir"> \t\r\n<active value="true"/> \n</Patient>`,
+    );
+    expect(withAsciiWs.diagnostics ?? []).toEqual([]);
+  });
+
+  it('recursively resolves #contentReference targets when converting nested XML elements (Fix #73)', () => {
+    const questionnaire = parseFhirXml(`
+      <Questionnaire xmlns="http://hl7.org/fhir">
+        <status value="active"/>
+        <item>
+          <linkId value="g1"/>
+          <type value="group"/>
+          <item>
+            <linkId value="q1"/>
+            <type value="boolean"/>
+            <enableWhen>
+              <question value="gate"/>
+              <operator value="="/>
+              <answerBoolean value="true"/>
+            </enableWhen>
+            <required value="false"/>
+            <repeats value="true"/>
+            <answerOption>
+              <valueInteger value="42"/>
+            </answerOption>
+            <item>
+              <linkId value="sub1"/>
+              <type value="integer"/>
+              <repeats value="false"/>
+            </item>
+          </item>
+        </item>
+      </Questionnaire>
+    `);
+    expect(questionnaire.diagnostics ?? []).toEqual([]);
+    const q = questionnaire.resources[0] as {
+      item: Array<{
+        item: Array<{
+          repeats: boolean;
+          required: boolean;
+          enableWhen: Array<{ answerBoolean: boolean }>;
+          answerOption: Array<{ valueInteger: number }>;
+          item: Array<{ repeats: boolean }>;
+        }>;
+      }>;
+    };
+    const nestedQ1 = q.item[0].item[0];
+    expect(nestedQ1.repeats).toBe(true);
+    expect(nestedQ1.required).toBe(false);
+    expect(nestedQ1.enableWhen).toEqual([{ question: 'gate', operator: '=', answerBoolean: true }]);
+    expect(nestedQ1.answerOption).toEqual([{ valueInteger: 42 }]);
+    expect(nestedQ1.item[0].repeats).toBe(false);
+
+    const composition = parseFhirXml(`
+      <Composition xmlns="http://hl7.org/fhir">
+        <status value="final"/>
+        <section>
+          <title value="Parent"/>
+          <section>
+            <title value="Child"/>
+            <entry>
+              <reference value="Observation/1"/>
+            </entry>
+          </section>
+        </section>
+      </Composition>
+    `);
+    expect(composition.diagnostics ?? []).toEqual([]);
+    const comp = composition.resources[0] as {
+      section: Array<{ section: Array<{ entry: Array<{ reference: string }> }> }>;
+    };
+    expect(comp.section[0].section[0].entry).toEqual([{ reference: 'Observation/1' }]);
+
+    const parameters = parseFhirXml(`
+      <Parameters xmlns="http://hl7.org/fhir">
+        <parameter>
+          <name value="outer"/>
+          <part>
+            <name value="flag"/>
+            <valueBoolean value="true"/>
+          </part>
+          <part>
+            <name value="count"/>
+            <valueInteger value="7"/>
+          </part>
+        </parameter>
+      </Parameters>
+    `);
+    expect(parameters.diagnostics ?? []).toEqual([]);
+    const params = parameters.resources[0] as {
+      parameter: Array<{ part: Array<{ name: string; valueBoolean?: boolean; valueInteger?: number }> }>;
+    };
+    expect(params.parameter[0].part).toEqual([
+      { name: 'flag', valueBoolean: true },
+      { name: 'count', valueInteger: 7 },
+    ]);
+
+    const response = parseFhirXml(`
+      <QuestionnaireResponse xmlns="http://hl7.org/fhir">
+        <status value="completed"/>
+        <item>
+          <linkId value="g1"/>
+          <answer>
+            <valueString value="yes"/>
+            <item>
+              <linkId value="nested"/>
+              <answer>
+                <valueBoolean value="true"/>
+              </answer>
+            </item>
+          </answer>
+        </item>
+      </QuestionnaireResponse>
+    `);
+    expect(response.diagnostics ?? []).toEqual([]);
+    const qr = response.resources[0] as {
+      item: Array<{ answer: Array<{ item: Array<{ answer: Array<{ valueBoolean: boolean }> }> }> }>;
+    };
+    expect(qr.item[0].answer[0].item[0].answer).toEqual([{ valueBoolean: true }]);
+  });
+
+  it('reports out-of-order XML elements across R4, R5, repeating, Bundle entry, and #contentReference subtrees while preserving parsed values (Fix #78)', () => {
+    const patient = parseFhirXml(`
+      <Patient xmlns="http://hl7.org/fhir">
+        <address><city value="Berlin"/></address>
+        <telecom><system value="phone"/><value value="123"/></telecom>
+      </Patient>
+    `);
+    expect(patient.diagnostics).toEqual([
+      expect.objectContaining({
+        code: 'xml-element-out-of-order',
+        path: 'Patient.telecom[0]',
+        message: "Element 'telecom' is out of order (found after address)",
+        location: expect.objectContaining({ line: 4 }),
+      }),
+    ]);
+    expect((patient.resources[0] as { telecom?: unknown }).telecom).toEqual([{ system: 'phone', value: '123' }]);
+
+    const nonContiguous = parseFhirXml(`
+      <Patient xmlns="http://hl7.org/fhir">
+        <name><family value="First"/></name>
+        <telecom><system value="email"/><value value="a@b.test"/></telecom>
+        <name><family value="Second"/></name>
+      </Patient>
+    `);
+    expect(nonContiguous.diagnostics).toEqual([
+      expect.objectContaining({
+        code: 'xml-element-out-of-order',
+        path: 'Patient.name[1]',
+      }),
+    ]);
+
+    const contiguous = parseFhirXml(`
+      <Patient xmlns="http://hl7.org/fhir">
+        <name><family value="First"/></name>
+        <name><family value="Second"/></name>
+        <birthDate value="1990-01-01"/>
+        <deceasedBoolean value="false"/>
+        <address><city value="Berlin"/></address>
+      </Patient>
+    `);
+    expect(contiguous.diagnostics ?? []).toEqual([]);
+
+    const bundleWithOutOfOrder = parseFhirXml(`
+      <Bundle xmlns="http://hl7.org/fhir">
+        <type value="document"/>
+        <entry>
+          <resource>
+            <Composition>
+              <status value="final"/>
+              <title value="Note"/>
+              <type><text value="Consult"/></type>
+            </Composition>
+          </resource>
+        </entry>
+      </Bundle>
+    `);
+    expect(bundleWithOutOfOrder.diagnostics).toEqual([
+      expect.objectContaining({
+        code: 'xml-element-out-of-order',
+        path: 'Bundle.entry[0].resource.type',
+        message: "Element 'type' is out of order (found after title)",
+      }),
+    ]);
+
+    const r5List = parseFhirXml(
+      `<List xmlns="http://hl7.org/fhir"><mode value="working"/><status value="current"/></List>`,
+      {},
+      { fhirVersion: 'R5' },
+    );
+    expect(r5List.diagnostics).toEqual([
+      expect.objectContaining({
+        code: 'xml-element-out-of-order',
+        path: 'List.status',
+        message: "Element 'status' is out of order (found after mode)",
+      }),
+    ]);
+
+    const nestedQuestionnaire = parseFhirXml(`
+      <Questionnaire xmlns="http://hl7.org/fhir">
+        <status value="active"/>
+        <item>
+          <linkId value="g1"/>
+          <type value="group"/>
+          <item>
+            <type value="string"/>
+            <linkId value="q1"/>
+          </item>
+        </item>
+      </Questionnaire>
+    `);
+    expect(nestedQuestionnaire.diagnostics).toEqual([
+      expect.objectContaining({
+        code: 'xml-element-out-of-order',
+        path: 'Questionnaire.item[0].item[0].linkId',
+        message: "Element 'linkId' is out of order (found after type)",
+      }),
+    ]);
+  });
+
+  it('rejects non-UTF-8 encoding declarations in XML prolog while accepting UTF-8 and omitted encoding', () => {
+    expect(() =>
+      parseFhirXml('<?xml version="1.0" encoding="UTF-16"?><CodeSystem xmlns="http://hl7.org/fhir"><status value="active"/></CodeSystem>'),
+    ).toThrow("The XML encoding is invalid (must be UTF-8, not 'UTF-16')");
+
+    expect(() =>
+      parseFhirXml('\uFEFF<?xml version=\'1.0\' encoding=\'ISO-8859-1\'?><Patient xmlns="http://hl7.org/fhir"/>'),
+    ).toThrow("The XML encoding is invalid (must be UTF-8, not 'ISO-8859-1')");
+
+    expect(parseFhirXml('<?xml version="1.0" encoding="UTF-8"?><Patient xmlns="http://hl7.org/fhir"/>').resources[0])
+      .toMatchObject({ resourceType: 'Patient' });
+    expect(parseFhirXml("\uFEFF<?xml version='1.0' encoding='utf-8'?><Patient xmlns=\"http://hl7.org/fhir\"/>").resources[0])
+      .toMatchObject({ resourceType: 'Patient' });
+    expect(parseFhirXml('<?xml version="1.0"?><Patient xmlns="http://hl7.org/fhir"/>').resources[0])
+      .toMatchObject({ resourceType: 'Patient' });
+  });
+
+  it('reports xml-element-empty for empty or whitespace-only known elements without flagging valued elements or xhtml divs', () => {
+    const emptyGroup = parseFhirXml(
+      `<Group xmlns="http://hl7.org/fhir"><type value="person"/><membership value="definitional"/><characteristic><code>\n  </code><valueBoolean value="true"/><exclude value="false"/></characteristic></Group>`,
+      {},
+      { fhirVersion: 'R5' },
+    );
+    expect(emptyGroup.diagnostics).toEqual([
+      expect.objectContaining({
+        code: 'xml-element-empty',
+        path: 'Group.characteristic[0].code',
+        message: 'Element must have some content',
+      }),
+    ]);
+
+    const selfClosingCode = parseFhirXml(
+      `<Patient xmlns="http://hl7.org/fhir"><text><status value="generated"/><div xmlns="http://www.w3.org/1999/xhtml"/></text><extension url=""/><gender/></Patient>`,
+    );
+    expect(selfClosingCode.diagnostics?.map(d => ({ code: d.code, path: d.path }))).toEqual([
+      { code: 'xml-attribute-empty', path: 'Patient.extension[0]' },
+      { code: 'xml-element-empty', path: 'Patient.gender' },
+    ]);
   });
 });

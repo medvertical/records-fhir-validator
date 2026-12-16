@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TerminologyApiClient } from './terminology-api-client';
 import { setTerminologyHttpTransport, type TerminologyHttpTransport } from './terminology-http-transport';
 import { loadInlineValueSet } from './valueset-inline-definition';
-import { validateCodeViaTerminologyServerWithFilters } from './valueset-terminology-server-validation';
+import {
+  validateCodeViaTerminologyServerResult,
+  validateCodeViaTerminologyServerWithFilters,
+} from './valueset-terminology-server-validation';
 import type { ValueSet, TerminologyResolutionConfig } from './valueset-types';
 
 const transport = { get: vi.fn(), post: vi.fn() };
@@ -247,5 +250,94 @@ describe('remote validation with a package ValueSet definition', () => {
       }),
       expect.anything(),
     );
+  });
+
+  it('falls back to CodeSystem/$validate-code for unfiltered whole-CodeSystem ValueSets when inline POST is unsupported', async () => {
+    const atcSystem = 'http://fhir.de/CodeSystem/bfarm/atc';
+    const ballotAtcVs: ValueSet = {
+      resourceType: 'ValueSet',
+      url: 'https://www.medizininformatik-initiative.de/fhir/core/modul-medikation/ValueSet/mii-vs-medikation-atc',
+      version: '2027.0.0',
+      status: 'active',
+      compose: { include: [{ system: atcSystem, version: '2026' }, { system: 'http://www.whocc.no/atc' }] },
+    };
+    transport.get.mockImplementation(async (url: string, req?: { params?: Record<string, string> }) => {
+      if (url.endsWith('/ValueSet/$validate-code')) {
+        throw {
+          isAxiosError: true,
+          response: {
+            status: 404,
+            data: { resourceType: 'OperationOutcome', issue: [{ severity: 'error', code: 'not-found' }] },
+          },
+        };
+      }
+      const valid = req?.params?.code !== 'INVALID99';
+      return {
+        data: {
+          resourceType: 'Parameters',
+          parameter: [
+            { name: 'result', valueBoolean: valid },
+            { name: 'version', valueString: '2026' },
+          ],
+        },
+      };
+    });
+    transport.post.mockRejectedValue({
+      isAxiosError: true,
+      response: {
+        status: 400,
+        data: {
+          resourceType: 'OperationOutcome',
+          issue: [{ severity: 'error', code: 'required', diagnostics: "Missing required parameter 'url'" }],
+        },
+      },
+    });
+
+    const client = new TerminologyApiClient(config);
+    const packageLoader = { loadValueSetResource: vi.fn().mockResolvedValue(ballotAtcVs) };
+    for (const atcCode of ['C09CA01', 'A10BA02', 'N02BE01', 'B01AC06']) {
+      const res = await validateCodeViaTerminologyServerResult({
+        apiClient: client, packageLoader: packageLoader as never, hasTerminologyServer: () => true,
+        code: atcCode, system: atcSystem, valueSetUrl: ballotAtcVs.url!, bindingStrength: 'required',
+        override: undefined, fhirVersion: 'R4',
+      });
+      expect(res).toMatchObject({
+        outcome: 'valid', accepted: true, codeSystemUrl: atcSystem,
+        requestedCodeSystemVersion: '2026', codeSystemVersion: '2026', valueSetVersion: '2027.0.0',
+      });
+    }
+    const invalid = await validateCodeViaTerminologyServerResult({
+      apiClient: client, packageLoader: packageLoader as never, hasTerminologyServer: () => true,
+      code: 'INVALID99', system: atcSystem, valueSetUrl: ballotAtcVs.url!, bindingStrength: 'required',
+      override: undefined, fhirVersion: 'R4',
+    });
+    expect(invalid).toMatchObject({ outcome: 'invalid', accepted: false, codeSystemUrl: atcSystem });
+    // Canonical GET and inline POST each ran once and cached not-resolvable without opening the circuit
+    expect(transport.post).toHaveBeenCalledTimes(1);
+    expect(transport.get).toHaveBeenCalledTimes(6);
+  });
+
+  it('does not bypass ValueSet filters or excludes via CodeSystem/$validate-code when inline POST is unsupported', async () => {
+    const filteredVs: ValueSet = {
+      resourceType: 'ValueSet', url: 'https://example.org/ValueSet/filtered', version: '1.0.0', status: 'active',
+      compose: { include: [{ system, filter: [{ property: 'concept', op: 'is-a', value: 'root' }] }] },
+    };
+    transport.get.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 404, data: { resourceType: 'OperationOutcome', issue: [{ severity: 'error', code: 'not-found' }] } },
+    });
+    transport.post.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 400, data: { resourceType: 'OperationOutcome', issue: [{ severity: 'error', code: 'required', diagnostics: 'Parameter url fehlt' }] } },
+    });
+    const client = new TerminologyApiClient(config);
+    const csSpy = vi.spyOn(client, 'validateCodeInCodeSystem');
+    const outcome = await validateCodeViaTerminologyServerWithFilters({
+      apiClient: client, packageLoader: { loadValueSetResource: vi.fn().mockResolvedValue(filteredVs) } as never,
+      hasTerminologyServer: () => true, code: 'alpha', system, valueSetUrl: filteredVs.url!,
+      bindingStrength: 'required', override: undefined, fhirVersion: 'R4',
+    });
+    expect(outcome).toBe('unverified');
+    expect(csSpy).not.toHaveBeenCalled();
   });
 });

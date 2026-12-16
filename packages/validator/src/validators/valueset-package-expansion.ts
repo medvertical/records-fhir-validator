@@ -14,6 +14,7 @@ import {
 import type { FhirVersion } from './valueset-package-utils.js';
 import { terminologyTargetMetadata } from '../utils/sensitive-logging-metadata.js';
 import { v2YesNoAlternateSystem } from './v2-special-concepts.js';
+import { iso3166QualifiedCodes } from './iso3166-country-codes.js';
 import { withParentValueSet } from './valueset-package-closure-pin.js';
 
 export interface ValueSetConceptFilter {
@@ -293,15 +294,13 @@ async function resolveIncludeOrExclude(
     }
 
     if (system && !hasConcepts && !hasFilters && !hasValueSets) {
-        if (loadedCodeSystem) {
-            constraints.push(new Set(
-                extractCodesFromCodeSystem(loadedCodeSystem, { excludeInactive }).map(code => `${system}|${code}`),
-            ));
-        } else {
-            logger.warn(
-                '[ValueSetPackageLoader] CodeSystem not found',
-                terminologyTargetMetadata(system),
-            );
+        const extracted = loadedCodeSystem ? extractCodesFromCodeSystem(loadedCodeSystem, { excludeInactive }) : [];
+        if (extracted.length > 0) {
+            constraints.push(new Set(extracted.map(code => `${system}|${code}`)));
+        } else if (system === 'urn:iso:std:iso:3166') {
+            constraints.push(new Set(iso3166QualifiedCodes(system)));
+        } else if (!loadedCodeSystem) {
+            logger.warn('[ValueSetPackageLoader] CodeSystem not found', terminologyTargetMetadata(system));
         }
     }
 

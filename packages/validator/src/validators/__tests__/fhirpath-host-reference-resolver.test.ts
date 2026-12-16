@@ -54,4 +54,32 @@ describe.each(['constraint', 'snapshot'] as const)('%s FHIRPath host references'
     expect(issues.some(issue => issue.code?.includes('evaluation-error'))).toBe(true);
     expect(issues.some(issue => issue.code?.endsWith('host-reference'))).toBe(false);
   });
+
+  it('resolves contained #id targets inside Bundle entries for Bundle-level constraints (Fix #115)', async () => {
+    const bundleDef: StructureDefinition = {
+      resourceType: 'StructureDefinition', url: 'https://example.test/BundleResolve',
+      name: 'BundleResolveTest', type: 'Bundle', kind: 'resource',
+      snapshot: { element: [{ path: 'Bundle', constraint: [{
+        key: 'bundle-device-exists', severity: 'error', human: 'Device must resolve',
+        expression: 'entry.resource.ofType(Observation).all(device.resolve().exists())',
+      }] }] },
+    };
+    const makeBundle = (deviceRef: string) => ({
+      resourceType: 'Bundle',
+      entry: [{ resource: {
+        resourceType: 'Observation',
+        contained: [{ resourceType: 'Device', id: 'dev1' }],
+        device: { reference: deviceRef },
+      } }],
+    });
+    const constraint = new ConstraintValidator();
+    const snapshot = new SDFHIRPathExecutor();
+    const runBundle = (bundleRes: Record<string, unknown>) => engine === 'constraint'
+      ? constraint.validate(bundleRes, bundleDef.snapshot!.element, bundleDef.url, { fhirVersion: 'R4' })
+      : snapshot.execute({ resource: bundleRes, resourceType: 'Bundle', structureDef: bundleDef, fhirVersion: 'R4' });
+
+    expect(await runBundle(makeBundle('#dev1'))).toEqual([]);
+    expect(await runBundle(makeBundle('#missing')))
+      .toContainEqual(expect.objectContaining({ ruleId: 'bundle-device-exists', severity: 'error' }));
+  });
 });

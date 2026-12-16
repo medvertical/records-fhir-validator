@@ -48,12 +48,12 @@ function resolveSingleReference(
 
   if (rawReference.startsWith('#') && isObjectRecord(context.rootResource)) {
     const containedId = rawReference.slice(1);
-    const contained = Array.isArray(context.rootResource.contained)
-      ? context.rootResource.contained.find(candidate =>
-        isObjectRecord(candidate) && candidate.id === containedId
-      )
-      : undefined;
-    return contained;
+    const contained = findContainedById(context.rootResource, containedId);
+    if (contained !== undefined) return contained;
+    if (context.rootResource.resourceType === 'Bundle' && Array.isArray(context.rootResource.entry)) {
+      return resolveContainedInBundleEntry(context.rootResource.entry, reference, containedId);
+    }
+    return undefined;
   }
 
   const normalizedReference = normalizeFhirReferenceKey(rawReference);
@@ -130,6 +130,51 @@ function absoluteReferenceStub(rawReference: string, normalizedReference: string
   const [resourceType, id] = normalizedReference.split('/');
   if (!resourceType || !id || !KNOWN_FHIR_RESOURCE_TYPES.has(resourceType)) return undefined;
   return { resourceType, id };
+}
+
+function findContainedById(resource: Record<string, unknown>, containedId: string): unknown {
+  if (!Array.isArray(resource.contained)) return undefined;
+  return resource.contained.find(candidate =>
+    isObjectRecord(candidate) && candidate.id === containedId,
+  );
+}
+
+export function resolveContainedInBundleEntry(
+  bundleEntries: readonly unknown[],
+  referenceNode: unknown,
+  containedId: string,
+): unknown {
+  if (isObjectRecord(referenceNode)) {
+    for (const entry of bundleEntries) {
+      if (!isObjectRecord(entry) || !isObjectRecord(entry.resource)) continue;
+      if (containsObjectIdentity(entry.resource, referenceNode, new WeakSet())) {
+        return findContainedById(entry.resource, containedId);
+      }
+    }
+    return undefined;
+  }
+  const matches: unknown[] = [];
+  for (const entry of bundleEntries) {
+    if (!isObjectRecord(entry) || !isObjectRecord(entry.resource)) continue;
+    const match = findContainedById(entry.resource, containedId);
+    if (match !== undefined) matches.push(match);
+  }
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function containsObjectIdentity(
+  node: unknown,
+  target: object,
+  visited: WeakSet<object>,
+): boolean {
+  if (!node || typeof node !== 'object') return false;
+  if (node === target) return true;
+  if (visited.has(node)) return false;
+  visited.add(node);
+  if (Array.isArray(node)) {
+    return node.some(item => containsObjectIdentity(item, target, visited));
+  }
+  return Object.values(node).some(value => containsObjectIdentity(value, target, visited));
 }
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {

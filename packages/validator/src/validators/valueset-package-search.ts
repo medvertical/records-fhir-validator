@@ -63,6 +63,14 @@ export function declarationsDeclaringCanonical(
     return sharedCanonicalIndex.declarationsFor(packageDirectories, resourceType, canonical);
 }
 
+export function knownDeclarationsDeclaringCanonical(
+    packageDirectories: string[],
+    resourceType: string,
+    canonical: string,
+): Promise<readonly CanonicalDeclaration[] | null> {
+    return sharedCanonicalIndex.knownDeclarationsFor(packageDirectories, resourceType, canonical);
+}
+
 export function packagesDeclaringCanonical(
     packageDirectories: string[],
     resourceType: string,

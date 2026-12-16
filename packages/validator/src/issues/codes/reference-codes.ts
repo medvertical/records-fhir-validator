@@ -40,6 +40,11 @@ export const ReferenceCodes = {
         severity: 'warning',
         description: 'Relative reference carries a path before ResourceType/id',
     },
+    'reference-syntax-suspicious': {
+        aspect: 'reference',
+        severity: 'warning',
+        description: 'Relative reference syntax looks malformed and should be checked',
+    },
     'reference-invalid-bundle-relative': {
         aspect: 'reference',
         severity: 'error',
@@ -79,6 +84,11 @@ export const ReferenceCodes = {
         aspect: 'reference',
         severity: 'error',
         description: 'Reference target conforms to none of the targetProfiles made for its type',
+    },
+    'reference-aggregation-invalid': {
+        aspect: 'reference',
+        severity: 'error',
+        description: 'Reference locality does not satisfy the allowed aggregation mode(s)',
     },
     'reference-validation-error': {
         aspect: 'reference',

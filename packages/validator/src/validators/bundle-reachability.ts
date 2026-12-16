@@ -1,5 +1,6 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/index.js';
+import { KNOWN_FHIR_RESOURCE_TYPES } from '../reference/reference-resource-types.js';
 import { deriveBundleBaseUrl, extractAttachmentUrls, extractReferencesWithPaths } from './bundle-reference-utils.js';
 
 export function validateBundleReachability(
@@ -19,6 +20,9 @@ export function validateBundleReachability(
 
     const { fullUrlIndex, versionedFullUrlIndex } = buildFullUrlIndexes(entries);
     const forward = buildBundleForwardGraph(entries, fullUrlIndex, versionedFullUrlIndex);
+    if (bundleType === 'document') {
+        linkDocumentStylesheets(bundleRecord, entries, forward, fullUrlIndex, versionedFullUrlIndex);
+    }
     const reachable = bfsBundleGraph(entries.length, forward);
     issues.push(...reverseLinkedEntryIssues(entries, forward, bundleType, fhirVersion));
 
@@ -202,11 +206,15 @@ function buildBundleForwardGraph(
 function sourceFullUrlMatchesResource(fullUrl: unknown, resource: unknown): boolean {
     if (typeof fullUrl !== 'string' || !/^https?:\/\//.test(fullUrl)) return true;
     const resourceRecord = asRecord(resource);
-    if (typeof resourceRecord?.resourceType !== 'string' || typeof resourceRecord.id !== 'string') return true;
+    if (typeof resourceRecord?.resourceType !== 'string') return true;
     try {
         const segments = new URL(fullUrl).pathname.split('/').filter(Boolean);
-        return segments.length < 2 ||
-            (segments.at(-2) === resourceRecord.resourceType && segments.at(-1) === resourceRecord.id);
+        if (segments.length < 2) return true;
+        if (typeof resourceRecord.id !== 'string' || resourceRecord.id.length === 0) {
+            return !(KNOWN_FHIR_RESOURCE_TYPES.has(segments.at(-2) ?? '')
+                && /^[A-Za-z0-9\-.]{1,64}$/.test(segments.at(-1) ?? ''));
+        }
+        return segments.at(-2) === resourceRecord.resourceType && segments.at(-1) === resourceRecord.id;
     } catch {
         return true;
     }
@@ -216,6 +224,33 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     return typeof value === 'object' && value !== null && !Array.isArray(value)
         ? value as Record<string, unknown>
         : undefined;
+}
+
+function linkDocumentStylesheets(
+    bundleRecord: Record<string, unknown> | undefined,
+    entries: unknown[],
+    forward: Set<number>[],
+    fullUrlIndex: Map<string, number[]>,
+    versionedFullUrlIndex: Map<string, number[]>,
+): void {
+    const links = Array.isArray(bundleRecord?.link) ? bundleRecord.link : [];
+    const entry0FullUrl = typeof asRecord(entries[0])?.fullUrl === 'string'
+        ? asRecord(entries[0])!.fullUrl as string
+        : undefined;
+    for (const rawLink of links) {
+        const link = asRecord(rawLink);
+        if (link?.relation !== 'stylesheet' || typeof link.url !== 'string' || !link.url) continue;
+        let target = resolveLiteralRefToEntryIndex(link.url, entry0FullUrl, fullUrlIndex, versionedFullUrlIndex);
+        if (target === null) {
+            const matchIndex = entries.findIndex(entry => {
+                const resource = asRecord(asRecord(entry)?.resource);
+                return typeof resource?.resourceType === 'string' && typeof resource.id === 'string'
+                    && `${resource.resourceType}/${resource.id}` === link.url;
+            });
+            if (matchIndex !== -1) target = matchIndex;
+        }
+        if (target !== null && target !== 0) forward[0].add(target);
+    }
 }
 
 function bfsBundleGraph(size: number, forward: Set<number>[]): Set<number> {

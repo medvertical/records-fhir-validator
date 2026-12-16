@@ -1,7 +1,9 @@
-import { dedupeTerminologyBindingEvidence } from '@records-fhir/validation-types';
+import { dedupeTerminologyBindingEvidence, type ValidationIssue } from '@records-fhir/validation-types';
 import { BatchValidationAbortedError } from './batch-validator.js';
 import { getDeclaredProfiles } from './declared-profile-utils.js';
 import { mergeDeclaredProfileIssues } from './validation-issue-dedupe.js';
+import { createProfileFallbackIssue } from './profile-loader-utils.js';
+import type { StructureDefinitionLoader } from './structure-definition-loader.js';
 import type { AspectResult, MultiAspectValidateResult, ValidateOneFn } from './multi-aspect-types.js';
 
 /** Every declared profile constrains the same resource; descendants are counted only once. */
@@ -60,4 +62,68 @@ export async function validateProfileSelection(
     }
   }
   return { ...primary, isValid, aspects };
+}
+
+/**
+ * Collect `profile-not-resolved` warnings for declared `meta.profile[i]`
+ * entries not already covered by `explicitProfileUrl` or the base resource SD.
+ */
+export async function collectUnresolvedDeclaredProfileWarnings(params: {
+  resource: unknown;
+  explicitProfileUrl: string;
+  fhirVersion: 'R4' | 'R5' | 'R6';
+  sdLoader: StructureDefinitionLoader;
+}): Promise<ValidationIssue[]> {
+  const { resource, explicitProfileUrl, fhirVersion, sdLoader } = params;
+  if (typeof sdLoader?.loadProfile !== 'function') return [];
+  if (!resource || typeof resource !== 'object' || Array.isArray(resource)) return [];
+  const record = resource as Record<string, unknown>;
+  const resourceType = typeof record.resourceType === 'string' && record.resourceType ? record.resourceType : null;
+  if (!resourceType) return [];
+  const rawProfiles = record.meta && typeof record.meta === 'object' && !Array.isArray(record.meta)
+    ? (record.meta as Record<string, unknown>).profile : undefined;
+  if (!Array.isArray(rawProfiles)) return [];
+  const seen = new Set<string>([explicitProfileUrl, `http://hl7.org/fhir/StructureDefinition/${resourceType}`]);
+  const warnings: ValidationIssue[] = [];
+  for (let i = 0; i < rawProfiles.length; i++) {
+    const raw = rawProfiles[i];
+    if (typeof raw !== 'string') continue;
+    const candidate = raw.trim();
+    if (!candidate || seen.has(candidate) || !/^[a-zA-Z][a-zA-Z0-9+.-]*:\S+$/.test(candidate)) continue;
+    seen.add(candidate);
+    const resolved = await sdLoader.loadProfile(candidate, fhirVersion).catch(() => null);
+    if (!resolved) {
+      warnings.push({
+        ...createProfileFallbackIssue(candidate, resourceType, sdLoader),
+        path: `${resourceType}.meta.profile[${i}]`,
+      });
+    }
+  }
+  return warnings;
+}
+
+/**
+ * In an explicit-profile run, secondary `meta.profile` constraints are not applied,
+ * but unresolvable declared `meta.profile[i]` entries still surface a warning.
+ */
+export async function appendUnresolvedDeclaredProfileWarnings(params: {
+  resource: unknown;
+  explicitProfileUrl: string;
+  fhirVersion: 'R4' | 'R5' | 'R6';
+  sdLoader: StructureDefinitionLoader;
+  result: MultiAspectValidateResult;
+}): Promise<void> {
+  const { result, ...collectParams } = params;
+  const warnings = await collectUnresolvedDeclaredProfileWarnings(collectParams);
+  if (warnings.length === 0) return;
+  const profileAspect = result.aspects.find((aspect) => aspect.aspect === 'profile');
+  if (profileAspect) {
+    mergeDeclaredProfileIssues(profileAspect.issues, warnings);
+    profileAspect.evidenceIssues ??= [...profileAspect.issues];
+    mergeDeclaredProfileIssues(profileAspect.evidenceIssues, warnings);
+    return;
+  }
+  result.aspects.push({
+    aspect: 'profile', isValid: true, issues: warnings, evidenceIssues: [...warnings], validationTime: 0,
+  });
 }

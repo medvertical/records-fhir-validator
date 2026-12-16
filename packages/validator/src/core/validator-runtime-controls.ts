@@ -31,6 +31,7 @@ export class ValidatorRuntimeControls {
     private readonly components: RecordsValidatorComponents,
     private readonly profileWarmupCoordinator: ProfileWarmupCoordinator,
     initialTerminologyConfig?: Partial<TerminologyResolutionWithProviderConfig>,
+    private readonly basePackageVersionPins?: Readonly<Record<string, string>>,
   ) {
     if (initialTerminologyConfig) {
       this.configureTerminologyResolution(initialTerminologyConfig);
@@ -39,7 +40,7 @@ export class ValidatorRuntimeControls {
 
   applySettings(settings?: ValidationSettings): void {
     if (!settings) return;
-    applyProfileLoadingSettings(this.components.sdLoader, settings);
+    applyProfileLoadingSettings(this.components.sdLoader, settings, this.basePackageVersionPins);
     const txConfig: Partial<TerminologyResolutionWithProviderConfig> = buildTerminologyResolutionConfig(settings);
     if (this.configuredProvider && !('provider' in txConfig)) {
       txConfig.provider = this.configuredProvider;

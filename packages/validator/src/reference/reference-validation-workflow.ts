@@ -3,7 +3,10 @@ import { logger } from '../logger.js';
 import { addR6WarningIfNeeded } from '../utils/r6-support-warnings.js';
 import { extractReferences } from './reference-format-validator.js';
 import { validateContainedReferenceIssues } from './reference-contained-validation.js';
-import { validateParametersReferenceIssues } from './parameters-reference-validation.js';
+import {
+  validateParametersReferenceIssues,
+  type ParametersReferenceContext,
+} from './parameters-reference-validation.js';
 import { validateExtractedReferences } from './reference-extracted-validation.js';
 import {
   normalizeReferenceValidationArgs,
@@ -35,6 +38,7 @@ export class ReferenceValidationWorkflow {
     fhirVersionOrSettings?: 'R4' | 'R5' | 'R6' | ValidationSettings,
     settings?: ValidationSettings,
     resourceFetcher?: ReferenceResourceFetcher,
+    parametersContext?: ParametersReferenceContext,
   ): Promise<ValidationIssue[]> {
     let issues: ValidationIssue[] = [];
     const startedAt = Date.now();
@@ -66,10 +70,14 @@ export class ReferenceValidationWorkflow {
       logger.debug(
         `[ReferenceValidator] Found ${extractedReferences.length} references to validate`,
       );
+      const allowConditionalReferences =
+        (effectiveResourceType === 'Bundle' && getResourceString(resource, 'type') === 'transaction')
+        || parametersContext?.enclosingBundleType === 'transaction';
       issues.push(...validateExtractedReferences(
         extractedReferences,
         effectiveResourceType,
         this.constraintValidator,
+        { allowConditionalReferences },
       ));
       issues.push(...await validateContainedReferenceIssues(resource, effectiveResourceType));
       issues.push(...await validateParametersReferenceIssues(
@@ -77,6 +85,7 @@ export class ReferenceValidationWorkflow {
         effectiveResourceType,
         extractedReferences,
         resourceFetcher,
+        parametersContext,
       ));
       issues.push(...await this.runtime.validateRecursiveReferences(
         resource,

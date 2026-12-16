@@ -11,6 +11,7 @@ import { createValidationIssue } from '../issues/index.js';
 
 type FhirRecord = Record<string, unknown>;
 export type SupportingLookup = (resourceType: string, canonicalOrRef: string) => FhirRecord | null;
+export { validateMeasureReportDefinition } from './measure-report-rules.js';
 
 export interface MeasureValidationOptions {
   forPublication?: boolean;
@@ -22,10 +23,6 @@ const CQL_LANGUAGES = new Set([
   'text/cql', 'text/cql-identifier', 'text/cql.identifier', 'text/cql-expression',
 ]);
 const CQF_LIBRARY = 'http://hl7.org/fhir/StructureDefinition/cqf-library';
-const SCORING_EXT_URLS = new Set([
-  'http://hl7.org/fhir/uv/cqm/StructureDefinition/cqm-scoring',
-  'http://hl7.org/fhir/us/cqfmeasures/StructureDefinition/cqfm-scoring',
-]);
 const ELM_CONTENT_TYPES = new Set(['application/elm+xml', 'application/elm+json']);
 const SHAREABLE_MEASURE_FIELDS: ReadonlyArray<{ field: string; word: string }> = [
   { field: 'version', word: 'is mandatory, but it is not present' },
@@ -91,110 +88,37 @@ export function validateMeasureDefinition(
         report('measure-stratifier-code-missing', stratifierPath,
           'A measure group stratifier should have a code when there is more than one population');
       }
-      const criteria = isRecord(stratifier.criteria) ? stratifier.criteria : undefined;
-      if (criteria && typeof criteria.language === 'string' && criteria.language === CQL_IDENTIFIER_LANGUAGE && !namesLibrary
-        && !(typeof criteria.reference === 'string' && criteria.reference.length > 0)) {
-        report('measure-criteria-cql-library-missing', `${stratifierPath}.criteria`,
-          'No Library or expression reference is declared for this CQL identifier criterion', 'error');
+      if (resolvedLibraries !== undefined) {
+        checkCqlCriteria(stratifier.criteria, `${stratifierPath}.criteria`, resolvedLibraries, report);
+        records(stratifier.component).forEach((component, compIdx) => {
+          checkCqlCriteria(
+            component.criteria,
+            `${stratifierPath}.component[${compIdx}].criteria`,
+            resolvedLibraries,
+            report,
+          );
+        });
+      } else {
+        const criteria = isRecord(stratifier.criteria) ? stratifier.criteria : undefined;
+        if (criteria && typeof criteria.language === 'string' && criteria.language === CQL_IDENTIFIER_LANGUAGE && !namesLibrary
+          && !(typeof criteria.reference === 'string' && criteria.reference.length > 0)) {
+          report('measure-criteria-cql-library-missing', `${stratifierPath}.criteria`,
+            'No Library or expression reference is declared for this CQL identifier criterion', 'error');
+        }
       }
     });
   });
+
+  if (resolvedLibraries !== undefined) {
+    records(measure.supplementalData).forEach((item, index) => {
+      checkCqlCriteria(item.criteria, `Measure.supplementalData[${index}].criteria`, resolvedLibraries, report);
+    });
+  }
 
   if (options?.forPublication) {
     validateShareableMeasure(measure, report);
   }
   return issues;
-}
-
-export function validateMeasureReportDefinition(
-  reportResource: FhirRecord,
-  lookupSupporting?: SupportingLookup,
-): ValidationIssue[] {
-  if (reportResource.resourceType !== 'MeasureReport' || !lookupSupporting) return [];
-  const measureUrl = typeof reportResource.measure === 'string' ? reportResource.measure : undefined;
-  if (!measureUrl) return [];
-  const measure = lookupSupporting('Measure', measureUrl);
-  if (!measure) return [];
-
-  const topScoring = extractScoringCode(measure);
-  const measureGroups = records(measure.group);
-  const reportGroups = records(reportResource.group);
-  const issues: ValidationIssue[] = [];
-
-  for (let gi = 0; gi < reportGroups.length; gi++) {
-    const rGroup = reportGroups[gi];
-    const rLinkId = typeof rGroup.linkId === 'string' && rGroup.linkId.length > 0 ? rGroup.linkId : undefined;
-    const mGroup = rLinkId
-      ? (measureGroups.find(mg => mg.linkId === rLinkId) ?? measureGroups[gi])
-      : measureGroups[gi];
-
-    if (rLinkId) {
-      const linkedGroup = measureGroups.find(mg => mg.linkId === rLinkId);
-      if (!linkedGroup) {
-        issues.push(createValidationIssue({
-          code: 'business-rule-measure-report-linkid-unknown',
-          path: `MeasureReport.group[${gi}]`,
-          resourceType: 'MeasureReport',
-          customMessage: `The linkId '${rLinkId}' does not match any group in the referenced Measure`,
-          severityOverride: 'error',
-        }));
-      } else if (rGroup.code !== undefined && linkedGroup.code !== undefined) {
-        const rCode = codeFromConcept(rGroup.code);
-        const mCode = codeFromConcept(linkedGroup.code);
-        if (rCode && mCode && rCode !== mCode) {
-          issues.push(createValidationIssue({
-            code: 'business-rule-measure-report-linkid-code-mismatch',
-            path: `MeasureReport.group[${gi}]`,
-            resourceType: 'MeasureReport',
-            customMessage: `The linkId provided (${rLinkId}) does not match the code specified in the measure report (${rCode})`,
-            severityOverride: 'error',
-          }));
-        }
-      }
-    }
-
-    const scoring = (mGroup ? extractScoringCode(mGroup) : undefined) ?? topScoring;
-    if (scoring === 'cohort' && reportResource.type !== 'data-collection' && !hasMeasureScore(rGroup)) {
-      issues.push(createValidationIssue({
-        code: 'measure-report-cohort-missing-score',
-        path: `MeasureReport.group[${gi}]`,
-        resourceType: 'MeasureReport',
-        customMessage: 'A measureScore is required when the Measure.scoring=cohort',
-        severityOverride: 'error',
-      }));
-    }
-
-    if (scoring !== 'ratio') continue;
-
-    const score = isRecord(rGroup.measureScore) ? rGroup.measureScore : undefined;
-    if (!score) continue;
-    const hasUnit = (typeof score.unit === 'string' && score.unit.length > 0)
-      || (typeof score.code === 'string' && score.code.length > 0);
-    if (!hasUnit) {
-      issues.push(createValidationIssue({
-        code: 'measure-report-ratio-missing-unit',
-        path: `MeasureReport.group[${gi}].measureScore`,
-        resourceType: 'MeasureReport',
-        customMessage: 'A unit should be present when the scoring type is ratio',
-        severityOverride: 'warning',
-      }));
-    }
-  }
-  return issues;
-}
-
-const MEASURE_SCORE_KEYS = [
-  'measureScore',
-  'measureScoreQuantity',
-  'measureScoreDateTime',
-  'measureScoreCodeableConcept',
-  'measureScorePeriod',
-  'measureScoreRange',
-  'measureScoreDuration',
-] as const;
-
-function hasMeasureScore(group: FhirRecord): boolean {
-  return MEASURE_SCORE_KEYS.some(key => group[key] !== undefined && group[key] !== null);
 }
 
 function checkCqlCriteria(
@@ -205,6 +129,7 @@ function checkCqlCriteria(
 ): void {
   const criteria = isRecord(rawCriteria) ? rawCriteria : undefined;
   if (!criteria || typeof criteria.language !== 'string' || !CQL_LANGUAGES.has(criteria.language)) return;
+  if (typeof criteria.reference === 'string' && criteria.reference.length > 0) return;
   if (resolvedLibraries.length === 0) {
     report('measure-criteria-cql-library-missing', criteriaPath, 'No CQL Libraries found on this Measure', 'error');
     return;
@@ -218,6 +143,125 @@ function checkCqlCriteria(
       report('measure-library-no-elm', criteriaPath, `Warning in ${libRef}: No compiled version of CQL found`, 'warning');
     }
   }
+  if (typeof criteria.expression !== 'string') return;
+  const target = parseCqlExpressionTarget(criteria.expression, criteria.language);
+  if (!target) return;
+  if (target.namespace) {
+    checkQualifiedCqlTarget(target.namespace, target.name, criteriaPath, resolvedLibraries, report);
+  } else if (resolvedLibraries.length === 1) {
+    const elm = extractElmMetadata(resolvedLibraries[0]);
+    if (elm.definitions !== null && !elm.definitions.has(target.name)) {
+      const lib = resolvedLibraries[0];
+      const libRef = typeof lib.url === 'string' ? lib.url : (typeof lib.id === 'string' ? lib.id : 'Library');
+      report('measure-criteria-cql-function-not-found', criteriaPath,
+        `The function ${target.name} does not exist in the library ${libRef}`, 'error');
+    }
+  }
+}
+
+function checkQualifiedCqlTarget(
+  namespace: string,
+  name: string,
+  criteriaPath: string,
+  resolvedLibraries: FhirRecord[],
+  report: (code: string, path: string, message: string, severity?: ValidationSeverity) => void,
+): void {
+  const entries = resolvedLibraries.map(lib => ({ lib, elm: extractElmMetadata(lib) }));
+  const matched = entries.find(entry => libraryMatchesNamespace(entry.lib, namespace, entry.elm.identifierId));
+  if (!matched) {
+    report('measure-criteria-cql-namespace-not-found', criteriaPath,
+      `No matching Library found for the namespace ${namespace}`, 'error');
+    return;
+  }
+  if (matched.elm.definitions !== null && !matched.elm.definitions.has(name)) {
+    const libRef = typeof matched.lib.url === 'string'
+      ? matched.lib.url
+      : (typeof matched.lib.id === 'string' ? matched.lib.id : namespace);
+    report('measure-criteria-cql-function-not-found', criteriaPath,
+      `The function ${name} does not exist in the library ${libRef}`, 'error');
+  }
+}
+
+function parseCqlExpressionTarget(
+  expression: string,
+  language: string,
+): { namespace?: string; name: string } | null {
+  const trimmed = expression.trim();
+  if (!trimmed) return null;
+  const qualified = trimmed.match(/^([A-Za-z_][A-Za-z0-9_]*)\.(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))$/);
+  if (qualified) {
+    return { namespace: qualified[1], name: qualified[2] ?? qualified[3] };
+  }
+  if (language === 'text/cql-identifier' || language === 'text/cql.identifier') {
+    const unqualified = trimmed.match(/^(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))$/);
+    if (unqualified) {
+      return { name: unqualified[1] ?? unqualified[2] };
+    }
+  }
+  return null;
+}
+
+function extractElmMetadata(lib: FhirRecord): { identifierId?: string; definitions: Set<string> | null } {
+  let identifierId: string | undefined;
+  let definitions: Set<string> | null = null;
+  for (const attachment of records(lib.content)) {
+    if (typeof attachment.contentType !== 'string' || typeof attachment.data !== 'string' || !attachment.data) continue;
+    if (!ELM_CONTENT_TYPES.has(attachment.contentType)) continue;
+    const text = Buffer.from(attachment.data, 'base64').toString('utf8');
+    if (attachment.contentType === 'application/elm+xml') {
+      const idMatch = text.match(/<identifier\b[^>]*\bid="([^"]+)"/);
+      if (idMatch && !identifierId) identifierId = decodeXmlEntities(idMatch[1]);
+      const stmtsMatch = text.match(/<statements\b[^>]*>([\s\S]*?)<\/statements>/);
+      if (stmtsMatch) {
+        const names: Set<string> = definitions ?? new Set<string>();
+        const defPattern = /<def\b[^>]*\bname="([^"]+)"/g;
+        let match: RegExpExecArray | null;
+        while ((match = defPattern.exec(stmtsMatch[1])) !== null) {
+          names.add(decodeXmlEntities(match[1]));
+        }
+        definitions = names;
+      }
+    } else if (attachment.contentType === 'application/elm+json') {
+      try {
+        const parsed = JSON.parse(text) as {
+          library?: { identifier?: { id?: unknown }; statements?: { def?: Array<{ name?: unknown }> } };
+        };
+        if (typeof parsed?.library?.identifier?.id === 'string' && !identifierId) {
+          identifierId = parsed.library.identifier.id;
+        }
+        const defs = parsed?.library?.statements?.def;
+        if (Array.isArray(defs)) {
+          const names: Set<string> = definitions ?? new Set<string>();
+          for (const item of defs) {
+            if (typeof item?.name === 'string') names.add(item.name);
+          }
+          definitions = names;
+        }
+      } catch {
+        // Malformed ELM JSON cannot prove definition presence or absence.
+      }
+    }
+  }
+  return { identifierId, definitions };
+}
+
+function libraryMatchesNamespace(lib: FhirRecord, namespace: string, elmId?: string): boolean {
+  if (lib.name === namespace || lib.id === namespace || elmId === namespace) return true;
+  if (typeof lib.url === 'string' && lib.url.length > 0) {
+    const bare = lib.url.split('|', 1)[0].replace(/\/+$/, '');
+    const trailing = bare.slice(bare.lastIndexOf('/') + 1);
+    if (trailing === namespace) return true;
+  }
+  return false;
+}
+
+function decodeXmlEntities(value: string): string {
+  return value
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
 }
 
 function validateShareableMeasure(
@@ -278,28 +322,6 @@ function resolveMeasureLibraries(
     }
   }
   return libs;
-}
-
-function extractScoringCode(container: FhirRecord): string | undefined {
-  const direct = codeFromConcept(container.scoring);
-  if (direct) return direct;
-  for (const ext of records(container.extension)) {
-    if (typeof ext.url === 'string' && SCORING_EXT_URLS.has(ext.url)) {
-      const code = codeFromConcept(ext.valueCodeableConcept);
-      if (code) return code;
-    }
-  }
-  return undefined;
-}
-
-function codeFromConcept(value: unknown): string | undefined {
-  if (!isRecord(value) || !Array.isArray(value.coding)) return undefined;
-  for (const coding of value.coding) {
-    if (isRecord(coding) && typeof coding.code === 'string' && coding.code.length > 0) {
-      return coding.code;
-    }
-  }
-  return undefined;
 }
 
 function records(value: unknown): FhirRecord[] {

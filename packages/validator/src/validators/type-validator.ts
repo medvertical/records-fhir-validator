@@ -37,6 +37,7 @@ import {
 import { validateDecimalIssues } from './decimal-range-validator.js';
 import { resolveNumberSourceAtPath } from '../input/number-source.js';
 import { validateIntegerRange } from './integer-range-validator.js';
+import { validateOidPrimitiveIssues } from './primitive-identifier-format-rules.js';
 
 type FhirVersion = 'R4' | 'R5' | 'R6';
 
@@ -121,6 +122,8 @@ export class TypeValidator {
         if (typeof value === 'string') {
           if (effectiveType === 'base64Binary') {
             issues.push(...validateBase64BinaryIssues(value, path, profileUrl, fhirVersion));
+          } else if (effectiveType === 'oid') {
+            issues.push(...validateOidPrimitiveIssues(value, path, inferResourceTypeFromPath(path), profileUrl));
           } else {
             const formatIssue = validatePrimitiveStringFormat(value, effectiveType, path, profileUrl, fhirVersion);
             if (formatIssue) {

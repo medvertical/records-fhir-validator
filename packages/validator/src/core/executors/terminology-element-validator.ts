@@ -20,6 +20,10 @@ import {
   getResourceType,
   isDirectResourceElementPath,
 } from './terminology-executor-helpers.js';
+import {
+  filterExpansionAuthorizedDisplayIssues,
+  resolveContainedValueSet,
+} from '../../validators/valueset-contained-resolver.js';
 import { validateExternalCodeSystems } from './terminology-external-code-system-rules.js';
 import { UCUM_BEARING_TYPES, validateUcumAtPath } from './terminology-ucum-rules.js';
 import type { TerminologySlicePlanCache } from './terminology-slice-plan-cache.js';
@@ -80,12 +84,13 @@ export async function validateTerminologyElement(
     : (typeof configuredLanguage === 'string' && configuredLanguage ? configuredLanguage : undefined);
   const elementTypes = getElementTypeCodes(elementDef);
   const isChoiceElement = path.endsWith('[x]');
+  const containedBoundValueSet = resolveContainedValueSet(params.structureDef, elementDef.binding?.valueSet);
 
   if (elementTypes.includes('CodeableConcept')) {
     const targets = getValidationTargets(resource, path).filter(
       (target) => target.value !== null && target.value !== undefined,
     );
-    issues.push(...await runChunked(targets, TARGET_VALIDATION_CONCURRENCY, async (target) => {
+    const extIssues = await runChunked(targets, TARGET_VALIDATION_CONCURRENCY, async (target) => {
       if (isChoiceElement && !target.fullPath.endsWith('CodeableConcept')) return [];
       const concept = asRecord(target.value);
       if (!Array.isArray(concept?.coding)) return [];
@@ -101,13 +106,14 @@ export async function validateTerminologyElement(
         displayLanguage,
         deps.ucumVersion,
       );
-    }));
+    });
+    issues.push(...filterExpansionAuthorizedDisplayIssues(extIssues, containedBoundValueSet, displayLanguage));
   }
   if (elementTypes.includes('Coding')) {
     const targets = getValidationTargets(resource, path).filter(
       (target) => target.value !== null && target.value !== undefined,
     );
-    issues.push(...await runChunked(targets, TARGET_VALIDATION_CONCURRENCY, async (target) => {
+    const extIssues = await runChunked(targets, TARGET_VALIDATION_CONCURRENCY, async (target) => {
       if (isChoiceElement && !target.fullPath.endsWith('Coding')) return [];
       return validateExternalCodeSystems(
         target.value,
@@ -121,7 +127,8 @@ export async function validateTerminologyElement(
         displayLanguage,
         deps.ucumVersion,
       );
-    }));
+    });
+    issues.push(...filterExpansionAuthorizedDisplayIssues(extIssues, containedBoundValueSet, displayLanguage));
   }
 
   if (elementTypes.some((type) => UCUM_BEARING_TYPES.has(type))) {
@@ -232,12 +239,14 @@ async function createCandidateBindingValidator(
         fhirVersion,
       )),
   );
+  const containedValueSet = resolveContainedValueSet(structureDef, effectiveBinding?.valueSet) ?? undefined;
   return async (candidate, path) => {
     const issues: ValidationIssue[] = [];
     const primary = await valueSetValidator.validateBinding(candidate, effectiveBinding, path, {
       profileUrl,
       fhirVersion,
       displayLanguage,
+      containedValueSet,
     });
     if (!shouldSuppressValueSetSliceMembershipIssue(elementDef, structureDef, primary, slicePlanCache)) {
       issues.push(...primary);

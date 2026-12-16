@@ -155,7 +155,7 @@ export class SnapshotGenerator {
     let baseSnapshot = baseProfile.snapshot?.element || [];
     let baseResultKey: string | undefined;
     let baseBasisVerified = isBasisVerifiedProfile(baseProfile);
-    if (strict || (baseSnapshot.length === 0 && baseProfile.differential)) {
+    if (strict || (baseSnapshot.length === 0 && (baseProfile.differential || baseProfile.baseDefinition))) {
       const baseKey = snapshotTypeRecursionKey(baseProfile.url, baseProfile, family);
       if (expanding.has(baseKey) || expanding.size >= 64) {
         throw new SnapshotBasisUnavailableError('Base profile chain did not terminate');

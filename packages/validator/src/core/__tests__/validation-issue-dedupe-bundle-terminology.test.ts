@@ -83,4 +83,62 @@ describe('Bundle entry terminology dedupe', () => {
       secondEntry,
     ]);
   });
+
+  it('suppresses lower-severity information terminology-coding-missing-system when a warning exists at the same path (Fix #74b)', () => {
+    const withWarning = dedupeIssues([
+      issue({
+        aspect: 'terminology',
+        severity: 'warning',
+        code: 'terminology-coding-missing-system',
+        path: 'Questionnaire.item[0].answerOption[0].valueCoding',
+        resourceType: 'Questionnaire',
+        message: 'Coding has no system',
+      }),
+      issue({
+        aspect: 'terminology',
+        severity: 'information',
+        code: 'terminology-coding-missing-system',
+        path: 'Questionnaire.item[0].answerOption[0].valueCoding',
+        resourceType: 'Questionnaire',
+        message: 'Coding has no system',
+      }),
+    ]);
+    expect(withWarning).toHaveLength(1);
+    expect(withWarning[0].severity).toBe('warning');
+
+    const standaloneInfo = dedupeIssues([
+      issue({
+        aspect: 'terminology',
+        severity: 'information',
+        code: 'terminology-coding-missing-system',
+        path: 'Questionnaire.item[0].answerOption[0].valueCoding',
+        resourceType: 'Questionnaire',
+        message: 'Coding has no system',
+      }),
+    ]);
+    expect(standaloneInfo).toHaveLength(1);
+    expect(standaloneInfo[0].severity).toBe('information');
+  });
+
+  it('suppresses sd-pattern-coding-missing-code when terminology-coding-missing-code exists at the Coding path (Fix #113)', () => {
+    const codingIssue = issue({
+      aspect: 'terminology',
+      severity: 'warning',
+      code: 'terminology-coding-missing-code',
+      path: 'StructureDefinition.differential.element[0].patternCodeableConcept.coding[0]',
+      resourceType: 'StructureDefinition',
+      message: "No code provided for CodeSystem 'https://gematik.de/fhir/isik/CodeSystem/TestCodeSystem'",
+    });
+    const sdPatternCopy = issue({
+      aspect: 'profile',
+      severity: 'warning',
+      code: 'sd-pattern-coding-missing-code',
+      path: 'StructureDefinition.differential.element[0].patternCodeableConcept.coding[0].code',
+      resourceType: 'StructureDefinition',
+      message: "No code provided for CodeSystem 'https://gematik.de/fhir/isik/CodeSystem/TestCodeSystem'",
+    });
+
+    expect(dedupeIssues([sdPatternCopy, codingIssue])).toEqual([codingIssue]);
+    expect(dedupeIssues([sdPatternCopy])).toEqual([sdPatternCopy]);
+  });
 });

@@ -95,4 +95,62 @@ describe('exact display receipts preserve alternative edition Unknowns', () => {
     expect(remaining.filter(issue => issue.code === 'terminology-display-unverified')).toHaveLength(['partial-negative', 'bare-negative'].includes(mode) ? 1 : 0);
     expect(reconcileInvocationDisplayUnknowns(wrapper, issues, 'R4', 'de-DE')).toEqual(issues);
   });
+
+  it('treats non-imported local external CodeSystem display mismatches as reconcilable unknowns while keeping non-external mismatches strict', async () => {
+    const values = new ValueSetValidator(new ValueSetCache(), undefined, []);
+    values.setResolutionConfig({
+      strategy: 'local-first',
+      servers: [{ id: 'tx', name: 'TX', url: 'https://tx.example.test/r4', enabled: true, fhirVersions: ['R4'] }],
+      serverDelegation: { validateCodes: true, expandValueSets: false },
+    });
+    expect(values.registerExternalTerminologyResource({
+      resourceType: 'CodeSystem', url: system, version: '3.1.0', content: 'complete',
+      concept: [{ code: '59261-8', display: 'Hemoglobin A1c/Hemoglobin.total in Blood by IFCC protocol' }],
+    }, 'R4')).toBe(true);
+    expect(values.registerExternalTerminologyResource({
+      resourceType: 'ValueSet', url: 'https://records.test/ValueSet/loinc-obs',
+      compose: { include: [{ system }] },
+    }, 'R4')).toBe(true);
+
+    const loincIssues = await values.validateBinding(
+      { system, code: '59261-8', display: 'Hemoglobin A1c/Hemoglobin.total standardized per IFCC-RMP for CDT in Blood' },
+      { strength: 'extensible', valueSet: 'https://records.test/ValueSet/loinc-obs' },
+      'Observation.code',
+      { fhirVersion: 'R4' },
+    );
+    expect(loincIssues.filter(issue => issue.code === 'terminology-display-mismatch')).toHaveLength(0);
+    expect(loincIssues).toContainEqual(expect.objectContaining({
+      code: 'terminology-display-unverified',
+      details: expect.objectContaining({ localDisplayAuthority: false }),
+    }));
+
+    vi.spyOn(values, 'validateCodeInCodeSystem').mockResolvedValue(
+      parseCodeSystemValidationParameters(parameters('positive'), '59261-8', system),
+    );
+    const wrapper = createTerminologyEvidencePort(values);
+    await wrapper.validateCodeInCodeSystem(
+      '59261-8', system, 'Hemoglobin A1c/Hemoglobin.total standardized per IFCC-RMP for CDT in Blood', 'R4',
+    );
+    expect(reconcileInvocationDisplayUnknowns(wrapper, loincIssues, 'R4')).toEqual([]);
+
+    const nonExternalSystem = 'http://terminology.hl7.org/CodeSystem/v2-0203';
+    expect(values.registerExternalTerminologyResource({
+      resourceType: 'CodeSystem', url: nonExternalSystem, version: '2.9', content: 'complete',
+      concept: [{ code: 'DL', display: "Driver's license number" }],
+    }, 'R4')).toBe(true);
+    expect(values.registerExternalTerminologyResource({
+      resourceType: 'ValueSet', url: 'https://records.test/ValueSet/id-type',
+      compose: { include: [{ system: nonExternalSystem }] },
+    }, 'R4')).toBe(true);
+    const nonExternalIssues = await values.validateBinding(
+      { system: nonExternalSystem, code: 'DL', display: "Driver's License" },
+      { strength: 'required', valueSet: 'https://records.test/ValueSet/id-type' },
+      'Patient.identifier[0].type',
+      { fhirVersion: 'R4' },
+    );
+    expect(nonExternalIssues).toContainEqual(expect.objectContaining({
+      code: 'terminology-display-mismatch',
+      severity: 'error',
+    }));
+  });
 });

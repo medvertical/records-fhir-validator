@@ -132,6 +132,11 @@ function matchesLabel(label: Label, display: string, format: 'loinc' | 'snomed')
   return null;
 }
 
+/** True when a CodeSystem carries an explicit imported terminology provenance source. */
+export function hasImportedTerminologySource(codeSystem: CodeSystem): boolean {
+  return extensions(codeSystem, sourceUrl).length > 0;
+}
+
 /** A provider's language/status contract is used only with its complete own concept descriptions. */
 export function assessImportedTerminologyDisplay(codeSystem: CodeSystem, concept: CodeSystemConcept,
   display: string, displayLanguage?: string): Assessment | null {

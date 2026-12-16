@@ -16,5 +16,6 @@ describe('valueset-types external CodeSystems', () => {
     expect(isExternalCodeSystem('http://loinc.org')).toBe(true);
     expect(isExternalCodeSystem('http://snomed.info/sct')).toBe(true);
     expect(isExternalCodeSystem('http://www.nlm.nih.gov/research/umls/rxnorm')).toBe(true);
+    expect(isExternalCodeSystem('http://hl7.org/fhir/sid/cvx')).toBe(true);
   });
 });

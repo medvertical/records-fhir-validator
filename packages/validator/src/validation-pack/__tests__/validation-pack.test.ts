@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import * as tar from 'tar';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ValidationIssue } from '@records-fhir/validation-types';
+import { DEFAULT_ENGINE_VALIDATION_SETTINGS_R4 } from '@records-fhir/validation-types';
 import { convertGematikRules } from '../../advisor/advisor-rules.js';
 import { readStablePackageFile } from '../../package/package-file-read-authority.js';
 import { parseCompiledValidationPack, type CompiledValidationPack } from '../compiled-validation-pack-schema.js';
@@ -22,7 +23,10 @@ import {
   resolveCandidateDependencyLists,
 } from '../validation-pack-routing.js';
 import { projectSemanticAspectResult, resolveSemanticAspectPlan } from '../../core/semantic-aspect-plan.js';
+import { RecordsValidator } from '../../core/validator-engine.js';
+import { parseFhirJson, parseFhirXml } from '../../input/index.js';
 import { applyNumberSources, extractNumberSources, numberSource, recordNumberSource } from '../../input/number-source.js';
+import { applyResourceRawFormat, extractResourceRawFormat, getResourceRawFormat } from '../../input/raw-format.js';
 import { createIsolatedSlicingValueSetLoader } from '../../validators/slicing-valueset-loader.js';
 
 const tempDirs: string[] = [];
@@ -276,10 +280,36 @@ describe('validation-pack core semantics', () => {
     expect(pins.profileRootPackagePins).toEqual(['de.gematik.isik']);
     expect(pins.multiVersionPackages).toEqual(['hl7.terminology.r4']);
 
-    const config = buildRecordsConfigFromPack(pack, { packageViewDir: '/tmp/view' });
-    expect(config.packageCachePath).toBe('/tmp/view');
-    expect(config.terminologyPackageDirectories).toEqual(['/tmp/view']);
-    expect(config.validationPackPolicy?.packId).toBe('isik5');
+    const isolatedConfig = buildRecordsConfigFromPack(pack, { packageViewDir: '/tmp/view', bundledProfilesPath: null });
+    expect(isolatedConfig.packageCachePath).toBe('/tmp/view');
+    expect(isolatedConfig.terminologyPackageDirectories).toEqual(['/tmp/view']);
+    expect(isolatedConfig.validationPackPolicy?.packId).toBe('isik5');
+
+    const defaultConfig = buildRecordsConfigFromPack(pack, { packageViewDir: '/tmp/view' });
+    expect(defaultConfig.terminologyPackageDirectories).toEqual(['/tmp/view']);
+
+    const noProfileResolved = resolveCandidateDependencyLists(pack, { resourceType: 'Patient' });
+    expect(noProfileResolved.status).toBe('matched');
+
+    const v2GematikUnknown = samplePack({
+      sourceFormat: 'gematik-refv-v2',
+      supportedProfiles: {
+        'https://gematik.de/fhir/epa/StructureDefinition/epa-auditevent': {
+          profileVersions: { '1.3.2': { dependencyLists: ['de.gematik.isik#5.1.3'] }, '0.0.0': { dependencyLists: ['de.gematik.isik#5.1.3'] } },
+        },
+      },
+      policy: {
+        unknownProfilePolicy: 'allow-base-fallback',
+        unknownExtensionPolicy: 'allow',
+        ignoredCodeSystems: [],
+        ignoredValueSets: [],
+        messageTransforms: [],
+      },
+    });
+    expect(resolveCandidateDependencyLists(v2GematikUnknown, {
+      resourceType: 'Organization',
+      meta: { profile: ['https://gematik.de/fhir/ti/StructureDefinition/ti-organization|1.1.1'] },
+    }).status).toBe('unsupported');
   });
 
   it('stores distinct builds of the same package#version in CAS without collision and passes readStablePackageFile', async () => {
@@ -498,5 +528,49 @@ describe('validation-pack core semantics', () => {
     expect(governed.excludedCount).toBe(1);
     expect(governed.resultIssues).toHaveLength(0);
     expect(governed.evidenceIssues[0].disposition).toBe('suppressed');
+  });
+
+  it('tracks rawFormat across JSON/XML parsing and structuredClone, and enforces acceptedEncodings in both single and multi-aspect validation', async () => {
+    const jsonParsed = parseFhirJson('{"resourceType":"Patient","id":"p1"}').resources[0];
+    const xmlParsed = parseFhirXml('<Patient xmlns="http://hl7.org/fhir"><id value="p1"/></Patient>').resources[0];
+
+    expect(getResourceRawFormat(jsonParsed)).toBe('json');
+    expect(getResourceRawFormat(xmlParsed)).toBe('xml');
+
+    const clonedXml = structuredClone(xmlParsed);
+    expect(getResourceRawFormat(clonedXml)).toBeUndefined();
+    applyResourceRawFormat(clonedXml, extractResourceRawFormat(xmlParsed));
+    expect(getResourceRawFormat(clonedXml)).toBe('xml');
+
+    const xmlOnlyPack = samplePack({
+      id: 'eau',
+      supportedProfiles: {},
+      policy: {
+        ...samplePack().policy,
+        unknownProfilePolicy: 'allow-base-fallback',
+        requireDeclaredProfile: false,
+        acceptedEncodings: ['xml'],
+      },
+    });
+    const validator = new RecordsValidator(buildRecordsConfigFromPack(xmlOnlyPack));
+
+    const singleJsonIssues = await validator.validate(jsonParsed, undefined, 'R4');
+    expect(singleJsonIssues.some(issue => issue.code === 'validation-pack-encoding-not-accepted')).toBe(true);
+
+    const aspectJsonResult = await validator.validateAspects(jsonParsed, {
+      fhirVersion: 'R4',
+      aspects: ['structural', 'profile', 'terminology', 'invariant', 'reference', 'metadata'],
+      settings: DEFAULT_ENGINE_VALIDATION_SETTINGS_R4,
+    });
+    expect(aspectJsonResult.isValid).toBe(false);
+    expect(aspectJsonResult.aspects).toHaveLength(6);
+    expect(aspectJsonResult.aspects[0].issues.some(issue => issue.code === 'validation-pack-encoding-not-accepted')).toBe(true);
+
+    const aspectXmlResult = await validator.validateAspects(clonedXml, {
+      fhirVersion: 'R4',
+      aspects: ['structural'],
+      settings: DEFAULT_ENGINE_VALIDATION_SETTINGS_R4,
+    });
+    expect(aspectXmlResult.aspects[0].issues.some(issue => issue.code === 'validation-pack-encoding-not-accepted')).toBe(false);
   });
 });

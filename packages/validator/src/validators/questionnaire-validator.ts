@@ -242,6 +242,7 @@ export class QuestionnaireValidator {
                 questionMap,
                 'QuestionnaireResponse.item',
                 this.cache,
+                answerMap,
             ));
             issues.push(...validateQuestionnaireResponseCodingSystems(
                 responseItems,

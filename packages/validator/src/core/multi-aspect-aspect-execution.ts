@@ -14,6 +14,7 @@ import type { SDFHIRPathExecutor } from '../validators/sd-fhirpath-executor.js';
 import { loadExtensionTargetDefinition, targetProfileResolver, validateReferenceTargetProfileConformance } from './multi-aspect-target-profile-conformance.js';
 import { createProfileConformanceCheck } from './multi-aspect-profile-conformance.js';
 import { observeLiveConformanceInput, type ProfileConformanceReuse } from './profile-conformance-reuse.js';
+import type { ProfileConformanceCycleTracker } from './profile-conformance-cycle.js';
 import type { MultiAspectDeps } from './multi-aspect-dependencies.js';
 import type { MultiAspectResourceContext } from './multi-aspect-resource-preparation.js';
 import type { AspectResult, ValidateOneFn } from './multi-aspect-types.js';
@@ -38,6 +39,7 @@ interface ExecuteSelectedAspectsOptions {
   runAspect: ReturnType<typeof createMultiAspectRunner>;
   validateOne: ValidateOneFn;
   conformanceReuse?: ProfileConformanceReuse;
+  conformanceCycleTracker?: ProfileConformanceCycleTracker;
   targetProfileValidator: ReferenceTargetValidator;
   recursionDepth: number;
   skipTargetProfileConformance?: boolean;
@@ -93,7 +95,9 @@ async function executeSelectedAspectsScoped(options: ExecuteSelectedAspectsOptio
           recursionDepth: options.recursionDepth,
           enclosingBundle: ctx.enclosingBundle ?? (ctx.resourceType === 'Bundle' ? ctx.resource : undefined),
           containingResource: options.containingResource ?? ctx.resource,
-          reuse: options.conformanceReuse, settings: options.settings, throwIfStopped: options.throwIfStopped,
+          reuse: options.conformanceReuse,
+          cycleTracker: options.conformanceCycleTracker,
+          settings: options.settings, throwIfStopped: options.throwIfStopped,
           supportingResources: deps.supportingResources, valuesetValidator: deps.valuesetValidator,
         }),
       });
@@ -200,6 +204,7 @@ function validateReferenceIssues(options: ExecuteSelectedAspectsOptions): Promis
     resource: ctx.resource,
     fhirVersion: ctx.fhirVersion,
     settings: options.settings,
+    enclosingBundle: ctx.enclosingBundle,
     resourceFetcher: async (reference, fetchOptions) => {
       fetchOptions?.signal?.throwIfAborted();
       const local = ctx.referenceResolver?.(reference);
@@ -240,7 +245,9 @@ function scheduleParallelAspects(
           recursionDepth: options.recursionDepth,
           enclosingBundle: ctx.enclosingBundle ?? (ctx.resourceType === 'Bundle' ? ctx.resource : undefined),
           containingResource: options.containingResource ?? ctx.resource,
-          reuse: options.conformanceReuse, settings: options.settings, throwIfStopped: options.throwIfStopped,
+          reuse: options.conformanceReuse,
+          cycleTracker: options.conformanceCycleTracker,
+          settings: options.settings, throwIfStopped: options.throwIfStopped,
           supportingResources: deps.supportingResources, valuesetValidator: deps.valuesetValidator,
         }),
         onIncomplete: issue => incompleteIssues.push(issue),

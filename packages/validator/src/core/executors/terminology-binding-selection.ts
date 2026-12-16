@@ -10,7 +10,9 @@ import {
   codingMatchesPattern,
   codeableConceptMatchesPattern,
   elementMatchesOwnPattern,
+  elementMatchesSliceChildConstraints,
   getPatternOrFixedValue,
+  getValueAtRelativePath,
 } from './terminology-binding-pattern-matching.js';
 import { valuesWithinEnclosingSlices } from './terminology-nested-slice-scope.js';
 import type { TerminologySlicePlanCache } from './terminology-slice-plan-cache.js';
@@ -22,7 +24,10 @@ export function shouldValidateBindingForValue(
   // A malformed primitive cannot provide a Quantity's bound unit code.
   if (isQuantityOnlyElement(elementDef) && (value === null || typeof value !== 'object')) return false;
   if (!elementDef.path?.endsWith('[x]')) return true;
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return true;
+  if (!value || typeof value !== 'object') return true;
+  if (Array.isArray(value)) {
+    return value.some(item => item !== null && item !== undefined && shouldValidateBindingForValue(elementDef, item));
+  }
 
   const candidate = value as Record<string, unknown>;
   const quantityLike = typeof candidate.value === 'number' &&
@@ -36,43 +41,6 @@ function isQuantityOnlyElement(elementDef: Pick<ElementDefinition, 'type'>): boo
   const types = elementDef.type;
   // A quantity-specific binding restricts unit membership independently of UCUM syntax.
   return Boolean(types?.length && types.every(type => UCUM_BEARING_TYPES.has(type.code)));
-}
-
-function getValueAtRelativePath(value: unknown, path: string): unknown {
-  if (!path || path === '$this') return value;
-  if (!value || typeof value !== 'object') return undefined;
-
-  let current: unknown = value;
-  for (const part of path.split('.')) {
-    if (!current || typeof current !== 'object') return undefined;
-    const object = current as Record<string, unknown>;
-    if (part.includes('[x]')) {
-      const choicePrefix = part.replace('[x]', '');
-      current = Object.entries(object).find(([key]) =>
-        key.startsWith(choicePrefix) &&
-        key.length > choicePrefix.length &&
-        key.charAt(choicePrefix.length) === key.charAt(choicePrefix.length).toUpperCase()
-      )?.[1];
-    } else {
-      current = object[part];
-    }
-  }
-  return current;
-}
-
-function elementMatchesSliceChildConstraints(
-  value: unknown,
-  elementDef: ElementDefinition,
-  structureDef: StructureDefinition,
-  planCache: TerminologySlicePlanCache,
-): boolean {
-  const constraints = planCache.getSliceChildConstraints(structureDef, elementDef);
-  if (constraints.length === 0) return false;
-
-  return constraints.every(constraint => {
-    const relativePath = constraint.id!.substring(`${elementDef.id}.`.length);
-    return matchesPattern(getValueAtRelativePath(value, relativePath), getPatternOrFixedValue(constraint));
-  });
 }
 
 function getRelativePathWithinSlice(elementDef: ElementDefinition, sliceElement: ElementDefinition): string {
@@ -92,7 +60,13 @@ function elementMatchesSlice(
 
   const ownChildConstraints = planCache.getSliceChildConstraints(structureDef, sliceElement);
   if (ownChildConstraints.length > 0) {
-    return elementMatchesSliceChildConstraints(value, sliceElement, structureDef, planCache);
+    if (!elementMatchesSliceChildConstraints(value, sliceElement, ownChildConstraints)) return false;
+    const matchedMoreSpecificSibling = planCache.getSiblingSlices(structureDef, sliceElement).some(sibling => {
+      const siblingConstraints = planCache.getSliceChildConstraints(structureDef, sibling);
+      return siblingConstraints.length > ownChildConstraints.length
+        && elementMatchesSliceChildConstraints(value, sibling, siblingConstraints);
+    });
+    return !matchedMoreSpecificSibling;
   }
 
   const siblingPatterns = planCache.getSiblingSlicePatterns(structureDef, sliceElement);
@@ -320,7 +294,7 @@ export function selectValuesForBinding(
 
   const ownChildConstraints = planCache.getSliceChildConstraints(structureDef, elementDef);
   if (ownChildConstraints.length > 0) {
-    return values.filter(item => elementMatchesSliceChildConstraints(item, elementDef, structureDef, planCache));
+    return values.filter(item => elementMatchesSliceChildConstraints(item, elementDef, ownChildConstraints));
   }
 
   const siblingPatterns = planCache.getSiblingSlicePatterns(structureDef, elementDef);

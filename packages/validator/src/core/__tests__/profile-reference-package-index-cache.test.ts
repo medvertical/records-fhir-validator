@@ -11,8 +11,10 @@ import { clearProfileReferenceFallbackCatalog } from '../profile-reference-fallb
 import type { StructureDefinition } from '../structure-definition-types';
 import {
   createValidationDependencySnapshot,
+  withBatchProfileMetadataCache,
   withProfileReferenceInventorySnapshot,
 } from '../../validation-dependency-snapshot';
+import { withPackageCatalogPreparation } from '../package-catalog-preparation';
 
 const roots: string[] = [];
 const firstUrl = 'https://index-cache.test/StructureDefinition/First';
@@ -566,5 +568,69 @@ describe('profile-reference-package-inventory .index.json cache and canonical in
     expect(added.status).toBe('found');
     if (added.status === 'found') expect(activeMin(added.profile)).toBe(1);
     expect(opens.count()).toBeGreaterThanOrEqual(1);
+  });
+
+  it('preserves verified index completeness across snapshot, batch metadata, and prepared catalog clones without fallback scans', async () => {
+    const root = await createTempRoot();
+    const folder = await createPackageDir(
+      root,
+      'example.snapshot-complete#1.0.0',
+      [
+        { resourceType: 'StructureDefinition', url: firstUrl, version: '1.0.0', filename: 'SD-first.json' },
+        { resourceType: 'CodeSystem', url: 'https://index-cache.test/CodeSystem/cs', version: '1.0.0', filename: 'CS.json' },
+      ],
+      [
+        { filename: 'SD-first.json', sd: definition(firstUrl, 0) },
+        { filename: 'CS.json', sd: { resourceType: 'CodeSystem', url: 'https://index-cache.test/CodeSystem/cs' } as unknown as StructureDefinition },
+      ],
+    );
+
+    const thirdUrl = 'https://index-cache.test/StructureDefinition/Third';
+    const fourthUrl = 'https://index-cache.test/StructureDefinition/Fourth';
+    const csOpens = observeIndexOpens(join(folder, 'CS.json'));
+
+    // 1. Multiple misses inside the same inventory snapshot (reusing cloned snapshot entry) must skip fallback scans.
+    await withProfileReferenceInventorySnapshot(async () => {
+      expect(await readPackageReference(folder, secondUrl, 'R4', undefined, false)).toEqual({ status: 'absent' });
+      expect(await readPackageReference(folder, thirdUrl, 'R4', undefined, false)).toEqual({ status: 'absent' });
+      expect(await readPackageReference(folder, fourthUrl, 'R4', undefined, false)).toEqual({ status: 'absent' });
+    });
+    expect(csOpens.count()).toBe(0);
+
+    // 2. Full dependency snapshot replays preserve completeness and maintain cold/warm evidence hash parity.
+    clearProfileReferencePackageIndexCache();
+    const coldSnapshot = createValidationDependencySnapshot();
+    await coldSnapshot.run(async () => {
+      expect(await readPackageReference(folder, secondUrl, 'R4', undefined, false)).toEqual({ status: 'absent' });
+      expect(await readPackageReference(folder, thirdUrl, 'R4', undefined, false)).toEqual({ status: 'absent' });
+    });
+    const warmSnapshot = createValidationDependencySnapshot();
+    await warmSnapshot.run(async () => {
+      expect(await readPackageReference(folder, secondUrl, 'R4', undefined, false)).toEqual({ status: 'absent' });
+      expect(await readPackageReference(folder, thirdUrl, 'R4', undefined, false)).toEqual({ status: 'absent' });
+    });
+    expect(csOpens.count()).toBe(0);
+    expect(warmSnapshot.evidence().hash).toBe(coldSnapshot.evidence().hash);
+
+    // 3. Batch metadata cache and prepared package catalog clones also retain completeness across repeated misses.
+    await withBatchProfileMetadataCache(async () => {
+      expect(await readPackageReference(folder, secondUrl, 'R4', undefined, false)).toEqual({ status: 'absent' });
+      expect(await readPackageReference(folder, thirdUrl, 'R4', undefined, false)).toEqual({ status: 'absent' });
+    });
+    await withPackageCatalogPreparation(async () => {
+      expect(await readPackageReference(folder, secondUrl, 'R4', undefined, false)).toEqual({ status: 'absent' });
+      expect(await readPackageReference(folder, thirdUrl, 'R4', undefined, false)).toEqual({ status: 'absent' });
+    });
+    expect(csOpens.count()).toBe(0);
+
+    // 4. An incomplete index (unlisted JSON file) still falls back on repeated misses inside the same snapshot.
+    await fs.writeFile(join(folder, 'SD-unlisted.json'), JSON.stringify(definition(thirdUrl, 1)));
+    await withProfileReferenceInventorySnapshot(async () => {
+      expect(await readPackageReference(folder, secondUrl, 'R4', undefined, false)).toEqual({ status: 'absent' });
+      const found = await readPackageReference(folder, thirdUrl, 'R4', undefined, false);
+      expect(found.status).toBe('found');
+      if (found.status === 'found') expect(activeMin(found.profile)).toBe(1);
+    });
+    expect(csOpens.count()).toBeGreaterThanOrEqual(1);
   });
 });

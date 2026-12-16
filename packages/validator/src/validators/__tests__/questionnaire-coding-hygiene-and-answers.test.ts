@@ -271,4 +271,32 @@ describe('QuestionnaireValidator — coding hygiene, itemControl, and QR answer 
     expect(issues).toHaveLength(2);
     expect(issues.every(i => i.severity === 'error' && i.code === 'invariant')).toBe(true);
   });
+
+  it('warns on nested Questionnaire item.enableWhen[].answerCoding without a system (Fix #74a)', () => {
+    const validator = new QuestionnaireValidator(new ValueSetCache());
+    const q = {
+      resourceType: 'Questionnaire',
+      status: 'active',
+      item: [{
+        linkId: 'outer',
+        type: 'group',
+        item: [{
+          linkId: 'inner',
+          type: 'boolean',
+          enableWhen: [{
+            question: 'gate',
+            operator: '=',
+            answerCoding: { code: 'yes' },
+          }],
+        }],
+      }],
+    };
+
+    const issues = validator.validateAnyResource(q, undefined, {}, 'R4');
+    expect(issues).toContainEqual(expect.objectContaining({
+      severity: 'warning',
+      code: 'terminology-coding-missing-system',
+      path: 'Questionnaire.item[0].item[0].enableWhen[0].answerCoding',
+    }));
+  });
 });

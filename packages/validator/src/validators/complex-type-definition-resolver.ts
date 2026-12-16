@@ -2,6 +2,7 @@ import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
 import type { StructureDefinitionLoader } from '../core/structure-definition-loader.js';
 import type {
   ElementDefinition,
+  ElementType,
   StructureDefinition,
 } from '../core/structure-definition-types.js';
 import {
@@ -112,7 +113,7 @@ export class ComplexTypeDefinitionResolver {
     value: unknown,
     types: ElementDefinition['type'],
     fhirVersion: FhirVersion = 'R4',
-  ): Promise<{ code: string } | undefined> {
+  ): Promise<ElementType | undefined> {
     if (!types?.length) return undefined;
     if (types.length === 1) return types[0];
 

@@ -109,7 +109,7 @@ export async function preloadProfiles(
   const snapshotPromises: Promise<void>[] = [];
 
   for (const [profileUrl, structureDef] of profilesMap.entries()) {
-    if (!structureDef.snapshot && structureDef.differential && structureDef.baseDefinition) {
+    if (!structureDef.snapshot?.element?.length && structureDef.baseDefinition) {
       const snapshotCacheKey = `${profileUrl}:${fhirVersion}:snapshot`;
       const cachedSnapshot = profileCache.get(snapshotCacheKey) as StructureDefinition | undefined;
 

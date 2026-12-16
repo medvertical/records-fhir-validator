@@ -152,6 +152,16 @@ export const StructuralCodes = {
         severity: 'error',
         description: 'Attribute written with an empty value',
     },
+    'structural-xml-element-empty': {
+        aspect: 'structural',
+        severity: 'error',
+        description: 'Element must have some content',
+    },
+    'structural-xml-element-out-of-order': {
+        aspect: 'structural',
+        severity: 'error',
+        description: 'FHIR XML element appears out of schema order',
+    },
     'structural-hapi-error': {
         aspect: 'structural',
         severity: 'error',
@@ -182,6 +192,21 @@ export const StructuralCodes = {
         severity: 'error',
         description: 'Bundle.link uses a paging relation in a bundle type that is not paged',
     },
+    'bundle-stylesheet-not-found': {
+        aspect: 'structural',
+        severity: 'error',
+        description: 'Document Bundle stylesheet link could not be resolved to an entry in the bundle',
+    },
+    'bundle-stylesheet-external': {
+        aspect: 'structural',
+        severity: 'warning',
+        description: 'Document Bundle references an external stylesheet other than https://hl7.org/fhir/fhir.css',
+    },
+    'bundle-stylesheet-insecure': {
+        aspect: 'structural',
+        severity: 'warning',
+        description: 'Document Bundle references an insecure (non-HTTPS) external stylesheet',
+    },
     'questionnaire-reference-not-resolved': {
         aspect: 'structural',
         severity: 'warning',
@@ -193,6 +218,16 @@ export const StructuralCodes = {
         aspect: 'structural',
         severity: 'information',
         description: 'A textLink data target cannot be checked with the available resource context',
+    },
+    'narrative-textlink-target-multiple': {
+        aspect: 'structural',
+        severity: 'error',
+        description: 'A textLink data target matches more than one element or resource',
+    },
+    'narrative-textlink-selector-invalid': {
+        aspect: 'structural',
+        severity: 'error',
+        description: 'A textLink FHIRPath selector is invalid for the resolved target resource type',
     },
     'narrative-malformed-xhtml': {
         aspect: 'structural',
@@ -268,6 +303,16 @@ export const StructuralCodes = {
         aspect: 'structural',
         severity: 'error',
         description: 'A Measure with CQL criteria names no Library',
+    },
+    'measure-criteria-cql-namespace-not-found': {
+        aspect: 'structural',
+        severity: 'error',
+        description: 'A Measure CQL expression names a Library namespace that does not match any declared Library',
+    },
+    'measure-criteria-cql-function-not-found': {
+        aspect: 'structural',
+        severity: 'error',
+        description: 'A Measure CQL expression names a definition or function absent from the compiled Library ELM',
     },
     'narrative-url-invalid': {
         aspect: 'structural',

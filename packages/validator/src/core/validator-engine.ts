@@ -38,6 +38,7 @@ import { BundleReferenceIndexCache, validateRecordsBundleEntries } from './valid
 import { ValidatorRuntimeControls } from './validator-runtime-controls.js';
 import type { CustomRuleSelectedRelease } from '../custom-rules/applicability.js';
 import type { LaunchContextMap } from '../validators/questionnaire-sdc-expressions.js';
+import type { BundleValidationRule } from './bundle-validation-rules.js';
 import { resolveTerminologySourceContext } from './validator-terminology-snapshot-context.js';
 import { withSnapshotProfileChecks } from './snapshot-profile-checks.js';
 import { createReferenceResourceFetcher } from '../reference/reference-resource-fetcher.js';
@@ -64,7 +65,12 @@ export class RecordsValidator {
       ? { ...this.config.terminologyResolution, ...(this.config.terminologyProvider ? { provider: this.config.terminologyProvider } : {}) }
       : undefined;
     this.components = this.runDi(() => createRecordsValidatorComponents(this.config));
-    this.runtimeControls = this.runDi(() => new ValidatorRuntimeControls(this.components, this.profileWarmupCoordinator, initialTx));
+    this.runtimeControls = this.runDi(() => new ValidatorRuntimeControls(
+      this.components,
+      this.profileWarmupCoordinator,
+      initialTx,
+      this.config.packageVersionPins,
+    ));
     this.initializationPromise = this.initialize();
   }
 
@@ -140,10 +146,11 @@ export class RecordsValidator {
     recursionDepth: number = 0,
     selectedRelease: CustomRuleSelectedRelease | null = fhirVersion,
     launchContext?: LaunchContextMap,
+    bundleRules?: ReadonlyArray<BundleValidationRule>,
   ): Promise<ValidationIssue[]> {
     return this.runDi(async () => {
       const terminologyContext = await resolveTerminologySourceContext({ organizationId, serverId, fhirVersion, settings });
-      const run = () => this.validateWithInput({ resource, profileUrl, fhirVersion, selectedRelease, settings, fhirClient, referenceResolver, launchContext, organizationId, serverId }, recursionDepth);
+      const run = () => this.validateWithInput({ resource, profileUrl, fhirVersion, selectedRelease, settings, fhirClient, referenceResolver, launchContext, bundleRules, organizationId, serverId }, recursionDepth);
       return withValidationCanonicalAliases(this.canonicalAliasContext, () => withSnapshotProfileChecks(terminologyContext, () => withProfileReferenceInventorySnapshot(() =>
         this.components.valuesetValidator.withSourceContext(terminologyContext, () =>
           withOptionalPackageCatalogPreparation([resource], { profileUrl, terminologySnapshotSha256: terminologyContext.terminologySnapshotSha256, recursionDepth }, run))), [resource]));
@@ -170,7 +177,13 @@ export class RecordsValidator {
     }
 
     const conformance = conformanceSession ?? createSingleResourceConformanceSession(
-      { ...this.components, fhirClient: input.fhirClient, strictMode: this.config.strictMode || false }, input,
+      {
+        ...this.components,
+        fhirClient: input.fhirClient,
+        strictMode: this.config.strictMode || false,
+        validationPackPolicy: this.config.validationPackPolicy,
+      },
+      input,
     );
 
     return validateRecordsResource(input, {
@@ -256,11 +269,16 @@ export class RecordsValidator {
       maxDepth: RecordsValidator.BUNDLE_ENTRY_MAX_DEPTH,
       structuralExecutor: this.components.structuralExecutor,
       bundleProfileUrl: input?.profileUrl,
+      bundleRules: input?.bundleRules,
       supportingResources: this.components.supportingResources,
+      childGovernance: {
+        settings: input?.settings,
+        validationPackPolicy: this.config.validationPackPolicy,
+      },
       validateResource: (resource, profileUrl, version, referenceResolver, bundleCanonicalResolver, nextDepth, skipEmbeddedValidation, bundleReferenceIndexCache) =>
         this.validateWithInput(
           { ...input, resource, profileUrl, fhirVersion: version, referenceResolver, bundleCanonicalResolver,
-            bundleReferenceIndexCache, enclosingBundle: bundle, containingResource: resource },
+            bundleReferenceIndexCache, bundleRules: undefined, enclosingBundle: bundle, containingResource: resource },
           nextDepth, { skipEmbeddedValidation, skipBundleEntries: true, skipGovernance: true }, conformance,
         ),
     }, input?.bundleReferenceIndexCache);

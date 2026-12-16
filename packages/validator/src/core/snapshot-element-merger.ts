@@ -320,6 +320,7 @@ type ElementType = {
   profile?: string[];
   targetProfile?: string[];
   _targetProfile?: Array<Record<string, unknown> | null>;
+  aggregation?: string[];
 };
 
 function mergeTypes(baseTypes?: ElementType[], diffTypes?: ElementType[]): ElementType[] {
@@ -333,6 +334,7 @@ function mergeTypes(baseTypes?: ElementType[], diffTypes?: ElementType[]): Eleme
       ...(diffType.profile ? { profile: diffType.profile } : {}),
       ...(diffType.targetProfile ? { targetProfile: diffType.targetProfile } : {}),
       ...(diffType._targetProfile ? { _targetProfile: diffType._targetProfile } : {}),
+      ...(diffType.aggregation ? { aggregation: diffType.aggregation } : {}),
     };
     copySnapshotTypeSource(diffType.profile ? diffType : baseType, mergedType);
     copySnapshotTargetProfileSource(diffType.targetProfile ? diffType : baseType, mergedType);

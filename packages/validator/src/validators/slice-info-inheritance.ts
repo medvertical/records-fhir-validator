@@ -162,15 +162,15 @@ export async function mergeChildTypeProfileConstraints(
       const typeRoot = getNonEmptyString(typeDefinition.type) ?? '';
       if (!typeRoot) continue;
       for (const typeElement of getProfileElements(typeDefinition)) {
-        if (!typeElement.path.startsWith(`${typeRoot}.`)) continue;
+        if (typeElement.path !== typeRoot && !typeElement.path.startsWith(`${typeRoot}.`)) continue;
         // The id-based relative path keeps a slice segment (`section:problems.code`),
         // which never resolves to an instance value. Walking by path instead
         // would lift a slice-scoped pattern onto the unsliced element and fail
         // every sibling slice against the first slice's pattern.
-        const suffix = getTypeProfileRelativePath(typeElement, typeRoot);
-        mergeTypeProfileChildAt(
-          `${childPath}.${suffix}`, typeElement, childPatterns, childFixed, ignoredMin,
-        );
+        const targetPath = typeElement.path === typeRoot
+          ? childPath
+          : `${childPath}.${getTypeProfileRelativePath(typeElement, typeRoot)}`;
+        mergeTypeProfileChildAt(targetPath, typeElement, childPatterns, childFixed, ignoredMin);
       }
     } catch (error) {
       logger.debug('[SlicingValidator] Failed to resolve child type profile', {
@@ -180,7 +180,6 @@ export async function mergeChildTypeProfileConstraints(
     }
   }
 }
-
 
 function mergeTypeProfileChildAt(
   relativePath: string,

@@ -6,6 +6,7 @@ import {
 } from './compiled-profile-plan-remap.js';
 
 export type { CompiledProfilePlan, StructuralPlainElementMeta };
+import { extractMinLength } from '../validators/deep-profile-constraint-utils.js';
 
 const CHOICE_TYPE_SUFFIXES = [
   'String', 'Boolean', 'Integer', 'Decimal', 'DateTime', 'Date', 'Time', 'Instant',
@@ -302,7 +303,7 @@ function hasNonTrivialRestriction(element: ElementDefinition): boolean {
       || (Array.isArray(t?.targetProfile) && t.targetProfile.length > 0))) return true;
     if (element.path.endsWith('[x]') && element.type.length === 1) return true;
   }
-  if (element.maxLength !== undefined || element.minLength !== undefined) return true;
+  if (element.maxLength !== undefined || extractMinLength(element) !== undefined) return true;
   return Object.keys(element).some(key =>
     (key.startsWith('fixed') || key.startsWith('pattern') || key.startsWith('minValue') || key.startsWith('maxValue'))
     && element[key] !== undefined,

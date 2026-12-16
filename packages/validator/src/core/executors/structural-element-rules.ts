@@ -1,5 +1,6 @@
 import type { ElementDefinition, StructureDefinition } from '../structure-definition-types.js';
 import { getCompiledProfilePlan } from '../compiled-profile-plan.js';
+import { extractMinLength } from '../../validators/deep-profile-constraint-utils.js';
 import { extractFixedValue, extractPatternValue, matchesPattern, valuesMatch } from '../../validators/slice-utils.js';
 
 function elementRuleMatchesValue(elementDef: ElementDefinition, value: unknown): boolean {
@@ -38,12 +39,11 @@ export function shouldSkipRulesForSiblingSliceTarget(
 }
 
 export function hasElementDefinitionRules(elementDef: ElementDefinition): boolean {
-  return Object.keys(elementDef).some((key) =>
+  return extractMinLength(elementDef) !== undefined || Object.keys(elementDef).some((key) =>
     key.startsWith('fixed') ||
     key.startsWith('pattern') ||
     key.startsWith('minValue') ||
     key.startsWith('maxValue') ||
-    key === 'minLength' ||
     key === 'maxLength'
   );
 }

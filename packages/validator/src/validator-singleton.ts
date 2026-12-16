@@ -137,7 +137,10 @@ async function validateRecordsRequest(
     request.resource, request.profileUrl, context.engineVersion, effectiveSettings,
     request.fhirClient, request.referenceResolver, request.organizationId, request.serverId, 0, releaseArg,
   ];
-  if (request.launchContext !== undefined) args.push(request.launchContext);
+  if (request.launchContext !== undefined || request.bundleRules !== undefined) {
+    args.push(request.launchContext);
+    if (request.bundleRules !== undefined) args.push(request.bundleRules);
+  }
   return instance.validate(...args);
 }
 

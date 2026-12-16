@@ -8,6 +8,7 @@ import type {
 import { hasAuthoritativeDisplayMismatch, sourceDisplaysEquivalent } from '../../validators/valueset-display-evidence.js';
 import {
   buildDisplayMismatchFixHint,
+  deduplicateValidDisplaysMessage,
   extractAcceptedDisplays,
   extractExpectedDisplay,
   uniqueAcceptedDisplays,
@@ -143,12 +144,13 @@ function buildDisplayIssues(
     : displayIssue.severity === 'warning'
       ? 'warning'
       : 'error';
+  const rawMessage = displayIssue.message
+    || result.message
+    || `Wrong Display Name '${coding.display}' for ${coding.system}#${coding.code}`;
   return [createTerminologyIssue({
     severity,
     code: 'terminology-display-mismatch',
-    message: displayIssue.message
-      || result.message
-      || `Wrong Display Name '${coding.display}' for ${coding.system}#${coding.code}`,
+    message: deduplicateValidDisplaysMessage(rawMessage),
     path: resultPath(path, index, isArrayInput, 'display'),
     details: {
       code: coding.code,

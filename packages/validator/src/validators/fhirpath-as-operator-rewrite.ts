@@ -40,6 +40,9 @@ const AS_OPERATOR = new RegExp(`(\\$this|\\)|${PATH})\\s+as\\s+${TYPE}`, 'g');
 // constraint handled upstream), so wrapping it would be redundant noise.
 const IS_OPERATOR = new RegExp(`(\\)|${PATH})\\s+is\\s+${TYPE}`, 'g');
 const RESERVED_MEMBER_NAMES = ['div'];
+const SYSTEM_PRIMITIVE_TYPE_NAMES = new Set([
+    'String', 'Boolean', 'Integer', 'Decimal', 'Date', 'DateTime', 'Time',
+]);
 
 export function rewriteCollectionTypeOperators(expression: string): string {
     if (!expression) return expression;
@@ -60,8 +63,8 @@ export function rewriteCollectionTypeOperators(expression: string): string {
 function rewriteUnquotedTypeOperators(expression: string): string {
     let rewritten = expression;
     if (/\bas\b/.test(rewritten)) {
-        rewritten = rewritten.replace(AS_OPERATOR, (_m, operand: string, type: string) =>
-            `${operand}.ofType(${type})`,
+        rewritten = rewritten.replace(AS_OPERATOR, (match, operand: string, type: string) =>
+            SYSTEM_PRIMITIVE_TYPE_NAMES.has(type) ? match : `${operand}.ofType(${type})`,
         );
     }
     if (/\bis\b/.test(rewritten)) {

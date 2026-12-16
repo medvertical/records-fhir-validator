@@ -13,6 +13,7 @@
  *
  * Default policy (forPublication = true):
  *   - warning            → error    (a published IG must be warning-free)
+ *   - unresolved profile → error    (fail-closed on missing meta.profile or targetProfile)
  *   - best-practice info → warning  (surface hints without erroring on every info)
  *   - error / fatal / other info: unchanged
  */
@@ -46,6 +47,27 @@ function isPublicationAdvisory(issue: ValidationIssue): boolean {
   return details?.publicationAdvisory === true;
 }
 
+const UNRESOLVED_PROFILE_CODES = new Set([
+  'profile-not-found',
+  'profile-not-resolved',
+  'sd-target-profile-unresolved',
+]);
+
+function isUnresolvedProfileIssue(issue: ValidationIssue): boolean {
+  if (typeof issue.code === 'string' && UNRESOLVED_PROFILE_CODES.has(issue.code)) {
+    return true;
+  }
+  const details = issue.details && typeof issue.details === 'object' && !Array.isArray(issue.details)
+    ? issue.details as Record<string, unknown>
+    : undefined;
+  if (details?.profileResolutionStatus === 'unresolved') {
+    return true;
+  }
+  return issue.code === 'profile-conformance-incomplete'
+    && Array.isArray(details?.causes)
+    && details.causes.includes('profile-not-found');
+}
+
 function escalatedSeverity(issue: ValidationIssue): ValidationSeverity | undefined {
   switch (issue.severity) {
     case 'warning':
@@ -54,6 +76,7 @@ function escalatedSeverity(issue: ValidationIssue): ValidationSeverity | undefin
       return isPublicationAdvisory(issue) ? undefined : 'error';
     case 'info':
     case 'information':
+      if (isUnresolvedProfileIssue(issue)) return 'error';
       return isBestPracticeIssue(issue) ? 'warning' : undefined;
     default:
       // error, fatal, inherit — already publication-blocking or untouchable

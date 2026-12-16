@@ -71,4 +71,52 @@ describe('top-level resources with several declared profiles', () => {
       expect.objectContaining({ profile: missing, details: expect.objectContaining({ validationComplete: false }) }),
     ]);
   });
+
+  it('warns on unresolvable meta.profile[i] without applying resolved secondary profiles during explicit-profile runs', async () => {
+    const unresolved = 'https://example.test/StructureDefinition/unavailable-explicit-secondary';
+    const effectiveSettings = structuredClone(DEFAULT_VALIDATION_SETTINGS_R4);
+    effectiveSettings.packageDownload = { ...effectiveSettings.packageDownload, autoDownload: false };
+    effectiveSettings.profileSources = { simplifier: false, packageRegistry: false };
+    effectiveSettings.terminologyServers = [];
+    effectiveSettings.terminologyResolution = { ...effectiveSettings.terminologyResolution, strategy: 'local-only' };
+    const resource = {
+      resourceType: 'Observation',
+      id: 'explicit-with-declared',
+      status: 'final',
+      code: { text: 'weight' },
+      meta: {
+        profile: [unresolved, 'http://hl7.org/fhir/StructureDefinition/bodyweight'],
+      },
+    };
+    const issues = await validator.validate(
+      resource,
+      'http://hl7.org/fhir/StructureDefinition/Observation',
+      'R4',
+      effectiveSettings,
+    );
+    expect(issues.filter(issue => issue.code === 'profile-not-resolved')).toEqual([
+      expect.objectContaining({
+        severity: 'warning',
+        path: 'Observation.meta.profile[0]',
+        profile: unresolved,
+      }),
+    ]);
+    expect(issues.some(issue => issue.code === 'structural-cardinality-min' && issue.path === 'Observation.category')).toBe(false);
+
+    const aspectResult = await validator.validateAspects(resource, {
+      aspects: ['structural', 'profile'],
+      profileUrl: 'http://hl7.org/fhir/StructureDefinition/Observation',
+      fhirVersion: 'R4',
+      settings: effectiveSettings,
+    });
+    const aspectIssues = aspectResult.aspects.flatMap(aspect => aspect.issues);
+    expect(aspectIssues.filter(issue => issue.code === 'profile-not-resolved')).toEqual([
+      expect.objectContaining({
+        severity: 'warning',
+        path: 'Observation.meta.profile[0]',
+        profile: unresolved,
+      }),
+    ]);
+    expect(aspectIssues.some(issue => issue.code === 'structural-cardinality-min' && issue.path === 'Observation.category')).toBe(false);
+  }, 120_000);
 });

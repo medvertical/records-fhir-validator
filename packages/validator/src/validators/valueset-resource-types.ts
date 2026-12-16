@@ -57,6 +57,11 @@ export interface ValueSetExpansionContains {
     code: string;
     abstract?: boolean;
     display?: string;
+    designation?: Array<{
+        language?: string;
+        use?: { system?: string; code?: string; display?: string };
+        value: string;
+    }>;
     contains?: ValueSetExpansionContains[];
 }
 

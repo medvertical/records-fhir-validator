@@ -63,6 +63,16 @@ export function isRedundantProfileMissingSystemIssue(issue: ValidationIssue, ter
   return terminologyMissingSystemPaths.has(normalizeIssuePathForDedupe(issue));
 }
 
+export function isRedundantInfoMissingSystemIssue(
+  issue: ValidationIssue,
+  terminologyWarningMissingSystemPaths: Set<string>,
+): boolean {
+  if (terminologyWarningMissingSystemPaths.size === 0) return false;
+  if (issue.aspect !== 'terminology' || issue.code !== 'terminology-coding-missing-system') return false;
+  if (issue.severity !== 'information' && issue.severity !== 'info') return false;
+  return terminologyWarningMissingSystemPaths.has(normalizeIssuePathForDedupe(issue));
+}
+
 export function isRedundantMetadataTagCodeWithoutSystemIssue(issue: ValidationIssue, terminologyMissingSystemPaths: Set<string>): boolean {
   if (terminologyMissingSystemPaths.size === 0) return false;
   if (issue.code !== 'metadata-tag-code-without-system') return false;

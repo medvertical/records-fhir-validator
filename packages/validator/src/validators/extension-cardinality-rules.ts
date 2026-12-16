@@ -50,3 +50,30 @@ export function checkExtensionPathCardinality(
 
   return issues;
 }
+
+/**
+ * Multiple slices on the same extension path may share one canonical extension
+ * URL (for example ISO 3166 vs. Anlage 8 codedString country extensions). Sum
+ * their bounds for aggregate URL cardinality checks so sibling slices do not
+ * trip a single slice's `max: 1` limit.
+ */
+export function mergeSameUrlExtensionCardinality(definitions: readonly ExtensionDefinition[]): ExtensionDefinition {
+  if (definitions.length === 1) return definitions[0];
+  let min = 0;
+  let maxSum: number | '*' = 0;
+  for (const def of definitions) {
+    min += def.min;
+    if (maxSum === '*') continue;
+    if (def.max === '*') {
+      maxSum = '*';
+      continue;
+    }
+    const parsed = parseInt(def.max, 10);
+    maxSum = Number.isNaN(parsed) ? '*' : maxSum + parsed;
+  }
+  return {
+    ...definitions[0],
+    min,
+    max: maxSum === '*' ? '*' : String(maxSum),
+  };
+}

@@ -293,7 +293,7 @@ export async function executeValueSetValidateCodeRequest(
       ...(responseEvidence.codeSystemVersion ? { codeSystemVersion: responseEvidence.codeSystemVersion } : {}),
       ...(responseEvidence.codeSystemUrl ? { codeSystemUrl: responseEvidence.codeSystemUrl } : {}),
       ...(responseEvidence.valueSetVersion ? { valueSetVersion: responseEvidence.valueSetVersion } : {}),
-      ...(outcome === 'unverified' ? { reason: operationOutcomeCannotResolveBinding(response.data)
+      ...(outcome === 'unverified' ? { reason: operationOutcomeCannotResolveBinding(response.data, Boolean(resolvedInline.valueSet))
         ? 'value-set-not-found' as const : 'server-failure' as const } : {}),
     };
     if (result.reason === 'server-failure') circuitBreaker.recordFailure();
@@ -317,7 +317,7 @@ export async function executeValueSetValidateCodeRequest(
       hasResponseData: httpResponse?.data !== undefined,
     });
     if (httpResponse && isSemanticOutcomeStatus(httpResponse.status)) {
-      const cannotResolve = operationOutcomeCannotResolveBinding(httpResponse.data);
+      const cannotResolve = operationOutcomeCannotResolveBinding(httpResponse.data, Boolean(resolvedInline.valueSet));
       if (!cannotResolve && !operationOutcomeHasRejection(httpResponse.data, ['code-invalid', 'invalid-code', 'not-in-vs'])) {
         circuitBreaker.recordFailure();
         return { accepted: false, outcome: 'unverified', reason: 'server-failure', serverUrl };

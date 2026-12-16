@@ -25,6 +25,7 @@ export interface DownloadResult {
   packageId: string;
   version: string;
   path?: string;
+  alreadyInstalled?: boolean;
   error?: string;
 }
 
@@ -84,7 +85,8 @@ export class PackageDownloader {
             success: true,
             packageId: installed.packageId,
             version: installed.version,
-            path: installed.path
+            path: installed.path,
+            alreadyInstalled: true,
           };
         }
       }
@@ -152,6 +154,7 @@ export class PackageDownloader {
           packageId,
           version: targetVersion,
           path: packageDir,
+          alreadyInstalled: true,
         };
       }
       const downloadStartTime = Date.now();
@@ -202,6 +205,7 @@ export class PackageDownloader {
         packageId,
         version: targetVersion,
         path: packageDir,
+        alreadyInstalled: false,
       };
 
     } catch (error: unknown) {

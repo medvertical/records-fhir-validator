@@ -66,16 +66,19 @@ export function resolveTerminologyServerForSystem(
         && server.snomedEditions?.some(edition =>
           extractSnomedEditionIdentifier(edition) === requestedSnomedEdition))
     : undefined;
-  const scopedMatch = requestedSnomedEdition
+  const preferredMatch = requestedSnomedEdition
     ? editionMatch
     : servers.find(s =>
         isTerminologyServerEligible(s, fhirVersion)
         && s.preferredSystems
-        && s.preferredSystems.includes(canonicalSystem))
-      ?? findCapabilityMatchedServer(servers, canonicalSystem, fhirVersion);
-  const match = scopedMatch ?? (requestedSnomedEdition
+        && s.preferredSystems.includes(canonicalSystem));
+  const genericMatch = preferredMatch
     ? undefined
-    : findGenericReleaseFallback(config, fhirVersion));
+    : (requestedSnomedEdition
+        ? undefined
+        : findCapabilityMatchedServer(servers, canonicalSystem, fhirVersion)
+          ?? findGenericReleaseFallback(config, fhirVersion));
+  const match = preferredMatch ?? genericMatch;
   if (!match) return undefined;
 
   logger.debug('[ValueSetValidator] Scope-routed terminology request', {
@@ -87,6 +90,7 @@ export function resolveTerminologyServerForSystem(
     url: match.url,
     auth: match.authConfig,
     ...(editionMatch === match ? { authoritativeSnomedEdition: true } : {}),
+    ...(genericMatch === match ? { isGenericRoute: true } : {}),
   };
 }
 

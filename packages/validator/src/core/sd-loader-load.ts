@@ -117,7 +117,8 @@ export async function loadProfile(
     // VerifiedLocalProfileCache serves hits while still detecting disk edits.
     const corePackage = ctx.selectedCorePackageId ?? `hl7.fhir.${fhirVersion.toLowerCase()}.core`;
     const corePinVersion = ctx.packageVersionPins[corePackage];
-    if (corePinVersion && lookupUrl.startsWith('http://hl7.org/fhir/StructureDefinition/')) {
+    const hasExplicitExternal = ctx.externalProfileCacheKeys?.has(cacheKey) === true;
+    if (corePinVersion && !hasExplicitExternal && lookupUrl.startsWith('http://hl7.org/fhir/StructureDefinition/')) {
       const corePinCacheKey = `${cacheKey}:core-pin:${corePackage}#${corePinVersion}`;
       const usePinnedMemCache = policyAllowsCaching(ctx) && isPackageCatalogPreparationActive();
       const cachedPinned = usePinnedMemCache ? ctx.cache.get(corePinCacheKey) : undefined;

@@ -1,7 +1,7 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createTerminologyIssue } from '../terminology/terminology-issue.js';
 import { codeSystemCanonicalsEquivalent } from './code-system-canonical-aliases.js';
-import { fhirVersionToPackageMajor } from './valueset-code-system-rules.js';
+import { fhirVersionToPackageMajor, isAssertableCodeSystem } from './valueset-code-system-rules.js';
 import type { FhirVersion } from './valueset-expansion-cache-key.js';
 import { resourceTypeFromElementPath, type BindingStrength, type CodeInfo } from './valueset-display-utils.js';
 import type { ValueSetPackageLoader } from './valueset-package-loader.js';
@@ -107,7 +107,9 @@ async function resolveVersionlessIncludeActiveVersion(
   const loaded = await packageLoader.loadCodeSystem(
     codeInfo.system, fhirVersionToPackageMajor(fhirVersion),
   ).catch(() => null);
-  return typeof loaded?.version === 'string' && loaded.version ? loaded.version : undefined;
+  return loaded && isAssertableCodeSystem(loaded) && typeof loaded.version === 'string' && loaded.version
+    ? loaded.version
+    : undefined;
 }
 
 /**

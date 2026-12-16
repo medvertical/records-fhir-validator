@@ -18,6 +18,16 @@ export type {
   FhirOperationOutcome,
   FhirOperationOutcomeIssue,
 } from '../core/operation-outcome-converter.js';
+export {
+  parseInfernoValidationEnvelope,
+  toInfernoValidationResponse,
+} from './inferno-validator-envelope.js';
+export type {
+  InfernoValidationEnvelopeFile,
+  InfernoValidationEnvelopeIssue,
+  InfernoValidationEnvelopeRequest,
+  InfernoValidationEnvelopeResponse,
+} from './inferno-validator-envelope.js';
 export { InvariantRegistry } from '../validators/invariant-registry.js';
 export { ValueSetCache } from '../validators/valueset-cache.js';
 export { expandFiniteValueSet, assessStoredExpansion, assessFiniteCodeSystem } from '../validators/finite-valueset-expansion.js';

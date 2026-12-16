@@ -53,17 +53,21 @@ export function createSingleResourceConformanceSession(
     return {
       profileConformance,
       takeIncompleteIssues: () => incompleteIssues.splice(0),
-      validateReferenceTargets: () => validateReferenceTargetProfileConformance({
-        resource: scope.resource, structureDef: scope.structureDef, referenceTargetValidator,
-        resolveReference: targetProfileResolver(input.settings, {
-          local: scope.localReferenceResolver, all: scope.referenceResolver,
+      validateReferenceTargets: () => session.withActiveConformanceCheck(
+        scope.resource,
+        scope.structureDef.url,
+        () => validateReferenceTargetProfileConformance({
+          resource: scope.resource, structureDef: scope.structureDef, referenceTargetValidator,
+          resolveReference: targetProfileResolver(input.settings, {
+            local: scope.localReferenceResolver, all: scope.referenceResolver,
+          }),
+          conformsTo: profileConformance,
+          onIncomplete: issue => incompleteIssues.push(issue),
+          loadReferenceTargetDefinition: (url, source) => deps.sdLoader.loadReferencedProfile(url, source, scope.fhirVersion),
+          loadExtensionDefinition: (url, parent) => loadExtensionTargetDefinition(deps.sdLoader, deps.snapshotGenerator, url, parent ?? scope.structureDef, scope.fhirVersion),
+          pinExtensionProfile: (url, definition) => deps.sdLoader.referencedProfileUrl(url, definition, scope.fhirVersion),
         }),
-        conformsTo: profileConformance,
-        onIncomplete: issue => incompleteIssues.push(issue),
-        loadReferenceTargetDefinition: (url, source) => deps.sdLoader.loadReferencedProfile(url, source, scope.fhirVersion),
-        loadExtensionDefinition: (url, parent) => loadExtensionTargetDefinition(deps.sdLoader, deps.snapshotGenerator, url, parent ?? scope.structureDef, scope.fhirVersion),
-        pinExtensionProfile: (url, definition) => deps.sdLoader.referencedProfileUrl(url, definition, scope.fhirVersion),
-      }),
+      ),
     };
   };
 }

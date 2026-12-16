@@ -9,6 +9,14 @@ This package ships in lockstep with `@records-fhir/validator`; cross-
 package changes are noted in that package's CHANGELOG. This file
 captures changes that affect type-package consumers directly.
 
+## [0.6.0] — 2026-12-16
+
+Ships with `@records-fhir/validator` 0.16.0 (`0.5.0` shipped alongside `@records-fhir/validator` 0.15.0).
+
+### Added
+
+- Add `./validation/hapi-message-id-map` public subpath export (`validation/hapi-message-id-map.ts`) mapping HL7/HAPI validation message IDs to canonical Records issue codes for conformance alignment.
+
 ## [0.4.0] — 2026-12-06
 
 Ships with `@records-fhir/validator` 0.14.0 (WP-REC-75 final removal of remaining Records-platform DTOs, curated presets, and deprecated `ValidationSettings` aliases).

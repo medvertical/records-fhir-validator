@@ -215,7 +215,11 @@ function evaluateItemEnableWhenExpression(
     }
 
     try {
-      const result = evalFhirPath(item, body, env, model);
+      const trimmed = body.trimStart();
+      const contextNode = trimmed === 'QuestionnaireResponse' || trimmed.startsWith('QuestionnaireResponse.')
+        ? env.resource
+        : item;
+      const result = evalFhirPath(contextNode, body, env, model);
       const enabled = toBooleanResult(result);
       const hasAnswers = Array.isArray(item.answer) && item.answer.length > 0;
       if (!enabled && hasAnswers) {

@@ -53,6 +53,7 @@ export class SDFHIRPathCollectedEvaluationPlanBuilder {
         elementType: declaredType,
         resourceType: scope.resourceType,
         rootResourceType: scope.resourceType,
+        fhirVersion: scope.fhirVersion,
       },
     );
 

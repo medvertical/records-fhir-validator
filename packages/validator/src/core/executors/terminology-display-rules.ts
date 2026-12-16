@@ -253,3 +253,37 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     ? value as Record<string, unknown>
     : null;
 }
+
+/** Remove duplicate quoted items from terminology server `Valid displays:` lists. */
+export function deduplicateValidDisplaysMessage(message: string): string {
+  const match = message.match(/^(.*?Valid displays(?::|\s+are)\s+)([\s\S]*)$/);
+  if (!match) return message;
+  const [, prefix, listPart] = match;
+  let remaining = listPart.trim();
+  const seen = new Set<string>();
+  const uniqueItems: string[] = [];
+  let trailing = '';
+
+  while (remaining.startsWith("'")) {
+    const item = remaining.match(/^'((?:[^']|(?<=\p{L})'(?=\p{L}))+)'(?:\s*\([A-Za-z0-9-]+\))?/u);
+    if (!item) return message;
+    const rawItem = item[0].replace(/\s+/g, ' ').trim();
+    if (!seen.has(rawItem)) {
+      seen.add(rawItem);
+      uniqueItems.push(rawItem);
+    }
+    remaining = remaining.slice(item[0].length).trim();
+    if (!remaining || remaining === '.' || /^\(for the language\(s\) '[^']*'\)\.?$/.test(remaining)) {
+      trailing = remaining;
+      break;
+    }
+    const separator = remaining.match(/^,\s*/);
+    if (!separator) return message;
+    remaining = remaining.slice(separator[0].length).trimStart();
+    if (!remaining) return message;
+  }
+
+  if (uniqueItems.length === 0) return message;
+  const suffix = trailing ? (trailing === '.' ? '.' : ` ${trailing}`) : '';
+  return `${prefix}${uniqueItems.join(', ')}${suffix}`;
+}

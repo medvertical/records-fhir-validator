@@ -8,6 +8,7 @@ import type { ValidationIssue } from '@records-fhir/validation-types';
 import type { ElementRulesValidator } from './element-rules-validator.js';
 import type { ExtensionValidationContext } from './extension-types.js';
 import type { TypeValidator } from './type-validator.js';
+import { resolveContainedValueSet } from './valueset-contained-resolver.js';
 import type { ValueSetValidator } from './valueset-validator.js';
 import { filterVersionSpecificStrings } from './version-specific-use.js';
 import {
@@ -115,7 +116,11 @@ export async function validateExtensionValueElements({
         value,
         binding,
         `${path}.${valueKey}`,
-        { fhirVersion: context.fhirVersion, profileUrl },
+        {
+          fhirVersion: context.fhirVersion,
+          profileUrl,
+          containedValueSet: resolveContainedValueSet(definition ?? undefined, binding?.valueSet) ?? undefined,
+        },
       ));
     }
     if (valueKey === 'valueReference' && sdLoader) {

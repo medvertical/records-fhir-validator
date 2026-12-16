@@ -119,9 +119,30 @@ export function preprocessTypeLiterals(
   result = substituteMembership(result, RESOURCE_TYPE, ctx.resourceType);
   result = substituteMembership(result, ROOT_RESOURCE_TYPE, ctx.rootResourceType);
   result = substituteThisTypeTests(result, ctx.elementType);
+  if ((ctx.fhirVersion ?? 'R4') === 'R4') {
+    result = substituteSystemPrimitiveCasts(result);
+  }
   result = substitutePrimitiveValue(result, ctx.elementType);
   result = substituteNestedPrimitiveValue(result, ctx.elementType, ctx.fhirVersion);
   return result;
+}
+
+const SYSTEM_PRIMITIVE_CAST_INFIX = /\s+as\s+(?:System\.)?(String|Boolean|Integer|Decimal|DateTime|Time)\b/g;
+const SYSTEM_PRIMITIVE_CAST_CALL = /\.as\s*\(\s*(?:System\.)?(String|Boolean|Integer|Decimal|DateTime|Time)\s*\)/g;
+
+/**
+ * Normalize System primitive `as` casts (`as String`, `.as(Integer)`) to `.ofType(...)`
+ * for R4 compatibility (R4 tolerated `as String` on FHIR primitive elements such as
+ * `Extension.value`; FHIR R5 / FHIRPath 2.0 strict typing requires `as string`, so
+ * R5+ must leave `as String` unrewritten and fail on type mismatch).
+ */
+function substituteSystemPrimitiveCasts(expression: string): string {
+  if (!expression.includes('as')) return expression;
+  return expression.split(/('(?:[^'\\]|\\.)*'|`[^`]*`)/).map((segment, index) => (index % 2 === 1
+    ? segment
+    : segment
+        .replace(SYSTEM_PRIMITIVE_CAST_INFIX, '.ofType($1)')
+        .replace(SYSTEM_PRIMITIVE_CAST_CALL, '.ofType($1)'))).join('');
 }
 
 const FHIR_PRIMITIVE_TYPES = new Set([

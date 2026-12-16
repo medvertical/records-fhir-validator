@@ -444,4 +444,100 @@ describe("validation issue dedupe regressions", () => {
     );
     expect(deduped[0].severity).toBe("warning");
   });
+
+  it("folds cross-selector extension[0] and extension[url=...] constraint duplicates in bundle entries while keeping distinct indices apart", () => {
+    const message = "MwSt Format muss 1-5 Stellen inkl. Trenner und 2 Nachkommastellen haben.";
+    const url = "http://fhir.abda.de/eRezeptAbgabedaten/StructureDefinition/DAV-EX-ERP-MwStSatz";
+    const deduped = dedupeExactIssues([
+      issue({
+        aspect: "profile",
+        code: "constraint-violation-EX-MwStSatz-1",
+        severity: "error",
+        path: "Bundle.entry[3].resource.lineItem[0].priceComponent[0].extension[0].valueDecimal",
+        resourceType: "Bundle",
+        ruleId: "EX-MwStSatz-1",
+        message,
+        details: { constraintKey: "EX-MwStSatz-1" },
+      }),
+      issue({
+        aspect: "profile",
+        code: "constraint-violation-EX-MwStSatz-1",
+        severity: "error",
+        path: `Bundle.entry[3].resource/*Invoice/inv-1*/.lineItem[0].priceComponent[0].extension[url='${url}'].valueDecimal`,
+        resourceType: "Bundle",
+        ruleId: "EX-MwStSatz-1",
+        message,
+        details: { constraintKey: "EX-MwStSatz-1" },
+      }),
+      issue({
+        aspect: "profile",
+        code: "constraint-violation-EX-MwStSatz-1",
+        severity: "error",
+        path: "Bundle.entry[3].resource.lineItem[1].priceComponent[0].extension[0].valueDecimal",
+        resourceType: "Bundle",
+        ruleId: "EX-MwStSatz-1",
+        message,
+        details: { constraintKey: "EX-MwStSatz-1" },
+      }),
+    ]);
+
+    expect(deduped.map(finding => finding.path)).toEqual([
+      `Bundle.entry[3].resource/*Invoice/inv-1*/.lineItem[0].priceComponent[0].extension[url='${url}'].valueDecimal`,
+      "Bundle.entry[3].resource.lineItem[1].priceComponent[0].extension[0].valueDecimal",
+    ]);
+  });
+
+  it("suppresses redundant extension-resolution-undetermined info beside profile-extension-not-found for the same path and URL", () => {
+    const extUrl = "http://ns.electronichealth.net.au/id/hi/ihi/1.0/StructureDefinition/ihi-status";
+    const path = "MedicationRequest.contained[0].identifier[0].extension[0]";
+    const notFound = issue({
+      aspect: "profile",
+      code: "profile-extension-not-found",
+      severity: "error",
+      path,
+      resourceType: "Patient",
+      details: { reason: "extension-definition-unavailable", extensionType: "extension", url: extUrl },
+    });
+    const undeterminedSame = issue({
+      aspect: "profile",
+      code: "profile-extension-validation-error",
+      severity: "information",
+      path,
+      resourceType: "Patient",
+      details: { reason: "extension-resolution-undetermined", extensionType: "extension", url: extUrl },
+    });
+    const undeterminedOtherUrl = issue({
+      aspect: "profile",
+      code: "profile-extension-validation-error",
+      severity: "information",
+      path: "MedicationRequest.contained[0].identifier[0].extension[1]",
+      resourceType: "Patient",
+      details: {
+        reason: "extension-resolution-undetermined",
+        extensionType: "extension",
+        url: "http://example.test/StructureDefinition/other",
+      },
+    });
+    const unrelatedLoaderError = issue({
+      aspect: "profile",
+      code: "profile-extension-validation-error",
+      severity: "error",
+      path,
+      resourceType: "Patient",
+      details: { reason: "unexpected-loader-exception", url: extUrl },
+    });
+
+    const traced = dedupeIssuesWithTrace([
+      notFound,
+      undeterminedSame,
+      undeterminedOtherUrl,
+      unrelatedLoaderError,
+    ]);
+
+    expect(traced.issues).toEqual([notFound, undeterminedOtherUrl, unrelatedLoaderError]);
+    expect(traced.suppressions).toContainEqual({
+      ruleId: "extension-not-found-over-undetermined",
+      issue: undeterminedSame,
+    });
+  });
 });

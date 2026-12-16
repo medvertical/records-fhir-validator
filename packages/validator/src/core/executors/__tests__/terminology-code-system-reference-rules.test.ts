@@ -192,57 +192,316 @@ describe('terminology CodeSystem reference rules', () => {
 
   it('caches a tenant-scoped negative package lookup briefly before retrying it', async () => {
     vi.useFakeTimers();
-    const hasCodeSystem = vi.fn().mockResolvedValue(false);
-    setProfileSource({ hasCodeSystem });
-    const coding = {
-      system:
-        'https://www.medizininformatik-initiative.de/fhir/modul-consent/CodeSystem/mii-cs-consent-version-modules',
-      code: '2.16.840.1.113883.3.1937.777.24.2.184',
-    };
-    const context = {
-      organizationId: 7,
-      serverId: 314,
-      fhirVersion: 'R4' as const,
-    };
-    const lookupCache = new CodeSystemReferenceLookupCache();
+    try {
+      const hasCodeSystem = vi.fn().mockResolvedValue(false);
+      setProfileSource({ hasCodeSystem });
+      const cache = new ValueSetCache();
+      const definitionLookup = new ValueSetValidator(cache, undefined, []).getDefinitionLookup();
+      const coding = {
+        system:
+          'https://www.medizininformatik-initiative.de/fhir/modul-consent/CodeSystem/mii-cs-consent-version-modules',
+        code: '2.16.840.1.113883.3.1937.777.24.2.184',
+      };
+      const context = {
+        organizationId: 7,
+        serverId: 314,
+        fhirVersion: 'R4' as const,
+      };
+      const lookupCache = new CodeSystemReferenceLookupCache();
 
-    await validateCodeSystemReference(
-      coding,
-      'Consent.category.coding',
-      0,
-      false,
-      'not-found',
-      'R4',
-      context,
-      undefined,
-      lookupCache,
-    );
-    await validateCodeSystemReference(
-      coding,
-      'Consent.category.coding',
-      0,
-      false,
-      'not-found',
-      'R4',
-      context,
-      undefined,
-      lookupCache,
-    );
-    expect(hasCodeSystem).toHaveBeenCalledTimes(1);
+      await validateCodeSystemReference(
+        coding,
+        'Consent.category.coding',
+        0,
+        false,
+        'not-found',
+        'R4',
+        context,
+        cache,
+        lookupCache,
+        definitionLookup,
+      );
+      await validateCodeSystemReference(
+        coding,
+        'Consent.category.coding',
+        0,
+        false,
+        'not-found',
+        'R4',
+        context,
+        cache,
+        lookupCache,
+        definitionLookup,
+      );
+      expect(hasCodeSystem).toHaveBeenCalledTimes(1);
 
-    await vi.advanceTimersByTimeAsync(60_001);
-    await validateCodeSystemReference(
-      coding,
-      'Consent.category.coding',
+      await vi.advanceTimersByTimeAsync(60_001);
+      await validateCodeSystemReference(
+        coding,
+        'Consent.category.coding',
+        0,
+        false,
+        'not-found',
+        'R4',
+        context,
+        cache,
+        lookupCache,
+        definitionLookup,
+      );
+      expect(hasCodeSystem).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports unloaded synthetic http://hl7.org/fhir/test/ CodeSystems as unresolvable while staying silent when cached (Fix #75)', async () => {
+    const emptyCache = new ValueSetCache();
+    const emptyLookup = new ValueSetValidator(emptyCache, undefined, []).getDefinitionLookup();
+    const syntheticSystem = 'http://hl7.org/fhir/test/CodeSystem/imaginary';
+
+    const missing = await validateCodeSystemReference(
+      { system: syntheticSystem, code: 'code-a' },
+      'Composition.section[0].code.coding',
       0,
-      false,
+      true,
       'not-found',
       'R4',
-      context,
       undefined,
-      lookupCache,
+      emptyCache,
+      new CodeSystemReferenceLookupCache(),
+      emptyLookup,
     );
-    expect(hasCodeSystem).toHaveBeenCalledTimes(2);
-    vi.useRealTimers();
+    expect(missing).toContainEqual(expect.objectContaining({
+      severity: 'warning',
+      code: 'terminology-codesystem-unresolvable',
+      path: 'Composition.section[0].code.coding[0].system',
+    }));
+
+    const loadedCache = new ValueSetCache();
+    loadedCache.setCodeSystem(syntheticSystem, {
+      resourceType: 'CodeSystem',
+      url: syntheticSystem,
+      status: 'active',
+      content: 'complete',
+      concept: [{ code: 'code-a' }],
+    });
+    const loadedLookup = new ValueSetValidator(loadedCache, undefined, []).getDefinitionLookup();
+    const present = await validateCodeSystemReference(
+      { system: syntheticSystem, code: 'code-a' },
+      'Composition.section[0].code.coding',
+      0,
+      true,
+      'not-found',
+      'R4',
+      undefined,
+      loadedCache,
+      new CodeSystemReferenceLookupCache(),
+      loadedLookup,
+    );
+    expect(present).toEqual([]);
+  });
+
+  it('reports terminology-codesystem-unresolvable when an explicit Coding.version mismatches all local definitions (Fix #76)', async () => {
+    const system = 'http://terminology.hl7.org/CodeSystem/v3-MaritalStatus';
+    const cache = new ValueSetCache();
+    cache.setCodeSystem(system, {
+      resourceType: 'CodeSystem',
+      url: system,
+      version: '5.0.0',
+      status: 'active',
+      content: 'complete',
+      concept: [{ code: 'M' }],
+    });
+    const lookup = new ValueSetValidator(cache, undefined, []).getDefinitionLookup();
+
+    const mismatched = await validateCodeSystemReference(
+      { system, version: '1.0.0', code: 'M' },
+      'Patient.maritalStatus.coding',
+      0,
+      true,
+      'not-found',
+      'R4',
+      undefined,
+      cache,
+      new CodeSystemReferenceLookupCache(),
+      lookup,
+    );
+    expect(mismatched).toContainEqual(expect.objectContaining({
+      severity: 'warning',
+      code: 'terminology-codesystem-unresolvable',
+      path: 'Patient.maritalStatus.coding[0].system',
+      message: `A definition for CodeSystem '${system}' version '1.0.0' could not be found, so the code cannot be validated`,
+    }));
+
+    const exact = await validateCodeSystemReference(
+      { system, version: '5.0.0', code: 'M' },
+      'Patient.maritalStatus.coding',
+      0,
+      true,
+      'not-found',
+      'R4',
+      undefined,
+      cache,
+      new CodeSystemReferenceLookupCache(),
+      lookup,
+    );
+    expect(exact).toEqual([]);
+
+    const prefixMatch = await validateCodeSystemReference(
+      { system, version: '5.0.0.1', code: 'M' },
+      'Patient.maritalStatus.coding',
+      0,
+      true,
+      'not-found',
+      'R4',
+      undefined,
+      cache,
+      new CodeSystemReferenceLookupCache(),
+      lookup,
+    );
+    expect(prefixMatch).toEqual([]);
+
+    cache.setCodeSystem(`${system}|1.0.0`, {
+      resourceType: 'CodeSystem',
+      url: system,
+      version: '1.0.0',
+      status: 'active',
+      content: 'complete',
+      concept: [{ code: 'M' }],
+    });
+    const cachedVersioned = await validateCodeSystemReference(
+      { system, version: '1.0.0', code: 'M' },
+      'Patient.maritalStatus.coding',
+      0,
+      true,
+      'not-found',
+      'R4',
+      undefined,
+      cache,
+      new CodeSystemReferenceLookupCache(),
+      lookup,
+    );
+    expect(cachedVersioned).toEqual([]);
+  });
+
+  it('flags undefined ISO URNs such as urn:iso:std:iso:6710:2017 while keeping known ISO CodeSystems allowed', async () => {
+    setProfileSource({ hasCodeSystem: vi.fn().mockResolvedValue(false) });
+    const cache = new ValueSetCache();
+    const lookup = new ValueSetValidator(cache, undefined, []).getDefinitionLookup();
+
+    const unknownIso = await validateCodeSystemReference(
+      { system: 'urn:iso:std:iso:6710:2017', code: 'yellow' },
+      'SpecimenDefinition.typeTested[0].container.cap.coding',
+      0,
+      true,
+      'not-found',
+      'R5',
+      undefined,
+      cache,
+      new CodeSystemReferenceLookupCache(),
+      lookup,
+    );
+    expect(unknownIso).toHaveLength(1);
+    expect(unknownIso[0].code).toBe('terminology-codesystem-unresolvable');
+    expect(unknownIso[0].severity).toBe('warning');
+
+    for (const system of ['urn:iso:std:iso:3166', 'urn:iso:std:iso:4217', 'urn:iso:std:iso:11073:10101']) {
+      const allowed = await validateCodeSystemReference(
+        { system, code: 'DE' },
+        'Observation.code.coding',
+        0,
+        true,
+        'not-found',
+        'R5',
+        undefined,
+        cache,
+        new CodeSystemReferenceLookupCache(),
+        lookup,
+      );
+      expect(allowed).toEqual([]);
+    }
+  });
+
+  it('flags SNOMED edition URIs placed in Coding.system while keeping base SNOMED CT system valid (Fix #107)', async () => {
+    setProfileSource({ hasCodeSystem: vi.fn().mockResolvedValue(false) });
+    const cache = new ValueSetCache();
+    const lookup = new ValueSetValidator(cache, undefined, []).getDefinitionLookup();
+
+    const editionAsSystem = await validateCodeSystemReference(
+      { system: 'http://snomed.info/sct/32506021000036107/version/20170403', code: '132037003' },
+      'Basic.code.coding', 0, true, 'not-found', 'R5', undefined, cache, new CodeSystemReferenceLookupCache(), lookup,
+    );
+    expect(editionAsSystem).toContainEqual(expect.objectContaining({
+      severity: 'warning',
+      code: 'terminology-codesystem-unresolvable',
+      path: 'Basic.code.coding[0].system',
+    }));
+
+    const baseSnomed = await validateCodeSystemReference(
+      { system: 'http://snomed.info/sct', code: '132037003' },
+      'Basic.code.coding', 0, true, 'not-found', 'R5', undefined, cache, new CodeSystemReferenceLookupCache(), lookup,
+    );
+    expect(baseSnomed).toEqual([]);
+  });
+
+  it('flags http://fhir.ch/ig/local while keeping published http://fhir.ch/ig/ch-* systems allowed (Fix #108)', async () => {
+    setProfileSource({ hasCodeSystem: vi.fn().mockResolvedValue(false) });
+    const cache = new ValueSetCache();
+    const lookup = new ValueSetValidator(cache, undefined, []).getDefinitionLookup();
+
+    const localSystem = await validateCodeSystemReference(
+      { system: 'http://fhir.ch/ig/local', code: 'local-1' },
+      'Observation.code.coding', 1, true, 'not-found', 'R5', undefined, cache, new CodeSystemReferenceLookupCache(), lookup,
+    );
+    expect(localSystem).toContainEqual(expect.objectContaining({
+      severity: 'warning',
+      code: 'terminology-codesystem-unresolvable',
+      path: 'Observation.code.coding[1].system',
+    }));
+
+    const publishedCh = await validateCodeSystemReference(
+      { system: 'http://fhir.ch/ig/ch-core/CodeSystem/example', code: '1' },
+      'Observation.code.coding', 1, true, 'not-found', 'R5', undefined, cache, new CodeSystemReferenceLookupCache(), lookup,
+    );
+    expect(publishedCh).toEqual([]);
+  });
+
+  it('flags invalid non-numeric LOINC Coding.version while keeping numeric versions valid (Fix #109)', async () => {
+    setProfileSource({ hasCodeSystem: vi.fn().mockResolvedValue(false) });
+    const cache = new ValueSetCache();
+    const lookup = new ValueSetValidator(cache, undefined, []).getDefinitionLookup();
+
+    const currentVersion = await validateCodeSystemReference(
+      { system: 'http://loinc.org', version: 'current', code: '56445-0' },
+      'Composition.type.coding', 0, true, 'not-found', 'R4', undefined, cache, new CodeSystemReferenceLookupCache(), lookup,
+    );
+    expect(currentVersion).toContainEqual(expect.objectContaining({
+      severity: 'warning',
+      code: 'terminology-codesystem-unresolvable',
+      path: 'Composition.type.coding[0].system',
+      message: "A definition for CodeSystem 'http://loinc.org' version 'current' could not be found, so the code cannot be validated",
+    }));
+
+    const numericVersion = await validateCodeSystemReference(
+      { system: 'http://loinc.org', version: '2.77', code: '56445-0' },
+      'Composition.type.coding', 0, true, 'not-found', 'R4', undefined, cache, new CodeSystemReferenceLookupCache(), lookup,
+    );
+    expect(numericVersion).toEqual([]);
+  });
+
+  it('flags http://www.genenames.org/geneId when no CodeSystem definition is available (Fix #114)', async () => {
+    setProfileSource({ hasCodeSystem: vi.fn().mockResolvedValue(false) });
+    const cache = new ValueSetCache();
+    const lookup = new ValueSetValidator(cache, undefined, []).getDefinitionLookup();
+
+    const hgnc = await validateCodeSystemReference(
+      { system: 'http://www.genenames.org/geneId', code: 'HGNC:11389' },
+      'Observation.component[0].valueCodeableConcept.coding', 0, true, 'not-found', 'R4', undefined, cache, new CodeSystemReferenceLookupCache(), lookup,
+    );
+    expect(hgnc).toContainEqual(expect.objectContaining({
+      severity: 'warning',
+      code: 'terminology-codesystem-unresolvable',
+      path: 'Observation.component[0].valueCodeableConcept.coding[0].system',
+    }));
   });
 });

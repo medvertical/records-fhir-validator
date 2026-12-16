@@ -219,4 +219,192 @@ describe('MeasureReport definition rules', () => {
       path: 'MeasureReport.group[0]',
     }));
   });
+
+  it('enforces group id uniqueness, multi-group codes, population codes, and subject-list vs summary rules', () => {
+    const simpleMeasure = {
+      resourceType: 'Measure',
+      url: 'http://hl7.org/fhir/test/Measure/simple',
+      group: [
+        {
+          population: [
+            { code: { coding: [{ system: 'http://terminology.hl7.org/CodeSystem/measure-population', code: 'initial-population' }] } },
+          ],
+        },
+      ],
+    };
+    const simpleLookup = (type: string, url: string) =>
+      type === 'Measure' && url === simpleMeasure.url ? simpleMeasure
+        : type === 'List' && url === 'List/subjects'
+          ? { resourceType: 'List', entry: [{ item: { reference: 'Patient/1' } }, { item: { reference: 'Patient/2' } }] }
+          : null;
+
+    const duplicateGroups = validateMeasureReportDefinition({
+      resourceType: 'MeasureReport',
+      type: 'summary',
+      measure: simpleMeasure.url,
+      group: [
+        { id: 'G1', population: [{ code: { coding: [{ code: 'initial-population' }] }, count: 10 }] },
+        { id: 'G1', population: [{ code: { coding: [{ code: 'initial-population' }] }, count: 10 }] },
+      ],
+    }, simpleLookup);
+    expect(duplicateGroups).toContainEqual(expect.objectContaining({
+      severity: 'error',
+      code: 'business-rule-measure-report-duplicate-group-id',
+      path: 'MeasureReport.group[1]',
+    }));
+    expect(duplicateGroups).toContainEqual(expect.objectContaining({
+      severity: 'error',
+      code: 'business-rule-measure-report-group-code-missing',
+      path: 'MeasureReport.group[0]',
+    }));
+    expect(duplicateGroups).toContainEqual(expect.objectContaining({
+      severity: 'error',
+      code: 'business-rule-measure-report-group-missing',
+      path: 'MeasureReport',
+    }));
+
+    const badPop = validateMeasureReportDefinition({
+      resourceType: 'MeasureReport',
+      type: 'summary',
+      measure: simpleMeasure.url,
+      group: [
+        {
+          population: [
+            { code: { coding: [{ code: 'initial-population' }] }, count: 10 },
+            { code: { coding: [{ code: 'numerator' }] }, subjectResults: { reference: 'List/subjects' } },
+          ],
+        },
+      ],
+    }, simpleLookup);
+    expect(badPop).toContainEqual(expect.objectContaining({
+      severity: 'error',
+      code: 'business-rule-measure-report-population-code-unknown',
+      path: 'MeasureReport.group[0].population[1]',
+    }));
+    expect(badPop).toContainEqual(expect.objectContaining({
+      severity: 'error',
+      code: 'business-rule-measure-report-subjects-not-allowed',
+      path: 'MeasureReport.group[0].population[1]',
+    }));
+    expect(badPop).toContainEqual(expect.objectContaining({
+      severity: 'warning',
+      code: 'business-rule-measure-report-count-missing',
+      path: 'MeasureReport.group[0].population[1]',
+    }));
+
+    const badSubjCount = validateMeasureReportDefinition({
+      resourceType: 'MeasureReport',
+      type: 'subject-list',
+      measure: simpleMeasure.url,
+      group: [
+        {
+          population: [
+            { code: { coding: [{ code: 'initial-population' }] }, count: 500, subjectResults: { reference: 'List/subjects' } },
+          ],
+        },
+      ],
+    }, simpleLookup);
+    expect(badSubjCount).toContainEqual(expect.objectContaining({
+      severity: 'error',
+      code: 'business-rule-measure-report-subject-count-mismatch',
+      path: 'MeasureReport.group[0].population[0]',
+    }));
+  });
+});
+
+describe('Measure CQL namespace & compiled ELM definition checks (Fix #67)', () => {
+  const b64 = (text: string) => Buffer.from(text, 'utf8').toString('base64');
+  const elmXmlLib = {
+    resourceType: 'Library',
+    url: 'http://open.epic.com/Library/COVID19Screening',
+    name: 'COVID19Screening',
+    content: [
+      { contentType: 'text/cql', data: b64('library example') },
+      {
+        contentType: 'application/elm+xml',
+        data: b64(
+          '<library><identifier id="example"/><statements>'
+          + '<def name="Initial Population"/><def name="Denominator"/>'
+          + '</statements></library>',
+        ),
+      },
+    ],
+  };
+
+  it('flags unknown CQL namespaces and missing compiled ELM definitions across population, stratifier, and supplementalData', () => {
+    const lookup = (_type: string, url: string) => (url === elmXmlLib.url ? elmXmlLib : null);
+    const issues = validateMeasureDefinition({
+      resourceType: 'Measure',
+      status: 'active',
+      library: [elmXmlLib.url],
+      group: [{
+        population: [{ criteria: { language: 'text/cql', expression: 'CMS146.InInitialPopulation' } }],
+        stratifier: [{ criteria: { language: 'text/cql', expression: 'COVID19Screening.AgesUpToNine' } }],
+      }],
+      supplementalData: [{ criteria: { language: 'text/cql', expression: 'COVID19Screening."Initial Population"' } }],
+    }, { lookupSupporting: lookup });
+
+    expect(issues).toEqual([
+      expect.objectContaining({
+        severity: 'error',
+        code: 'measure-criteria-cql-namespace-not-found',
+        path: 'Measure.group[0].population[0].criteria',
+      }),
+      expect.objectContaining({
+        severity: 'error',
+        code: 'measure-criteria-cql-function-not-found',
+        path: 'Measure.group[0].stratifier[0].criteria',
+      }),
+    ]);
+  });
+
+  it('accepts present definitions in compiled ELM XML and ELM JSON libraries', () => {
+    const elmJsonLib = {
+      resourceType: 'Library',
+      url: 'http://example.org/Library/JsonLib',
+      name: 'JsonLib',
+      content: [{
+        contentType: 'application/elm+json',
+        data: b64(JSON.stringify({
+          library: {
+            identifier: { id: 'JsonLib' },
+            statements: { def: [{ name: 'Numerator' }] },
+          },
+        })),
+      }],
+    };
+    const lookup = (_type: string, url: string) => {
+      if (url === elmXmlLib.url) return elmXmlLib;
+      if (url === elmJsonLib.url) return elmJsonLib;
+      return null;
+    };
+
+    const valid = validateMeasureDefinition({
+      resourceType: 'Measure',
+      status: 'active',
+      library: [elmXmlLib.url, elmJsonLib.url],
+      group: [{
+        population: [{ criteria: { language: 'text/cql', expression: 'COVID19Screening."Initial Population"' } }],
+        stratifier: [{ criteria: { language: 'text/cql', expression: 'COVID19Screening.Denominator' } }],
+      }],
+      supplementalData: [{ criteria: { language: 'text/cql', expression: 'JsonLib.Numerator' } }],
+    }, { lookupSupporting: lookup });
+    expect(valid).toEqual([]);
+
+    const missingInJson = validateMeasureDefinition({
+      resourceType: 'Measure',
+      status: 'active',
+      library: [elmJsonLib.url],
+      group: [{
+        population: [{ criteria: { language: 'text/cql.identifier', expression: 'MissingDef' } }],
+      }],
+    }, { lookupSupporting: lookup });
+    expect(missingInJson).toEqual([
+      expect.objectContaining({
+        severity: 'error',
+        code: 'measure-criteria-cql-function-not-found',
+        path: 'Measure.group[0].population[0].criteria',
+      }),
+    ]);
+  });
 });

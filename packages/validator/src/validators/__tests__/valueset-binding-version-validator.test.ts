@@ -42,4 +42,34 @@ describe('validateCodeSystemVersions', () => {
     const igValueSet = { ...coreValueSet, url: 'http://hl7.org/fhir/uv/ebm/ValueSet/study-design' };
     expect(await check(igValueSet, '5.0.0-cibuild')).toEqual([]);
   });
+
+  it('does not compare Coding.version against not-present CodeSystem metadata stubs on versionless IG includes', async () => {
+    const meddraVs = {
+      resourceType: 'ValueSet',
+      url: 'https://www.medizininformatik-initiative.de/fhir/ext/modul-fall/ValueSet/meddra',
+      version: '2026.0.0',
+      status: 'active',
+      compose: { include: [{ system: 'https://www.meddra.org' }] },
+    };
+    const stubLoader = {
+      loadValueSetResource: async () => meddraVs,
+      loadCodeSystem: async () => ({
+        resourceType: 'CodeSystem',
+        url: 'https://www.meddra.org',
+        version: '3.0.0',
+        content: 'not-present',
+      }),
+    } as unknown as ValueSetPackageLoader;
+
+    const issues = await validateCodeSystemVersions(
+      stubLoader,
+      { coding: [{ system: 'https://www.meddra.org', version: 'Version 27.0', code: '10016256' }] },
+      [{ system: 'https://www.meddra.org', version: 'Version 27.0', code: '10016256', codingIndex: 0 }] as never,
+      'required',
+      meddraVs.url,
+      'AdverseEvent.event',
+      { fhirVersion: 'R4' },
+    );
+    expect(issues).toEqual([]);
+  });
 });

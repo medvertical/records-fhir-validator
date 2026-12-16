@@ -32,6 +32,7 @@ import {
 import { normalizeKnownCodeSystemCanonical } from './code-system-canonical-aliases.js';
 import { isCodeSystemForRequestedRelease, majorFhirVersion } from './valueset-code-system-rules.js';
 import { withParentValueSet, withValueSetClosurePin } from './valueset-package-closure-pin.js';
+import { hasIncompleteComposeOrExpansion } from './valueset-incomplete-expansion.js';
 
 export type { ValueSetConceptFilter };
 
@@ -187,19 +188,20 @@ export class ValueSetPackageLoader {
     }
 
     /**
-     * Whether the ValueSet's stored expansion declares more codes than the
-     * local stores can assemble, from the expansion and its compose together.
-     * VSAC packages up to 0.11.0 stored only the first 1000 codes of a larger
-     * expansion, so a miss against those proves nothing.
+     * Whether the ValueSet's stored expansion or compose imports leave its
+     * local code set incomplete (declared total exceeds local assembly, or
+     * unexpanded compose imports reference an unavailable/incomplete ValueSet).
      */
     async hasIncompleteExpansion(valueSetUrl: string, fhirVersion?: FhirVersion): Promise<boolean> {
         return this.cache.sourceContexts.run(fhirVersion, async () => {
         const valueSet = await this.loadValueSetResource(valueSetUrl, fhirVersion);
-        const total = valueSet?.expansion?.total;
-        if (!valueSet || typeof total !== 'number') return false;
-        // Every code is listed twice, bare and system-qualified; count it once.
-        const assembled = new Set((await this.extractCodesFromValueSet(valueSet, fhirVersion)).filter(code => code.includes('|')));
-        return assembled.size < total;
+        return hasIncompleteComposeOrExpansion({
+            valueSet,
+            fhirVersion,
+            loadValueSetResource: (url, version) => this.loadValueSetResource(url, version),
+            countAssembledCodes: async vs =>
+                new Set((await this.extractCodesFromValueSet(vs, fhirVersion)).filter(code => code.includes('|'))).size,
+        });
         });
     }
 

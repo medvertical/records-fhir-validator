@@ -18,6 +18,7 @@ const SUBSUMPTION_OUTCOMES = new Set<SubsumptionOutcome>([
 ]);
 
 const UNRESOLVABLE_DEFINITION = /(?:value\s?set|code\s?system).*?(?:could not be (?:found|resolved)|not (?:found|supported|resolved))|unable to (?:find|resolve).*?(?:value\s?set|code\s?system)|does not support (?:this |the )?(?:code\s?system|value\s?set)|unknown (?:value\s?set|code\s?system)/i;
+const INLINE_VALUESET_UNSUPPORTED = /\burl\b.*(?:required|missing|fehlt|erforderlich)|(?:required|missing|fehlt|erforderlich).*?\burl\b|\b(?:inline|tx-resource|valueset|value\s+set)\b.*(?:not\s+supported|unsupported|unknown\s+parameter|unexpected\s+parameter|nicht\s+unterstützt|unbekannt)|(?:unknown|unexpected|unbekannt\w*|ungültig\w*)\s+parameter.*\b(?:valueset|tx-resource)\b/i;
 const CODE_ABSENCE_TX_ISSUE_TYPES = new Set(['invalid-code', 'not-in-vs', 'cannot-infer']);
 
 function isCodeAbsenceIssue(issue: Record<string, unknown>): boolean {
@@ -46,19 +47,30 @@ export function extractSubsumptionOutcome(parameters: unknown): SubsumptionOutco
     : undefined;
 }
 
-export function operationOutcomeCannotResolveBinding(outcome: unknown): boolean {
+export function operationOutcomeCannotResolveBinding(outcome: unknown, inlineValueSet = false): boolean {
+  if (isTerminologyResponseRecord(outcome) && (outcome.implicitRules !== undefined || outcome.modifierExtension !== undefined)) {
+    return false;
+  }
   const entries = getParametersEntries(outcome);
   const issues = getOperationOutcomeIssueValues(outcome)
     ?? entries?.flatMap(entry => getOperationOutcomeIssueValues(entry.resource) ?? [])
     ?? [];
   return entries?.some(entry => entry.name === 'message'
-    && typeof entry.valueString === 'string' && UNRESOLVABLE_DEFINITION.test(entry.valueString)) === true
+    && typeof entry.valueString === 'string'
+    && (UNRESOLVABLE_DEFINITION.test(entry.valueString)
+      || (inlineValueSet && INLINE_VALUESET_UNSUPPORTED.test(entry.valueString)))) === true
     || issues.some(issue =>
     isTerminologyResponseRecord(issue) &&
+    issue.modifierExtension === undefined &&
+    issue.severity !== 'information' &&
     (
-      ((issue.code === 'not-found' || issue.code === 'not-supported') && !isCodeAbsenceIssue(issue)) ||
+      ((issue.code === 'not-found' || issue.code === 'not-supported' || (inlineValueSet && issue.code === 'required')) && !isCodeAbsenceIssue(issue)) ||
       UNRESOLVABLE_DEFINITION.test(getNestedString(issue, 'diagnostics') ?? '') ||
       UNRESOLVABLE_DEFINITION.test(getNestedString(issue, 'details', 'text') ?? '') ||
+      (inlineValueSet && !isCodeAbsenceIssue(issue) && (
+        INLINE_VALUESET_UNSUPPORTED.test(getNestedString(issue, 'diagnostics') ?? '') ||
+        INLINE_VALUESET_UNSUPPORTED.test(getNestedString(issue, 'details', 'text') ?? '')
+      )) ||
       (!isCodeAbsenceIssue(issue) && /could not be (?:found|resolved)|unable to (?:find|resolve)|not.*resolved/i.test(
         getNestedString(issue, 'details', 'text') ?? '',
       ))

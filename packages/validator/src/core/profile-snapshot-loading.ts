@@ -133,7 +133,7 @@ async function ensureSnapshot(
   if (ownerKey) cacheKey = `${cacheKey}:owner:${ownerKey}`;
   const sourceKey = profileDefinitionSourceKey(structureDef);
   if (sourceKey) cacheKey = `${cacheKey}:${sourceKey}`;
-  if (structureDef.snapshot || !structureDef.differential || !structureDef.baseDefinition) {
+  if (structureDef.snapshot?.element?.length || !structureDef.baseDefinition) {
     profileCache?.set(cacheKey, structureDef);
     return structureDef;
   }
@@ -142,7 +142,7 @@ async function ensureSnapshot(
     return cached;
   }
   if (cached) profileCache?.delete(cacheKey);
-  logger.info('[RecordsValidator] Profile has no snapshot; generating from differential');
+  logger.info('[RecordsValidator] Profile has no snapshot; generating from base/differential');
   const snapshotElements = await snapshotGenerator.generateSnapshot(structureDef, { fhirVersion });
   if (!snapshotElements?.length) {
     logger.error('[RecordsValidator] Failed to generate profile snapshot', profileCanonicalMetadata(profileUrl));

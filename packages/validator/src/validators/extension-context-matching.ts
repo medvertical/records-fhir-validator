@@ -115,10 +115,11 @@ export function extractExtensionContexts(
 export function checkExtensionContextUsage(
   contexts: NormalizedExtensionContext[],
   site: ExtensionUsageSite,
+  evaluateFhirPathContext?: (expression: string) => EntryVerdict,
 ): ExtensionContextVerdict {
   let sawUnknown = false;
   for (const context of contexts) {
-    const verdict = matchContextEntry(context, site);
+    const verdict = matchContextEntry(context, site, evaluateFhirPathContext);
     if (verdict === 'match') return 'allowed';
     if (verdict === 'unknown') sawUnknown = true;
   }
@@ -128,6 +129,7 @@ export function checkExtensionContextUsage(
 function matchContextEntry(
   context: NormalizedExtensionContext,
   site: ExtensionUsageSite,
+  evaluateFhirPathContext?: (expression: string) => EntryVerdict,
 ): EntryVerdict {
   switch (context.type) {
     case 'element':
@@ -135,7 +137,7 @@ function matchContextEntry(
     case 'extension':
       return site.parentExtensionUrl === context.expression ? 'match' : 'no-match';
     case 'fhirpath':
-      return matchFhirPathExpression(context.expression, site);
+      return matchFhirPathExpression(context.expression, site, evaluateFhirPathContext);
     default:
       return 'unknown';
   }
@@ -162,7 +164,11 @@ function matchElementExpression(
   if (expression === 'Element' || expression === 'Any' || expression === '*') return 'match';
 
   if (site.attachment === 'nested-extension') {
-    return expression === 'Extension' ? 'match' : 'unknown';
+    if (expression === 'Extension') return 'match';
+    if (byLogicalPaths && site.logicalPaths) {
+      return namesElement(site.logicalPaths, expression) ? 'match' : 'no-match';
+    }
+    return 'unknown';
   }
 
   const isRoot = site.attachment === 'resource-root';
@@ -232,16 +238,22 @@ function comparePathSegments(expression: string, elementPath: string): EntryVerd
 }
 
 /**
- * FHIRPath contexts are only evaluated when they are unions of plain element
- * paths. Anything with functions or filters (`where(...)`, `ofType(...)`,
- * `extension(...)`) stays indeterminate by design.
+ * FHIRPath contexts evaluate plain element-path unions via structural path
+ * matching and delegate filter/function expressions (`where(...)`, `ofType(...)`,
+ * etc.) to the FHIRPath evaluator when available.
  */
-function matchFhirPathExpression(expression: string, site: ExtensionUsageSite): EntryVerdict {
+function matchFhirPathExpression(
+  expression: string,
+  site: ExtensionUsageSite,
+  evaluateFhirPathContext?: (expression: string) => EntryVerdict,
+): EntryVerdict {
   let sawUnknown = false;
   for (const part of expression.split('|')) {
     const candidate = part.trim();
     if (!SIMPLE_PATH_PATTERN.test(candidate)) {
-      sawUnknown = true;
+      const evaluated = evaluateFhirPathContext ? evaluateFhirPathContext(candidate) : 'unknown';
+      if (evaluated === 'match') return 'match';
+      if (evaluated === 'unknown') sawUnknown = true;
       continue;
     }
     const verdict = matchElementExpression(candidate, site);

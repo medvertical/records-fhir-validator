@@ -3,6 +3,11 @@ import { validateLocalCodeSystemCoding } from './terminology-external-code-syste
 import type { ProfileSourceContext } from '../../persistence/index.js';
 import { isKnownCodeSystemConcept } from './terminology-display-rules.js';
 import { metaCodingSystemIssues, relativeCodingSystemIssue } from './terminology-core-code-system-rules.js';
+import {
+  CodeSystemReferenceLookupCache,
+  validateCodeSystemReference,
+} from './terminology-code-system-reference-rules.js';
+import { ValueSetCache } from '../../validators/valueset-cache.js';
 import type { TerminologyLocalCodeSystemValidationPort } from './terminology-validation-port.js';
 import { isDeepCodingPath, isMetadataCodingPath } from './terminology-coding-paths.js';
 
@@ -32,6 +37,8 @@ export async function validateDeepLocalCodings(
   fhirVersion: 'R4' | 'R5' | 'R6',
   sourceContext?: ProfileSourceContext,
   ucumVersion?: string,
+  valueSetCache: ValueSetCache = new ValueSetCache(),
+  lookupCache: CodeSystemReferenceLookupCache = new CodeSystemReferenceLookupCache(),
 ): Promise<ValidationIssue[]> {
   const issues: ValidationIssue[] = [];
   const seen = new Set(existingIssues.map((issue) => `${issue.code}|${issue.path}`));
@@ -77,6 +84,33 @@ export async function validateDeepLocalCodings(
     if (coding) {
       let localIssues = await validateLocalCodeSystemCoding(coding, path, valuesetValidator, fhirVersion, sourceContext,
         { displayLanguage, rootOwned: ownsEvidence, ucumVersion, delegateMissing: true });
+      const definitionLookup = valuesetValidator.getDefinitionLookup?.();
+      if (
+        definitionLookup
+        && isDeepCodingPath(path)
+        && /\.extension\[\d+\]\./.test(path)
+        && localIssues.some((issue) => issue.code === 'terminology-codesystem-unverified')
+        && !isKnownCodeSystemConcept(value.system, value.code)
+        && typeof value.system === 'string'
+        && typeof value.code === 'string'
+      ) {
+        const refIssues = await validateCodeSystemReference(
+          coding,
+          path,
+          0,
+          false,
+          'not-found',
+          fhirVersion,
+          sourceContext,
+          valueSetCache,
+          lookupCache,
+          definitionLookup,
+        );
+        localIssues = [
+          ...localIssues,
+          ...refIssues.filter((issue) => issue.code === 'terminology-codesystem-unresolvable'),
+        ];
+      }
       if (isKnownCodeSystemConcept(value.system, value.code)) {
         localIssues = localIssues.filter((issue) => issue.code !== 'terminology-codesystem-unresolvable');
       }

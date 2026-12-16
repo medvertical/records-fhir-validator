@@ -81,6 +81,7 @@ export interface ElementType {
   profile?: string[];
   targetProfile?: string[];
   _targetProfile?: Array<Record<string, unknown> | null>;
+  aggregation?: string[];
 }
 
 export interface Constraint {

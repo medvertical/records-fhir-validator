@@ -26,6 +26,15 @@ export interface ReferenceValidationContext {
   fhirVersion?: 'R4' | 'R5' | 'R6';
   settings?: ValidationSettings;
   resourceFetcher?: ReferenceResourceFetcher;
+  /** Bundle whose entry is being validated; scopes where relative references may resolve. */
+  enclosingBundle?: Record<string, unknown>;
+}
+
+function enclosingBundleType(context: ReferenceValidationContext): string | undefined {
+  const bundle = context.enclosingBundle;
+  // A Bundle validated at the root is its own enclosingBundle, not an entry of it.
+  if (!bundle || bundle === context.resource) return undefined;
+  return typeof bundle.type === 'string' ? bundle.type : undefined;
 }
 
 // ============================================================================
@@ -52,6 +61,7 @@ export class ReferenceExecutor {
       logger.debug(`[ReferenceExecutor] Validating references for ${resourceType}...`);
 
       // Delegate to reference validator's internal method (returns ValidationIssue[])
+      const bundleType = enclosingBundleType(context);
       const issues = await this.referenceValidator.validateInternal(
         resource,
         resourceType,
@@ -59,6 +69,7 @@ export class ReferenceExecutor {
         fhirVersion,
         settings,
         context.resourceFetcher,
+        ...(bundleType !== undefined ? [{ enclosingBundleType: bundleType }] : []),
       );
 
       // Add contained-reference validation (#id refs must resolve within contained[])

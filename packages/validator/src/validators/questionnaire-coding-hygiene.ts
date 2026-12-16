@@ -142,6 +142,20 @@ function walkQuestionnaireItems(
         }
       }
 
+      if (Array.isArray(item.enableWhen)) {
+        for (let j = 0; j < item.enableWhen.length; j++) {
+          const condition = asRecord(item.enableWhen[j]);
+          const coding = asRecord(condition?.answerCoding);
+          if (coding && hasCodeWithoutSystem(coding)) {
+            issues.push(createMissingSystemIssue(
+              `${itemPath}.enableWhen[${j}].answerCoding`,
+              'Questionnaire',
+              coding,
+            ));
+          }
+        }
+      }
+
       if (Array.isArray(item.item)) {
         childFrames.push({ items: item.item, basePath: `${itemPath}.item` });
       }
