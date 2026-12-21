@@ -390,6 +390,7 @@ Repository development uses Node.js 22.12 or later in the current Node 22 LTS li
 ```bash
 npm install --global npm@11.19.0
 npm install
+npm run build
 npm test
 ```
 

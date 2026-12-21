@@ -32,7 +32,7 @@ jobs:
         run: npm install --global "$(node -p 'require("./package.json").packageManager')" --ignore-scripts
       - run: npm install
       - run: npm run oss:audit-validator:tests
-      - run: npm test
-      - run: npm run typecheck
       - run: npm run build
+      - run: npm run typecheck
+      - run: npm test
       - run: npm run oss:smoke-validator
