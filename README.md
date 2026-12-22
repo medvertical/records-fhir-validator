@@ -18,6 +18,15 @@ GitHub Action, or Node.js SDK. The SDK also supports authentication and multiple
 [![R4 acceptance](https://img.shields.io/badge/R4%20acceptance-530%2F530-brightgreen)](#current-candidate-release-acceptance)
 [![MII clean](https://img.shields.io/badge/MII%20clean-441%2F441-brightgreen)](#current-candidate-release-acceptance)
 
+## Documentation, Online Validator & Related Tools
+
+- **Documentation, benchmarks & coverage:** [medvertical.com/validator](https://medvertical.com/validator)
+- **Free online FHIR validator (browser UI, zero account, no PHI stored):** [records.medvertical.com/validator](https://records.medvertical.com/validator) *(dedicated host: `validator.records.medvertical.com`)*
+- **Free stateless HTTP `$validate` API (synthetic payloads, OpenAPI 3.1):** `POST https://medvertical.com/api/v1/validate?fhirVersion=R4` ([API docs](https://medvertical.com/developers/api) · [OpenAPI 3.1](https://medvertical.com/openapi.json))
+- **TypeScript embedding guide:** [medvertical.com/developers/validator](https://medvertical.com/developers/validator)
+- **CLI & CI/CD quality gates (`@records-fhir/cli`):** [medvertical.com/developers/cli](https://medvertical.com/developers/cli)
+- **Continuous FHIR server monitoring, DQA & EHDS/CMS audit evidence:** [MedVertical Records](https://medvertical.com/records) ([EHDS](https://medvertical.com/ehds) · [Germany ISiK/MII](https://medvertical.com/germany) · [CMS-0057-F](https://medvertical.com/cms-readiness))
+
 ## Quick Start
 
 ### GitHub Action
