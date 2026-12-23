@@ -22,7 +22,7 @@ GitHub Action, or Node.js SDK. The SDK also supports authentication and multiple
 
 - **Documentation, benchmarks & coverage:** [medvertical.com/validator](https://medvertical.com/validator)
 - **Free online FHIR validator (browser UI, zero account, no PHI stored):** [validator.records.medvertical.com](https://validator.records.medvertical.com)
-- **Free stateless HTTP `$validate` API (synthetic payloads, OpenAPI 3.1):** `POST https://medvertical.com/api/v1/validate?fhirVersion=R4` ([API docs](https://medvertical.com/developers/api) · [OpenAPI 3.1](https://medvertical.com/openapi.json))
+- **Free stateless HTTP `$validate` API (synthetic payloads, zero persistence):** `POST https://validator.records.medvertical.com/api/public-validator/fhir/$validate?fhirVersion=R4` ([IG catalog](https://validator.records.medvertical.com/api/public-validator/catalog))
 - **TypeScript embedding guide:** [medvertical.com/developers/validator](https://medvertical.com/developers/validator)
 - **CLI & CI/CD quality gates (`@records-fhir/cli`):** [medvertical.com/developers/cli](https://medvertical.com/developers/cli)
 - **Continuous FHIR server monitoring, DQA & EHDS/CMS audit evidence:** [MedVertical Records](https://medvertical.com/records) ([EHDS](https://medvertical.com/ehds) · [Germany ISiK/MII](https://medvertical.com/germany) · [CMS-0057-F](https://medvertical.com/cms-readiness))
