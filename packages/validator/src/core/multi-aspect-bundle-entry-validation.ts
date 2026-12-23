@@ -1,26 +1,316 @@
-import type { ValidationIssue } from '@records-fhir/validation-types';
-import type { StructureDefinition } from "./structure-definition-types.js";
-import {
-  buildBundleDocumentContextIssues,
-  withoutSupersededSliceMinimums,
-  type BundleDocumentContextChildResult,
-} from "./bundle-document-context.js";
-import type {
-  AspectResult,
-  MultiAspectValidateResult,
-  ValidateOneFn,
-} from "./multi-aspect-types.js";
-import { BatchValidationAbortedError } from "./batch-validator.js";
-import { logger } from "../logger.js";
-import { getBundleEntryAlternativeProfiles, getBundleEntryRequiredProfile } from "./bundle-entry-slice-definitions.js";
-import { validateBundleEntryAlternativeProfiles } from "./bundle-entry-alternative-profiles.js";
-import { getDeclaredProfiles } from "./declared-profile-utils.js";
-import { mapBundleEntryIssues } from './bundle-entry-validation-output.js';
-import { awaitAllDrained } from '../utils/await-all-drained.js';
-import { validateBundleCompositionTargets } from './bundle-composition-target-validation.js';
-import { validateDeclaredProfiles } from './multi-aspect-embedded-profiles.js';
-import type { SupportingResourceRegistry } from './supporting-resource-registry.js';
-import { getImplementationGuideGlobalProfile } from './implementation-guide-conformance.js';
+import { dedupeTerminologyBindingEvidence, type ValidationIssue } from '@records-fhir/validation-types';
+import type { ProfileCache } from '../cache/profile-cache.js';
+import { BatchValidationAbortedError } from './batch-validator.js';
+import { buildBundleDocumentContextIssues, validateBundleCompositionTargets, withoutSupersededSliceMinimums, type BundleDocumentContextChildResult } from './bundle-document-context.js';
+import { createPinnedBundleEntrySliceResolvers, getBundleEntryAlternativeProfiles, getBundleEntryRequiredProfile } from './bundle-entry-slice-definitions.js';
+import type { CustomRuleExecutor, InvariantExecutor, MetadataExecutor, ProfileExecutor, ReferenceExecutor, StructuralExecutor, TerminologyExecutor } from './executors/index.js';
+import { normalizeFhirReferenceKey } from './fhir-primitive-sidecar.js';
+import { getImplementationGuideGlobalProfile, type SupportingResourceRegistry } from './implementation-guide-conformance.js';
+import { collectParametersEmbeddedResources } from './parameters-resource-validation.js';
+import { createProfileFallbackIssue, type FhirClientLike } from './profile-loader-utils.js';
+import type { QuestionnaireContextRegistry } from './questionnaire-context-registry.js';
+import type { SnapshotGenerator } from './snapshot-generator.js';
+import type { StructureDefinitionLoader } from './structure-definition-loader.js';
+import type { StructureDefinition } from './structure-definition-types.js';
+import { mergeDeclaredProfileIssues } from './validation-issue-dedupe.js';
+import { createValidationErrorIssue, getDeclaredProfiles, validateBundleEntryAlternativeProfiles, type AspectResult, type MultiAspectValidateResult, type ValidateOneFn } from './validation-utils.js';
+import { logger } from '../logger.js';
+import { awaitAllDrained, createSafeValidationFailureMessage } from '../utils/sensitive-logging-metadata.js';
+import type { ValidationPackPolicyConfig } from '../validation-pack/validation-pack-routing.js';
+import type { BestPracticeValidator } from '../validators/best-practice-validator.js';
+import type { TerminologyResourceValidator } from '../validators/codesystem-resource-validator.js';
+import type { SDFHIRPathExecutor } from '../validators/sd-fhirpath-executor.js';
+import type { ReferenceResolver } from '../validators/slicing-validator.js';
+import type { ValueSetValidator } from '../validators/valueset-validator.js';
+
+const EMBEDDED_METADATA_COMPLETENESS_CODES = new Set([
+  'required-metadata-missing-lastUpdated',
+  'required-metadata-missing-versionId',
+]);
+
+function shouldSuppressBundleEntryIssue(issue: ValidationIssue): boolean {
+  return issue.aspect === 'metadata' &&
+    typeof issue.code === 'string' &&
+    EMBEDDED_METADATA_COMPLETENESS_CODES.has(issue.code);
+}
+
+export interface BundleEntryIssueContext {
+  entryIndex: number;
+  resourceType: string;
+  resourceId?: string;
+  includeBundleUnitDetails?: boolean;
+  includeSuppressed?: boolean;
+}
+
+export interface BundleEntryIssueMapping {
+  childIssues: ValidationIssue[];
+  parentIssues: ValidationIssue[];
+}
+
+export function mapBundleEntryIssues(
+  issues: ValidationIssue[],
+  context: BundleEntryIssueContext,
+): BundleEntryIssueMapping {
+  const visibleIssues = context.includeSuppressed
+    ? issues
+    : issues.filter((issue) => !shouldSuppressBundleEntryIssue(issue));
+  const childIssues = dedupeEntryIssues(visibleIssues);
+  const prefix = bundleEntryResourcePrefix(context);
+
+  return {
+    childIssues,
+    parentIssues: childIssues.map((issue) =>
+      rewriteEntryIssue(issue, prefix, context),
+    ),
+  };
+}
+
+export function createBundleEntryValidationFailureIssue(
+  entryIndex: number,
+  resourceType: string,
+): ValidationIssue {
+  logger.warn("[RecordsValidator] Bundle entry validation failed", {
+    entryIndex,
+    entryResourceType: resourceType,
+  });
+
+  return createValidationErrorIssue(
+    "profile",
+    "validation-error",
+    createSafeValidationFailureMessage(
+      `Bundle entry[${entryIndex}] validation`,
+    ),
+    {
+      entryIndex,
+      resourceType,
+    },
+    `Bundle.entry[${entryIndex}].resource`,
+  );
+}
+
+function dedupeEntryIssues(issues: ValidationIssue[]): ValidationIssue[] {
+  const seen = new Set<string>();
+  const out: ValidationIssue[] = [];
+
+  for (const issue of issues) {
+    const key = `${issue.code}|${issue.path}|${issue.message}|${issue.profile ?? ''}|${issue.severity}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(issue);
+  }
+
+  return out;
+}
+
+function rewriteEntryIssue(
+  issue: ValidationIssue,
+  prefix: string,
+  context: BundleEntryIssueContext,
+): ValidationIssue {
+  const rewritten: ValidationIssue = {
+    ...issue,
+    path: rewriteEntryPath(issue.path, prefix, context.resourceType),
+  };
+  if (context.includeBundleUnitDetails) {
+    rewritten.details = attachBundleUnitDetails(issue.details, context);
+  }
+  if (issue.expression) {
+    rewritten.expression = rewriteEntryPath(
+      issue.expression,
+      prefix,
+      context.resourceType,
+    );
+  }
+  return rewritten;
+}
+
+function attachBundleUnitDetails(
+  details: ValidationIssue["details"],
+  context: BundleEntryIssueContext,
+): ValidationIssue["details"] {
+  const bundleUnit = {
+    entryIndex: context.entryIndex,
+    resourceType: context.resourceType,
+    ...(context.resourceId
+      ? {
+          resourceId: context.resourceId,
+          reference: `${context.resourceType}/${context.resourceId}`,
+        }
+      : {}),
+  };
+
+  if (details && typeof details === "object" && !Array.isArray(details)) {
+    return { ...details, bundleUnit };
+  }
+  if (details !== undefined && details !== null) {
+    return { originalDetails: details, bundleUnit };
+  }
+  return { bundleUnit };
+}
+
+function rewriteEntryPath(
+  path: string | undefined,
+  prefix: string,
+  resourceType: string,
+): string | undefined {
+  if (!path) return path;
+  if (path === resourceType) return prefix;
+  if (path.startsWith(`${resourceType}.`))
+    return `${prefix}.${path.slice(resourceType.length + 1)}`;
+  return `${prefix}.${path}`;
+}
+
+function bundleEntryResourcePrefix(context: BundleEntryIssueContext): string {
+  const resourceIdentity =
+    context.resourceId !== undefined
+      ? `${context.resourceType}/${context.resourceId}`
+      : context.resourceType;
+  return `Bundle.entry[${context.entryIndex}].resource/*${resourceIdentity}*/`;
+}
+
+/** Every declared profile constrains the same resource; descendants are counted only once. */
+export async function validateDeclaredProfiles(
+  validateOne: ValidateOneFn,
+  shouldStop: (() => boolean) | undefined,
+  ...args: Parameters<ValidateOneFn>
+): Promise<MultiAspectValidateResult> {
+  return validateProfileSelection(validateOne, shouldStop, getDeclaredProfiles(args[0]), ...args);
+}
+
+/** Evaluate the complete selected basis in one session without repeating embedded resources. */
+export async function validateProfileSelection(
+  validateOne: ValidateOneFn, shouldStop: (() => boolean) | undefined, profiles: readonly string[],
+  ...args: Parameters<ValidateOneFn>
+): Promise<MultiAspectValidateResult> {
+  const primary = await validateOne(...args);
+  // Different versions are separate claims; an unversioned URL may resolve
+  // to another installed release and cannot be assumed to be an alias.
+  const covered = new Set([args[1]]);
+  const additional = profiles.filter(profile => {
+    if (covered.has(profile)) return false;
+    covered.add(profile);
+    return true;
+  });
+  if (additional.length === 0) return primary;
+  const aspects: AspectResult[] = primary.aspects.map(aspect => ({
+    ...aspect, issues: [...aspect.issues], evidenceIssues: [...(aspect.evidenceIssues ?? aspect.issues)],
+  }));
+  let isValid = primary.isValid;
+  for (const profile of additional) {
+    if (shouldStop?.()) throw new BatchValidationAbortedError();
+    const result = await validateOne(args[0], profile, args[2], args[3], args[4], args[5], args[6], true);
+    isValid &&= result.isValid;
+    for (const aspect of result.aspects) {
+      const existing = aspects.find(candidate => candidate.aspect === aspect.aspect);
+      if (existing) {
+        mergeDeclaredProfileIssues(existing.issues, aspect.issues);
+        mergeDeclaredProfileIssues(existing.evidenceIssues!, aspect.evidenceIssues ?? aspect.issues);
+        if (aspect.bindingEvidence?.length) {
+          existing.bindingEvidence = dedupeTerminologyBindingEvidence([
+            ...(existing.bindingEvidence ?? []),
+            ...aspect.bindingEvidence,
+          ]);
+        }
+        existing.validationTime += aspect.validationTime;
+        existing.isValid &&= aspect.isValid;
+      } else {
+        aspects.push({
+          ...aspect,
+          issues: [...aspect.issues],
+          evidenceIssues: [...(aspect.evidenceIssues ?? aspect.issues)],
+          ...(aspect.bindingEvidence?.length ? { bindingEvidence: [...aspect.bindingEvidence] } : {}),
+        });
+      }
+    }
+  }
+  return { ...primary, isValid, aspects };
+}
+
+/**
+ * Collect `profile-not-resolved` warnings for declared `meta.profile[i]`
+ * entries not already covered by `explicitProfileUrl` or the base resource SD.
+ */
+export async function collectUnresolvedDeclaredProfileWarnings(params: {
+  resource: unknown;
+  explicitProfileUrl: string;
+  fhirVersion: 'R4' | 'R5' | 'R6';
+  sdLoader: StructureDefinitionLoader;
+}): Promise<ValidationIssue[]> {
+  const { resource, explicitProfileUrl, fhirVersion, sdLoader } = params;
+  if (typeof sdLoader?.loadProfile !== 'function') return [];
+  if (!resource || typeof resource !== 'object' || Array.isArray(resource)) return [];
+  const record = resource as Record<string, unknown>;
+  const resourceType = typeof record.resourceType === 'string' && record.resourceType ? record.resourceType : null;
+  if (!resourceType) return [];
+  const rawProfiles = record.meta && typeof record.meta === 'object' && !Array.isArray(record.meta)
+    ? (record.meta as Record<string, unknown>).profile : undefined;
+  if (!Array.isArray(rawProfiles)) return [];
+  const seen = new Set<string>([explicitProfileUrl, `http://hl7.org/fhir/StructureDefinition/${resourceType}`]);
+  const warnings: ValidationIssue[] = [];
+  for (let i = 0; i < rawProfiles.length; i++) {
+    const raw = rawProfiles[i];
+    if (typeof raw !== 'string') continue;
+    const candidate = raw.trim();
+    if (!candidate || seen.has(candidate) || !/^[a-zA-Z][a-zA-Z0-9+.-]*:\S+$/.test(candidate)) continue;
+    seen.add(candidate);
+    const resolved = await sdLoader.loadProfile(candidate, fhirVersion).catch(() => null);
+    if (!resolved) {
+      warnings.push({
+        ...createProfileFallbackIssue(candidate, resourceType, sdLoader),
+        path: `${resourceType}.meta.profile[${i}]`,
+      });
+    }
+  }
+  return warnings;
+}
+
+/**
+ * In an explicit-profile run, secondary `meta.profile` constraints are not applied,
+ * but unresolvable declared `meta.profile[i]` entries still surface a warning.
+ */
+export async function appendUnresolvedDeclaredProfileWarnings(params: {
+  resource: unknown;
+  explicitProfileUrl: string;
+  fhirVersion: 'R4' | 'R5' | 'R6';
+  sdLoader: StructureDefinitionLoader;
+  result: MultiAspectValidateResult;
+}): Promise<void> {
+  const { result, ...collectParams } = params;
+  const warnings = await collectUnresolvedDeclaredProfileWarnings(collectParams);
+  if (warnings.length === 0) return;
+  const profileAspect = result.aspects.find((aspect) => aspect.aspect === 'profile');
+  if (profileAspect) {
+    mergeDeclaredProfileIssues(profileAspect.issues, warnings);
+    profileAspect.evidenceIssues ??= [...profileAspect.issues];
+    mergeDeclaredProfileIssues(profileAspect.evidenceIssues, warnings);
+    return;
+  }
+  result.aspects.push({
+    aspect: 'profile', isValid: true, issues: warnings, evidenceIssues: [...warnings], validationTime: 0,
+  });
+}
+
+export interface MultiAspectDeps {
+  sdLoader: StructureDefinitionLoader;
+  snapshotGenerator: SnapshotGenerator;
+  profileCache?: ProfileCache;
+  fhirClient?: FhirClientLike;
+  structuralExecutor: StructuralExecutor;
+  profileExecutor: ProfileExecutor;
+  terminologyExecutor: TerminologyExecutor;
+  referenceExecutor: ReferenceExecutor;
+  invariantExecutor: InvariantExecutor;
+  customRuleExecutor: CustomRuleExecutor;
+  metadataExecutor: MetadataExecutor;
+  bestPracticeValidator: BestPracticeValidator;
+  questionnaireRegistry: QuestionnaireContextRegistry;
+  supportingResources?: SupportingResourceRegistry;
+  valuesetValidator?: ValueSetValidator;
+  strictMode: boolean;
+  sdFHIRPathExecutor?: SDFHIRPathExecutor;
+  terminologyResourceValidator: TerminologyResourceValidator;
+  validationPackPolicy?: ValidationPackPolicyConfig;
+}
 
 const DEFAULT_BUNDLE_ENTRY_VALIDATION_CONCURRENCY = 16;
 const MAX_BUNDLE_ENTRY_VALIDATION_CONCURRENCY = 64;
@@ -50,12 +340,18 @@ export async function appendBundleEntryValidationResults(
     result: MultiAspectValidateResult,
   ) => void | Promise<void>,
   supportingResources?: SupportingResourceRegistry,
+  sdLoader?: MultiAspectDeps['sdLoader'],
 ): Promise<void> {
   throwIfStopped(shouldStop);
   const entries = Array.isArray(bundle.entry) ? bundle.entry : [];
   if (entries.length === 0) return;
 
-  const validationTargets = collectBundleEntryTargets(entries, parentStructureDef, supportingResources);
+  const validationTargets = parentStructureDef
+    ? await collectBundleEntryTargets(
+      entries, parentStructureDef, supportingResources,
+      ...(await createPinnedBundleEntrySliceResolvers(parentStructureDef, sdLoader, fhirVersion).then(r => [r.resolveDiscriminatedSliceProfile, r.pinSliceProfile] as const)),
+    )
+    : collectPlainBundleEntryTargets(entries, supportingResources);
 
   const childResults: BundleChildValidationResult[] = [];
   const concurrency = resolveBundleEntryValidationConcurrency();
@@ -188,29 +484,39 @@ async function validateBundleEntryTarget(
   return result;
 }
 
-function collectBundleEntryTargets(
-  entries: unknown[],
-  parentStructureDef: StructureDefinition | undefined,
-  supportingResources?: SupportingResourceRegistry,
-): Array<{
-  index: number;
-  entryResource: Record<string, unknown>;
-  resourceType: string;
-  profileUrl: string;
-  alternativeProfiles: string[];
-}> {
+function collectPlainBundleEntryTargets(entries: unknown[], supportingResources?: SupportingResourceRegistry) {
   const targets = [];
   for (let index = 0; index < entries.length; index++) {
     const entryResource = (entries[index] as Record<string, unknown> | undefined)?.resource as Record<string, unknown> | undefined;
+    const resourceType = entryResource && typeof entryResource === "object" && typeof entryResource.resourceType === "string" ? entryResource.resourceType : null;
+    if (!entryResource || !resourceType) continue;
+    const profileUrl = getDeclaredProfiles(entryResource)[0] || getImplementationGuideGlobalProfile(resourceType, supportingResources) || `http://hl7.org/fhir/StructureDefinition/${resourceType}`;
+    targets.push({ index, entryResource, resourceType, profileUrl, alternativeProfiles: [] as string[] });
+  }
+  return targets;
+}
+
+async function collectBundleEntryTargets(
+  entries: unknown[], parentStructureDef: StructureDefinition | undefined, supportingResources?: SupportingResourceRegistry,
+  resolveDiscriminatedSliceProfile?: (entry: Record<string, unknown>, resourceType: string) => string | undefined,
+  pinSliceProfile?: (url: string | undefined) => Promise<string | undefined>,
+): Promise<Array<{ index: number; entryResource: Record<string, unknown>; resourceType: string; profileUrl: string; alternativeProfiles: string[] }>> {
+  const targets = [];
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index] as Record<string, unknown> | undefined;
+    const entryResource = entry?.resource as Record<string, unknown> | undefined;
     if (!entryResource || typeof entryResource !== "object") continue;
     const resourceType = typeof entryResource.resourceType === "string" ? entryResource.resourceType : null;
     if (!resourceType) continue;
     const declared = getDeclaredProfiles(entryResource);
     const alternativeProfiles = declared.length === 0
-      ? getBundleEntryAlternativeProfiles(resourceType, parentStructureDef) : [];
-    const profileUrl = declared[0]
-      || getBundleEntryRequiredProfile({ entryResource, resourceType }, parentStructureDef)
-      || alternativeProfiles[0]
+      ? await Promise.all(getBundleEntryAlternativeProfiles(resourceType, parentStructureDef).map(async url => (await pinSliceProfile?.(url)) ?? url))
+      : [];
+    const requiredSliceProfile = await pinSliceProfile?.(
+      getBundleEntryRequiredProfile({ entryResource, resourceType }, parentStructureDef)
+      || (entry ? resolveDiscriminatedSliceProfile?.(entry, resourceType) : undefined),
+    );
+    const profileUrl = declared[0] || requiredSliceProfile || alternativeProfiles[0]
       || getImplementationGuideGlobalProfile(resourceType, supportingResources)
       || `http://hl7.org/fhir/StructureDefinition/${resourceType}`;
     targets.push({ index, entryResource, resourceType, profileUrl, alternativeProfiles });
@@ -219,21 +525,13 @@ function collectBundleEntryTargets(
 }
 
 function throwIfStopped(shouldStop?: () => boolean): void {
-  if (shouldStop?.()) {
-    throw new BatchValidationAbortedError();
-  }
+  if (shouldStop?.()) throw new BatchValidationAbortedError();
 }
 
 function resolveBundleEntryValidationConcurrency(): number {
   const rawValue = process.env.VALIDATION_BUNDLE_ENTRY_CONCURRENCY;
-  if (!rawValue) return DEFAULT_BUNDLE_ENTRY_VALIDATION_CONCURRENCY;
-
-  const parsed = Number.parseInt(rawValue, 10);
-  if (!Number.isFinite(parsed) || parsed < 1) {
-    return DEFAULT_BUNDLE_ENTRY_VALIDATION_CONCURRENCY;
-  }
-
-  return Math.min(parsed, MAX_BUNDLE_ENTRY_VALIDATION_CONCURRENCY);
+  const parsed = rawValue ? Number.parseInt(rawValue, 10) : NaN;
+  return Number.isFinite(parsed) && parsed >= 1 ? Math.min(parsed, MAX_BUNDLE_ENTRY_VALIDATION_CONCURRENCY) : DEFAULT_BUNDLE_ENTRY_VALIDATION_CONCURRENCY;
 }
 
 function toDocumentContextChildResult(
@@ -282,17 +580,9 @@ function mergeEntryAspects(
     if (rewrittenIssues.length === 0 && rewrittenEvidence.length === 0 && rewrittenBindings.length === 0)
       continue;
 
-    let parentAspect = parentAspects.find(
-      (aspect) => aspect.aspect === childAspect.aspect,
-    );
+    let parentAspect = parentAspects.find(aspect => aspect.aspect === childAspect.aspect);
     if (!parentAspect) {
-      parentAspect = {
-        aspect: childAspect.aspect,
-        issues: [],
-        evidenceIssues: [],
-        validationTime: 0,
-        isValid: true,
-      };
+      parentAspect = { aspect: childAspect.aspect, issues: [], evidenceIssues: [], validationTime: 0, isValid: true };
       parentAspects.push(parentAspect);
     }
 
@@ -303,9 +593,7 @@ function mergeEntryAspects(
       parentAspect.bindingEvidence = [...(parentAspect.bindingEvidence ?? []), ...rewrittenBindings];
     }
     parentAspect.validationTime += childAspect.validationTime;
-    parentAspect.isValid = parentAspect.issues.every(
-      (issue) => issue.severity !== "error" && issue.severity !== "fatal",
-    );
+    parentAspect.isValid = parentAspect.issues.every(issue => issue.severity !== "error" && issue.severity !== "fatal");
   }
 }
 
@@ -315,26 +603,15 @@ function appendIssuesToAspect(
   governed: { resultIssues: ValidationIssue[]; evidenceIssues: ValidationIssue[] },
 ): void {
   if (governed.resultIssues.length === 0 && governed.evidenceIssues.length === 0) return;
-  let parentAspect = parentAspects.find(
-    (aspect) => aspect.aspect === aspectName,
-  );
+  let parentAspect = parentAspects.find(aspect => aspect.aspect === aspectName);
   if (!parentAspect) {
-    parentAspect = {
-      aspect: aspectName,
-      issues: [],
-      evidenceIssues: [],
-      validationTime: 0,
-      isValid: true,
-    };
+    parentAspect = { aspect: aspectName, issues: [], evidenceIssues: [], validationTime: 0, isValid: true };
     parentAspects.push(parentAspect);
   }
-
   parentAspect.evidenceIssues ??= [...parentAspect.issues];
   appendUniqueIssues(parentAspect.issues, governed.resultIssues);
   appendUniqueIssues(parentAspect.evidenceIssues, governed.evidenceIssues);
-  parentAspect.isValid = parentAspect.issues.every(
-    (issue) => issue.severity !== "error" && issue.severity !== "fatal",
-  );
+  parentAspect.isValid = parentAspect.issues.every(issue => issue.severity !== "error" && issue.severity !== "fatal");
 }
 
 function appendUniqueIssues(target: ValidationIssue[], issues: ValidationIssue[]): void {
@@ -345,4 +622,158 @@ function appendUniqueIssues(target: ValidationIssue[], issues: ValidationIssue[]
     existing.add(key);
     target.push(issue);
   }
+}
+
+type FhirResource = Record<string, unknown>;
+
+interface BundleReferenceIndex {
+  fullUrl: Map<string, FhirResource>;
+  relative: Map<string, FhirResource>;
+  canonical: Map<string, FhirResource>;
+  hasEntries: boolean;
+}
+
+export type BundleCanonicalResolver = (
+  canonical: string,
+  resourceType: string,
+) => FhirResource | null;
+
+export class BundleReferenceIndexCache {
+  private readonly indexes = new WeakMap<Record<string, unknown>, BundleReferenceIndex>();
+
+  get(bundle: Record<string, unknown>): BundleReferenceIndex {
+    const cached = this.indexes.get(bundle);
+    if (cached) return cached;
+    const index = buildBundleReferenceIndex(bundle);
+    this.indexes.set(bundle, index);
+    return index;
+  }
+}
+
+export function createBundleReferenceResolver(
+  bundle: Record<string, unknown> | undefined,
+  rootResource: Record<string, unknown>,
+  indexCache: BundleReferenceIndexCache = new BundleReferenceIndexCache(),
+): ReferenceResolver | null {
+  const contained = Array.isArray(rootResource.contained)
+    ? rootResource.contained
+    : [];
+  const group = bundle ?? (rootResource.resourceType === 'Parameters' ? rootResource : undefined);
+  const bundleIndex = group ? indexCache.get(group) : null;
+
+  if (contained.length === 0 && !bundleIndex?.hasEntries) return null;
+  let containedById: Map<string, FhirResource> | null = null;
+  if (contained.length > 0) {
+    containedById = new Map<string, FhirResource>();
+    for (const resource of contained) {
+      if (isObjectRecord(resource) && typeof resource.id === 'string' && !containedById.has(resource.id)) {
+        containedById.set(resource.id, resource);
+      }
+    }
+  }
+
+  return (reference: string) => {
+    if (!reference) return null;
+
+    if (reference.startsWith('#')) {
+      const id = reference.slice(1);
+      if (id.length === 0) return rootResource;
+      return containedById?.get(id) ?? null;
+    }
+
+    const relativeKey = normalizeFhirReferenceKey(reference);
+
+    return bundleIndex?.fullUrl.get(reference)
+      ?? bundleIndex?.relative.get(reference)
+      ?? (relativeKey ? bundleIndex?.relative.get(relativeKey) : null)
+      ?? null;
+  };
+}
+
+/**
+ * A canonical (`QuestionnaireResponse.questionnaire`, …) resolves inside the
+ * enclosing Bundle before any external lookup: a `urn:uuid:` canonical names
+ * an entry's fullUrl, a literal canonical names an entry resource's `url`,
+ * and a pinned `|version` has to match the resource's version.
+ */
+export function createBundleCanonicalResolver(
+  bundle: Record<string, unknown> | undefined,
+  indexCache: BundleReferenceIndexCache = new BundleReferenceIndexCache(),
+): BundleCanonicalResolver | null {
+  if (!bundle) return null;
+  const index = indexCache.get(bundle);
+  if (!index.hasEntries) return null;
+
+  return (canonical, resourceType) => {
+    const [base, version] = canonical.split('|');
+    if (!base) return null;
+    const candidate = index.fullUrl.get(base)
+      ?? index.canonical.get(version ? canonical : base)
+      ?? index.relative.get(base)
+      ?? null;
+    if (!candidate || candidate.resourceType !== resourceType) return null;
+    return !version || candidate.version === version ? candidate : null;
+  };
+}
+
+/** Bundle-local and contained lookups win; an external resolver answers what they cannot. */
+export function combineReferenceResolvers(
+  primary: ReferenceResolver | null,
+  fallback?: ReferenceResolver | null,
+): ReferenceResolver | null {
+  if (!primary) return fallback ?? null;
+  if (!fallback) return primary;
+  return reference => primary(reference) ?? fallback(reference);
+}
+
+/**
+ * A Parameters groups the resources in its parameters the way a Bundle groups
+ * its entries: the reference validator resolves references between them (Da
+ * Vinci RA's submitted MeasureReport names the Patient beside it).
+ */
+function groupedEntries(group: Record<string, unknown>): unknown[] {
+  if (group.resourceType === 'Parameters') {
+    return collectParametersEmbeddedResources(group).map(embedded => ({ resource: embedded.resource }));
+  }
+  return Array.isArray(group.entry) ? group.entry : [];
+}
+
+function buildBundleReferenceIndex(bundle: Record<string, unknown>): BundleReferenceIndex {
+  const fullUrl = new Map<string, FhirResource>();
+  const relative = new Map<string, FhirResource>();
+  const canonical = new Map<string, FhirResource>();
+  const entries = groupedEntries(bundle);
+
+  for (const entry of entries) {
+    if (!isObjectRecord(entry) || !isObjectRecord(entry.resource)) continue;
+    const resource = entry.resource;
+
+    if (typeof entry.fullUrl === 'string' && !fullUrl.has(entry.fullUrl)) {
+      fullUrl.set(entry.fullUrl, resource);
+    }
+
+    if (typeof resource.resourceType === 'string' && typeof resource.id === 'string') {
+      const key = `${resource.resourceType}/${resource.id}`;
+      if (!relative.has(key)) relative.set(key, resource);
+    }
+
+    if (typeof resource.url === 'string' && resource.url.length > 0) {
+      if (!canonical.has(resource.url)) canonical.set(resource.url, resource);
+      if (typeof resource.version === 'string' && resource.version.length > 0) {
+        const versioned = `${resource.url}|${resource.version}`;
+        if (!canonical.has(versioned)) canonical.set(versioned, resource);
+      }
+    }
+  }
+
+  return {
+    fullUrl,
+    relative,
+    canonical,
+    hasEntries: fullUrl.size > 0 || relative.size > 0 || canonical.size > 0,
+  };
+}
+
+function isObjectRecord(value: unknown): value is FhirResource {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

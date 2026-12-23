@@ -10,11 +10,11 @@ export {
     LastUpdatedValidator,
     VersionIdValidator,
     SourceValidator,
-} from './field-validators.js';
+} from './metadata-validator-refactored.js';
 export { ProfileValidator } from './profile-validators.js';
-export { SecurityValidator } from './security-validators.js';
-export { TagValidator } from './tag-validators.js';
-export { validateRequiredMetadata } from './completeness-checker.js';
+export { SecurityValidator } from './profile-validators.js';
+export { TagValidator } from './profile-validators.js';
+export { validateRequiredMetadata } from './metadata-validator-refactored.js';
 export { MetadataValidator } from './metadata-validator-refactored.js';
-export { validateProvenanceChain } from './provenance-chain-validator.js';
-export { isValidUrl, validateUriFormat } from './uri-validators.js';
+export { validateProvenanceChain } from './metadata-validator-refactored.js';
+export { isValidUrl, validateUriFormat } from './profile-validators.js';

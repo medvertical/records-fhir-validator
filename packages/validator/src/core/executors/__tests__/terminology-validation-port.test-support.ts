@@ -1,9 +1,8 @@
-import { expect, vi } from "vitest";
-import { parseCodeSystemValidationParameters } from "../../../validators/terminology-code-system-result.js";
-import type { CodeSystemValidationIssue } from "../../../validators/terminology-api-types.js";
-
-import { DEFAULT_RESOLUTION_CONFIG } from "../../../validators/valueset-types.js";
-import type { TerminologyValidationPort } from "../terminology-validation-port.js";
+import { expect, vi } from 'vitest';
+import type { TerminologyValidationPort } from '../terminology-translation-rules.js';
+import type { CodeSystemValidationIssue } from '../../../validators/code-system-validation-evidence.js';
+import { parseCodeSystemValidationParameters } from '../../../validators/terminology-api-client-runtime.js';
+import { DEFAULT_RESOLUTION_CONFIG } from '../../../validators/valueset-types.js';
 
 export function createTerminologyValidationPortMock() {
   const validateBinding = vi.fn<TerminologyValidationPort["validateBinding"]>();

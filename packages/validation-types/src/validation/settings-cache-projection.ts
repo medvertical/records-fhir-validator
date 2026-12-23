@@ -110,6 +110,14 @@ export function buildNormalizedTerminologyServersProjection(
     preferredSystems: sortStrings(server.preferredSystems),
     snomedEditions: sortStrings(server.snomedEditions),
     circuitOpen: server.circuitOpen,
+    ...(server.capabilities ? {
+      capabilities: {
+        supportsValidateCode: server.capabilities.supportsValidateCode,
+        supportsExpansion: server.capabilities.supportsExpansion,
+        notableSystems: sortStrings(server.capabilities.notableSystems),
+        bfarmSystemCount: server.capabilities.bfarmSystemCount,
+      },
+    } : {}),
     authConfig: options.includeAuthSecrets
       ? server.authConfig
       : buildSecretFreeTerminologyAuthProjection(server.authConfig as (TerminologyAuthConfig & SanitizedAuthHints) | undefined),

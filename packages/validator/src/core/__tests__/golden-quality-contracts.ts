@@ -2,9 +2,9 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { issueMatchesAnchor, stableIssues, summarizeIssueAnchors, type ExpectedIssueAnchor } from '../../issues/issue-contract.js';
-import { setEngineLogger } from '../../logger.js';
 import { RecordsValidator } from '../validator-engine.js';
+import { issueMatchesAnchor, stableIssues, summarizeIssueAnchors, type ExpectedIssueAnchor } from '../../issues/issue-factory.js';
+import { setEngineLogger } from '../../logger.js';
 
 type FhirVersion = 'R4' | 'R4B' | 'R5' | 'R6';
 

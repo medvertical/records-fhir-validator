@@ -1,11 +1,8 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
-import { createValidationIssue } from '../issues/index.js';
-import type { StructureDefinition } from '../core/structure-definition-types.js';
 import { getValidationTargets } from '../business-rules/index.js';
-import {
-    isValueEmpty,
-    getDirectValue
-} from '../core/executors/structural-executor-helpers.js';
+import { getDirectValue, isValueEmpty } from '../core/executors/structural-primitive-sanity-rules.js';
+import type { StructureDefinition } from '../core/structure-definition-types.js';
+import { createValidationIssue } from '../issues/index.js';
 import { shouldSkipMustSupportForResource } from './must-support-applicability.js';
 
 /**

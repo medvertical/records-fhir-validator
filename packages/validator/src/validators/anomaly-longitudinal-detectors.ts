@@ -1,13 +1,146 @@
-import type { AnomalyFinding } from './anomaly-types.js';
-import {
-  getCodings,
-  getPrimaryCode,
-  getResourceId,
-  getResourceType,
-  getString,
-  getSubjectReference,
-  toRecord,
-} from './anomaly-resource-utils.js';
+export type AnomalyType =
+  | 'missing-field'
+  | 'duplicate-resource'
+  | 'orphan-reference'
+  | 'value-distribution-outlier'
+  | 'temporal-gap'
+  | 'coding-inconsistency';
+
+export interface AnomalyFinding {
+  /** Anomaly category */
+  type: AnomalyType;
+  /** Human-readable description */
+  description: string;
+  /** How confident the detector is (0.0 = wild guess, 1.0 = certain) */
+  confidence: number;
+  /** Resource indices in the input array that are affected */
+  affectedIndices: number[];
+  /** Resource IDs (if available) for display */
+  affectedIds: string[];
+  /** Resource type this anomaly concerns */
+  resourceType: string;
+  /** The field path that triggered the anomaly (for missing-field) */
+  fieldPath?: string;
+  /** Remediation suggestion */
+  suggestion: string;
+  /** How many resources in the cohort have the expected pattern */
+  cohortCount?: number;
+  /** How many are outliers */
+  outlierCount?: number;
+}
+
+export interface AnomalyDetectorConfig {
+  /**
+   * Minimum fraction of resources that must have a field for the
+   * missing-field detector to flag outliers. Default 0.8 (80%).
+   */
+  missingFieldThreshold: number;
+
+  /**
+   * Minimum batch size before anomaly detection kicks in. Below this
+   * threshold, cohort-level statistics are meaningless.
+   */
+  minBatchSize: number;
+
+  /**
+   * Enable/disable individual detectors.
+   */
+  enableMissingField: boolean;
+  enableDuplicateDetection: boolean;
+  enableOrphanReferences: boolean;
+  enableValueRangeOutlier: boolean;
+  enableTemporalGap: boolean;
+  enableCodingConsistency: boolean;
+
+  /**
+   * Minimum gap in days between consecutive encounters/observations
+   * for the same subject to flag as a temporal gap. Default 730 (2 years).
+   */
+  temporalGapDays: number;
+}
+
+export const DEFAULT_ANOMALY_DETECTOR_CONFIG: AnomalyDetectorConfig = {
+  missingFieldThreshold: 0.8,
+  minBatchSize: 5,
+  enableMissingField: true,
+  enableDuplicateDetection: true,
+  enableOrphanReferences: true,
+  enableValueRangeOutlier: true,
+  enableTemporalGap: true,
+  enableCodingConsistency: true,
+  temporalGapDays: 730,
+};
+
+export type FhirRecord = Record<string, unknown>;
+
+export function toRecord(value: unknown): FhirRecord | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as FhirRecord
+    : undefined;
+}
+
+export function getString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+export function getResourceType(value: unknown): string | undefined {
+  return getString(toRecord(value)?.resourceType);
+}
+
+export function getResourceId(value: unknown, index: number): string {
+  return getString(toRecord(value)?.id) ?? `[index ${index}]`;
+}
+
+export function getCodings(value: unknown): FhirRecord[] {
+  const coding = toRecord(value)?.coding;
+  if (!Array.isArray(coding)) return [];
+  return coding.flatMap(candidate => {
+    const record = toRecord(candidate);
+    return record ? [record] : [];
+  });
+}
+
+export function getPrimaryCode(resource: FhirRecord): string | undefined {
+  for (const coding of getCodings(resource.code)) {
+    const code = getString(coding.code);
+    if (!code) continue;
+    const system = getString(coding.system);
+    return system ? `${system}|${code}` : code;
+  }
+  return getString(toRecord(resource.code)?.text);
+}
+
+export function getSubjectReference(resource: FhirRecord): string | undefined {
+  return getString(toRecord(resource.subject)?.reference)
+    ?? getString(toRecord(resource.patient)?.reference);
+}
+
+export function collectReferences(value: unknown): string[] {
+  const references = new Set<string>();
+  const pending: unknown[] = [value];
+  const visited = new WeakSet<object>();
+
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (!current || typeof current !== 'object' || visited.has(current)) continue;
+    visited.add(current);
+
+    if (Array.isArray(current)) {
+      pending.push(...current);
+      continue;
+    }
+
+    const record = current as FhirRecord;
+    const reference = getString(record.reference);
+    if (reference) references.add(reference);
+    for (const [key, child] of Object.entries(record)) {
+      if (key === 'resourceType' || key === 'id') continue;
+      pending.push(child);
+    }
+  }
+
+  return Array.from(references);
+}
 
 interface TimelineEvent {
   date: Date;
@@ -118,21 +251,17 @@ function getClinicalDate(resource: Record<string, unknown>, resourceType: string
 function createTemporalGapFinding(previous: TimelineEvent, current: TimelineEvent, diffMs: number): AnomalyFinding {
   const diffDays = Math.round(diffMs / (24 * 60 * 60 * 1000));
   const diffMonths = Math.round(diffDays / 30);
-  const previousDate = previous.date.toISOString().slice(0, 10);
-  const currentDate = current.date.toISOString().slice(0, 10);
   return {
     type: 'temporal-gap',
     description:
-      `${diffMonths}-month gap (${diffDays} days) in care timeline for ${current.subject}: ` +
-      `last event ${previous.rt}/${previous.id} on ${previousDate}, ` +
-      `next event ${current.rt}/${current.id} on ${currentDate}.`,
+      `${diffMonths}-month gap (${diffDays} days) in ${current.rt} care timeline between consecutive events.`,
     confidence: Math.min(0.5 + (diffDays / 365) * 0.3, 0.9),
     affectedIndices: [previous.index, current.index],
     affectedIds: [previous.id, current.id],
     resourceType: 'Patient',
-    fieldPath: current.subject,
+    fieldPath: `${current.rt}.effective`,
     suggestion:
-      `Check whether events between ${previousDate} and ${currentDate} were missed during import. ` +
+      `Check whether events during the ${diffDays}-day gap were missed during import. ` +
       `If the gap is real (patient transferred care), no action needed.`,
     outlierCount: 1,
   };

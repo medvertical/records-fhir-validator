@@ -1,12 +1,8 @@
 import { resolve } from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
-import {
-  createDefaultCliValidateRequest,
-  prepareCliExecutionContext,
-  validateSingleFile,
-} from './cli-runner.js';
-import { createCliPackValidateRequest } from './cli-pack-executor.js';
-import type { CliOptions, CliWorkerRequest, CliWorkerResponse } from './cli-types.js';
+import { createCliPackValidateRequest } from './cli-args.js';
+import { createDefaultCliValidateRequest, prepareCliExecutionContext, validateSingleFile } from './cli-runner.js';
+import type { CliOptions, CliWorkerRequest, CliWorkerResponse } from './cli-worker-pool.js';
 import { setEngineLogger } from './logger.js';
 import { withBatchProfileMetadataCache } from './validation-dependency-snapshot.js';
 

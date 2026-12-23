@@ -1,9 +1,14 @@
+import { computeValidationIssueId, type ValidationIssue, type EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import type { BatchValidationOptions } from './core/batch-validator.js';
 import type { FhirClientLike } from './core/profile-loader-utils.js';
-import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
-import { computeValidationIssueId } from '@records-fhir/validation-types';
-import { createSafeValidationFailureMessage } from './utils/validation-execution-failure.js';
+import type { RecordsValidatorConfig } from './core/validator-engine-config.js';
+import type { RecordsValidator } from './core/validator-engine.js';
+import type { BundleValidationRule } from './core/validator-initialization.js';
 import { isCustomRuleReleaseModelCoherent, type CustomRuleSelectedRelease } from './custom-rules/applicability.js';
+import type { TerminologyProvider, TerminologyResolutionWithProviderConfig } from './terminology/terminology-provider.js';
+import { createSafeValidationFailureMessage } from './utils/sensitive-logging-metadata.js';
+import type { AnomalyDetectorConfig, AnomalyFinding } from './validators/anomaly-cohort-detectors.js';
+import type { LaunchContextMap } from './validators/questionnaire-sdc-expressions.js';
 
 type InternalFhirVersion = 'R4' | 'R5' | 'R6';
 
@@ -210,9 +215,14 @@ function validateIndividually(
   requests: NormalizedValidationRequest[],
   options: PublicBatchValidationOptions,
 ): Promise<PublicValidationResult[]> {
+  const first = requests[0];
+  const hasHeterogeneousConfig = requests.some(
+    request => request.settings !== first?.settings || request.fhirVersion !== first?.fhirVersion,
+  );
+  const concurrency = hasHeterogeneousConfig ? 1 : normalizeMaxConcurrency(options.maxConcurrency);
   return mapWithConcurrency(
     requests,
-    normalizeMaxConcurrency(options.maxConcurrency),
+    concurrency,
     async (request, index) => {
       try {
         const issues = await deps.validate(
@@ -327,4 +337,280 @@ function createValidationExecutionErrorIssue(index: number): ValidationIssue {
     timestamp: new Date(),
     details,
   };
+}
+
+const R4B_DEFAULT_RUNTIME_SCOPE = '__records-public-release__';
+const R4B_RUNTIME_SCOPE_SUFFIX = ':release:R4B';
+
+export interface PreparedPublicReleaseRuntime {
+  context: FhirReleaseContext;
+  runtimeScopeKey?: string;
+}
+
+/** R4B shares engine semantics with R4 but must never share its profile caches. */
+export function preparePublicReleaseRuntime(
+  fhirVersion: PublicFhirVersion = 'R4',
+  runtimeScopeKey?: string,
+): PreparedPublicReleaseRuntime {
+  const context = resolveFhirReleaseContext(fhirVersion);
+  return {
+    context,
+    runtimeScopeKey: context.publicVersion === 'R4B'
+      ? `${runtimeScopeKey ?? R4B_DEFAULT_RUNTIME_SCOPE}${R4B_RUNTIME_SCOPE_SUFFIX}`
+      : runtimeScopeKey,
+  };
+}
+
+/** Pin the public core package before adapting execution to an engine family. */
+export function configurePublicReleaseRuntime(
+  validator: RecordsValidator,
+  context: FhirReleaseContext,
+): void {
+  const { packageId, version } = parseCorePackage(context.corePackage);
+  const loader = validator.getSdLoader();
+  loader.setSelectedCorePackage(context.publicVersion === 'R4B' ? packageId : undefined);
+  const pins = loader.getPackageVersionPins();
+  if (pins[packageId] !== version) {
+    loader.setPackageVersionPins({ ...pins, [packageId]: version });
+  }
+  const allowed = loader.getAllowedPackages();
+  if (!allowed.includes(packageId) && !allowed.includes('*')) {
+    loader.setAllowedPackages([...allowed, packageId]);
+  }
+}
+
+/** Request settings stay authoritative except for the selected release identity. */
+export function settingsWithPublicRelease<T extends ValidationSettings>(
+  settings: T,
+  context: FhirReleaseContext,
+): T;
+export function settingsWithPublicRelease<T extends ValidationSettings>(
+  settings: T | undefined,
+  context: FhirReleaseContext,
+): T | undefined;
+export function settingsWithPublicRelease<T extends ValidationSettings>(
+  settings: T | undefined,
+  context: FhirReleaseContext,
+): T | undefined {
+  const packageDownload = settings?.packageDownload;
+  if (!settings || !packageDownload) return settings;
+
+  const { packageId, version } = parseCorePackage(context.corePackage);
+  return {
+    ...settings,
+    packageDownload: {
+      ...packageDownload,
+      pinnedVersions: {
+        ...packageDownload.pinnedVersions,
+        [packageId]: version,
+      },
+      approvedPackages: packageDownload.approvedPackages.includes(packageId)
+        ? packageDownload.approvedPackages
+        : [...packageDownload.approvedPackages, packageId],
+    },
+  };
+}
+
+function parseCorePackage(corePackage: string): { packageId: string; version: string } {
+  const separator = corePackage.lastIndexOf('#');
+  if (separator <= 0 || separator === corePackage.length - 1) {
+    throw new Error(`Invalid FHIR core package identity: ${corePackage}`);
+  }
+  return {
+    packageId: corePackage.slice(0, separator),
+    version: corePackage.slice(separator + 1),
+  };
+}
+
+/** Trusted in-process host configuration for a scoped validator. */
+export interface RecordsValidatorRuntimeConfiguration {
+  /** Change the key whenever the effective instance configuration changes. */
+  readonly key: string;
+  readonly config: Readonly<RecordsValidatorConfig>;
+  readonly fhirVersion?: PublicFhirVersion;
+}
+
+export type RecordsBatchValidationOptions =
+  Omit<NonNullable<Parameters<RecordsValidator['validateBatch']>[1]>, 'fhirVersion' | 'selectedRelease'> & {
+    fhirVersion?: PublicFhirVersion;
+    selectedRelease?: CustomRuleSelectedRelease | null;
+  };
+
+export interface RecordsValidatorRuntimeLease {
+  ready(): Promise<void>;
+  loadProfileWithSnapshot(
+    profileUrl: string,
+    fhirVersion?: PublicFhirVersion,
+  ): ReturnType<RecordsValidator['loadProfileWithSnapshot']>;
+  resetProfileWarmupState(): Promise<void>;
+  release(): void;
+}
+
+export interface RecordsValidationRequest extends PublicValidationRequest {
+  referenceResolver?: Parameters<RecordsValidator['validate']>[5];
+  launchContext?: LaunchContextMap;
+  bundleRules?: ReadonlyArray<BundleValidationRule>;
+  organizationId?: number;
+  runtimeScopeKey?: string;
+  serverId?: number;
+}
+
+export interface RecordsValidatorValidation {
+  validateRequest(request: RecordsValidationRequest, runtime?: RecordsValidatorRuntimeConfiguration): Promise<ValidationIssue[]>;
+  /** @deprecated Use validateRequest() so optional values cannot be shifted accidentally. */
+  validate(
+    resource: unknown,
+    profileUrl?: string,
+    fhirVersion?: PublicFhirVersion,
+    settings?: ValidationSettings,
+    fhirClient?: FhirClientLike,
+    referenceResolver?: Parameters<RecordsValidator['validate']>[5],
+    organizationId?: number,
+    runtimeScopeKey?: string,
+    serverId?: number,
+  ): Promise<ValidationIssue[]>;
+  validateMetadata(...args: Parameters<RecordsValidator['validateMetadata']>): ReturnType<RecordsValidator['validateMetadata']>;
+  validateStructure(
+    resource: unknown,
+    fhirVersion?: PublicFhirVersion,
+    recursionDepth?: number,
+    launchContext?: LaunchContextMap,
+  ): ReturnType<RecordsValidator['validateStructure']>;
+  validateBatch(
+    resources: Parameters<RecordsValidator['validateBatch']>[0],
+    options?: RecordsBatchValidationOptions,
+    runtime?: RecordsValidatorRuntimeConfiguration,
+  ): ReturnType<RecordsValidator['validateBatch']>;
+  validateAspects(
+    resource: Parameters<RecordsValidator['validateAspects']>[0],
+    options: RecordsBatchValidationOptions,
+    runtime?: RecordsValidatorRuntimeConfiguration,
+  ): ReturnType<RecordsValidator['validateAspects']>;
+  validateAll(inputs: PublicValidationInput[], options?: PublicBatchValidationOptions): Promise<PublicValidationResult[]>;
+  detectAnomalies(resources: unknown[], config?: Partial<AnomalyDetectorConfig>): Promise<AnomalyFinding[]>;
+}
+
+export interface RecordsValidatorInspection {
+  isCreated(): boolean;
+  isInitialized(): Promise<boolean>;
+  isAvailable(): boolean;
+  isProfileSupported(
+    profileUrl: string,
+    fhirVersion?: PublicFhirVersion,
+    runtimeScopeKey?: string,
+  ): ReturnType<RecordsValidator['isProfileSupported']>;
+  waitForInitialization(): ReturnType<RecordsValidator['waitForInitialization']>;
+  getSdLoader(
+    fhirVersion?: PublicFhirVersion,
+    runtimeScopeKey?: string,
+  ): Promise<ReturnType<RecordsValidator['getSdLoader']>>;
+  loadProfileWithSnapshot(
+    profileUrl: string,
+    fhirVersion?: PublicFhirVersion,
+    runtimeScopeKey?: string,
+  ): ReturnType<RecordsValidator['loadProfileWithSnapshot']>;
+  registerQuestionnaire(
+    questionnaire: { item?: unknown },
+    fhirVersion?: PublicFhirVersion,
+    runtimeScopeKey?: string,
+  ): Promise<boolean>;
+  registerSupportingResource?(
+    resource: unknown,
+    fhirVersion?: PublicFhirVersion,
+    runtimeScopeKey?: string,
+  ): Promise<boolean>;
+  getQuestionnaire(
+    canonicalOrRef: Parameters<RecordsValidator['getQuestionnaire']>[0],
+    fhirVersion?: PublicFhirVersion,
+    runtimeScopeKey?: string,
+  ): Promise<ReturnType<RecordsValidator['getQuestionnaire']>>;
+  getConstraintDiagnostics(): Promise<ReturnType<RecordsValidator['getConstraintDiagnostics']>>;
+  getFHIRPathCacheStats(): ReturnType<RecordsValidator['getFHIRPathCacheStats']>;
+  getPinnedCanonicalCount(): ReturnType<RecordsValidator['getPinnedCanonicalCount']>;
+  getPinnedCanonicalFingerprint(): ReturnType<RecordsValidator['getPinnedCanonicalFingerprint']>;
+}
+
+export interface RecordsValidatorAdministration {
+  configureTerminologyResolution(config: Partial<TerminologyResolutionWithProviderConfig> & { provider: TerminologyProvider }): Promise<void>;
+  configureTerminologyResolution(config: TerminologyResolutionWithProviderConfig): Promise<void>;
+  /** Scoped invalidation retires matching runtimes; in-flight leases stay isolated on the old instances. */
+  clearTerminologyCache(options?: { runtimeScopePrefix: string }): Promise<ReturnType<RecordsValidator['clearTerminologyCache']>>;
+  registerTerminologyResource(
+    resource: unknown,
+    fhirVersion?: PublicFhirVersion,
+    runtimeScopeKey?: string,
+  ): Promise<ReturnType<RecordsValidator['registerTerminologyResource']>>;
+  clearConstraintDiagnostics(): Promise<ReturnType<RecordsValidator['clearConstraintDiagnostics']>>;
+  clearFHIRPathCaches(): Promise<void>;
+  clearProfileCache(): Promise<ReturnType<RecordsValidator['clearProfileCache']> | undefined>;
+  resetProfileWarmupState(): Promise<void>;
+  evictProfile(
+    profileUrl: string,
+    fhirVersion?: PublicFhirVersion,
+  ): ReturnType<RecordsValidator['evictProfile']> | undefined;
+  setPinnedCanonicals(...args: Parameters<RecordsValidator['setPinnedCanonicals']>): Promise<ReturnType<RecordsValidator['setPinnedCanonicals']>>;
+}
+
+export interface RecordsValidatorSingleton
+  extends RecordsValidatorValidation, RecordsValidatorInspection, RecordsValidatorAdministration {}
+
+export const MAX_SCOPED_VALIDATOR_INSTANCES = 8;
+export const DEFAULT_SCOPED_PROFILE_CACHE_MAX_ENTRIES = 192;
+export const MAX_SCOPED_PROFILE_CACHE_MAX_ENTRIES = 4_096;
+
+export function resolveMaxScopedValidatorInstances(
+  env: Record<string, string | undefined> = process.env,
+): number {
+  const configured = Number.parseInt(env.VALIDATION_MAX_SCOPED_INSTANCES ?? '', 10);
+  if (Number.isInteger(configured) && configured > 0) {
+    return Math.min(configured, MAX_SCOPED_VALIDATOR_INSTANCES);
+  }
+  const memoryLimitMiB = Number.parseInt(env.MEMORY_LIMIT_MB ?? '', 10);
+  if (Number.isInteger(memoryLimitMiB) && memoryLimitMiB > 0) {
+    if (memoryLimitMiB <= 2_048) return 2;
+    if (memoryLimitMiB <= 4_096) return 4;
+  }
+  return MAX_SCOPED_VALIDATOR_INSTANCES;
+}
+
+export const defaultAllowedPackages = [
+  'hl7.fhir.r4.core',
+  'hl7.fhir.r4b.core',
+  'hl7.fhir.r4.examples',
+  'de.gematik.*',
+  'de.medizininformatikinitiative.*',
+  'de.medizininformatik-initiative.*',
+  'de.einwilligungsmanagement',
+  'kbv.*',
+  'de.basisprofil.*',
+  'rki.demis.*',
+  'hl7.eu.*',
+  'hl7.fhir.eu.*',
+  'hl7.fhir.us.*',
+  'uk.nhsdigital.*',
+  'fhir.r4.ukcore.*',
+  'hl7.fhir.uk.*',
+  'uk.core',
+  'uk.core.r4.v2',
+  'hl7.fhir.au.*',
+  'nictiz.*',
+  'iknl.*',
+  'ihe.*',
+  'hl7.fhir.uv.*',
+] as const;
+
+export const emptyPinnedCanonicalFingerprint = {
+  algorithm: 'sha256-sorted-canonical-v1' as const,
+  count: 0,
+  sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+};
+
+export function resolveScopedProfileCacheMaxEntries(): number {
+  const parsed = Number.parseInt(
+    process.env.VALIDATION_SCOPED_PROFILE_CACHE_MAX_ENTRIES ?? '',
+    10,
+  );
+  return Number.isInteger(parsed) && parsed > 0
+    ? Math.min(parsed, MAX_SCOPED_PROFILE_CACHE_MAX_ENTRIES)
+    : DEFAULT_SCOPED_PROFILE_CACHE_MAX_ENTRIES;
 }

@@ -1,20 +1,211 @@
 /**
- * HL7 OperationOutcome issue-type mapping.
- *
- * Keeps Records issue-code to HL7 issue-type parity rules out of the
- * OperationOutcome boundary converter. Mapping order matters: first prefix
- * match wins, so preserve more-specific prefixes before generic families.
+ * HL7 OperationOutcome issue-type vocabulary shared by the prefix mapping
+ * modules (http://hl7.org/fhir/valueset-issue-type.html).
  */
 
-import {
-  TERMINOLOGY_PREFIX_TO_HL7_ISSUE_TYPE,
-  TX_RESOURCE_PREFIX_TO_HL7_ISSUE_TYPE,
-} from './operation-outcome-issue-mapping-terminology.js';
-import { QUESTIONNAIRE_PREFIX_TO_HL7_ISSUE_TYPE } from './operation-outcome-issue-mapping-questionnaire.js';
-import { RESOURCE_PREFIX_TO_HL7_ISSUE_TYPE } from './operation-outcome-issue-mapping-resources.js';
-import { HL7_ISSUE_TYPES, type Hl7IssueType } from './operation-outcome-issue-types.js';
+export const HL7_ISSUE_TYPE_LIST = [
+  'invalid', 'structure', 'required', 'value', 'invariant',
+  'security', 'login', 'unknown', 'expired', 'forbidden', 'suppressed',
+  'processing', 'not-supported', 'duplicate', 'multiple-matches',
+  'not-found', 'deleted', 'too-long', 'code-invalid', 'extension',
+  'too-costly', 'business-rule', 'conflict',
+  'transient', 'lock-error', 'no-store', 'exception', 'timeout',
+  'incomplete', 'throttled',
+  'informational',
+] as const;
 
-export { normalizeToHl7Severity } from './operation-outcome-severity.js';
+export type Hl7IssueType = (typeof HL7_ISSUE_TYPE_LIST)[number];
+
+export const HL7_ISSUE_TYPES = new Set<string>(HL7_ISSUE_TYPE_LIST);
+
+// Lifecycle diagnostics must precede the general terminology fallback.
+export const TERMINOLOGY_PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
+  ['terminology-code-inactive', 'business-rule'],
+  ['terminology-code-retired', 'business-rule'],
+  ['terminology-code-deprecated', 'business-rule'],
+  ['terminology-ucum-annotation', 'business-rule'],
+  ['terminology-codesystem-url-not-absolute', 'invalid'],
+  ['terminology-codesystem-unresolvable', 'not-found'],
+  ['terminology-codesystem-undefined', 'invalid'],
+  ['terminology-binding-extensible-no-code', 'code-invalid'],
+  ['terminology-display-mismatch', 'invalid'],
+  ['terminology-binding-', 'code-invalid'],
+  ['terminology-valueset-', 'code-invalid'],
+  ['terminology-', 'code-invalid'],
+];
+
+// Terminology resource business rules (CodeSystem/ValueSet/ConceptMap).
+export const TX_RESOURCE_PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
+  ['tx-codesystem-url-not-absolute', 'invalid'],
+  ['tx-codesystem-missing-casesensitive', 'business-rule'],
+  ['tx-codesystem-complete-no-concepts', 'business-rule'],
+  ['tx-codesystem-supplement-content', 'business-rule'],
+  ['tx-codesystem-concept-no-definition', 'business-rule'],
+  ['tx-codesystem-property-no-uri', 'business-rule'],
+  ['tx-codesystem-property-uri-unresolvable', 'invalid'],
+  ['tx-valueset-url-not-absolute', 'invalid'],
+  ['tx-valueset-compose-system-fragment', 'invalid'],
+  ['tx-valueset-compose-system-oid', 'invalid'],
+  ['tx-valueset-compose-system-is-valueset', 'invalid'],
+  // Compose filter validation (cluster 3: ValueSet filter property + op + value)
+  ['tx-valueset-filter-op-invalid', 'invalid'],
+  ['tx-valueset-filter-property-unknown', 'invalid'],
+  ['tx-valueset-filter-value-invalid-regex', 'invalid'],
+  ['tx-valueset-filter-value-format', 'invalid'],
+  ['tx-valueset-filter-value-unknown-code', 'invalid'],
+  // ValueSet.expansion best-practice rules — Java emits the missing-
+  // parameters/identifier diagnostics as `business-rule` and the
+  // unversioned-system warning as `invalid` (see R4.vs-expansion-base).
+  ['tx-valueset-expansion-no-parameters', 'business-rule'],
+  ['tx-valueset-expansion-no-identifier', 'business-rule'],
+  ['tx-valueset-expansion-system-no-version', 'invalid'],
+  ['tx-valueset-expansion-extra-code', 'invalid'],
+  ['tx-valueset-expansion-total-exceeded', 'invalid'],
+  // ConceptMap checks (see R5.cs-val-cm-base): Java files the tx-only notes as
+  // `business-rule` and every code, display and missing-system finding as `required`.
+  ['tx-conceptmap-source-tx-only', 'business-rule'],
+  ['tx-conceptmap-target-tx-only', 'business-rule'],
+  ['tx-conceptmap-no-tx-server', 'not-supported'],
+  ['tx-conceptmap-source-incomplete', 'not-found'],
+  ['tx-conceptmap-target-incomplete', 'not-found'],
+  ['tx-conceptmap-same-system-undirected', 'business-rule'],
+  ['tx-conceptmap-duplicate-equiv-', 'business-rule'],
+  ['tx-conceptmap-src-subsumption-conflict', 'business-rule'],
+  ['tx-conceptmap-tgt-subsumption-conflict', 'business-rule'],
+  ['tx-conceptmap-nomap-reverse-conflict', 'business-rule'],
+  ['tx-conceptmap-reverse-mismatch', 'business-rule'],
+  ['tx-conceptmap-', 'required'],
+  // CodeSystem concept property Coding value refers to unknown code in another CS
+  ['tx-codesystem-concept-property-code-invalid', 'code-invalid'],
+];
+
+/**
+ * Questionnaire / QuestionnaireResponse prefix mappings, spread into the main
+ * PREFIX_TO_HL7_ISSUE_TYPE table. Same contract: order matters, first prefix
+ * match wins, more specific prefixes come first.
+ */
+export const QUESTIONNAIRE_PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
+  ['questionnaire-invariant-', 'invariant'],
+  ['questionnaire-reference-wrong-type', 'invalid'],
+  ['questionnaire-reference-not-resolved', 'required'],
+  ['questionnaire-missing-', 'structure'],
+  ['questionnaire-duplicate-', 'invariant'],
+  // SDC minOccurs/maxOccurs → invalid (Java uses code=invalid for count violations)
+  ['questionnaire-sdc-maxoccurs', 'invalid'],
+  ['questionnaire-sdc-minoccurs', 'invalid'],
+  ['questionnaire-sdc-expression-incomplete', 'incomplete'],
+  ['questionnaire-sdc-', 'invariant'],
+  ['questionnaire-enablewhen-', 'business-rule'],
+  ['questionnaire-authored-outside-period', 'business-rule'],
+  ['questionnaire-derivation-item-not-found', 'not-found'],
+  ['questionnaire-derivation-', 'business-rule'],
+  ['questionnaire-', 'structure'],
+  ['qr-missing-', 'structure'],
+  ['qr-launch-context-not-found', 'not-found'],
+  ['qr-launch-context-wrong-type', 'invalid'],
+  ['qr-enablewhen-not-enabled', 'invalid'],
+  ['qr-target-constraint', 'invariant'],
+  // Coding answer display disagrees with the canonical display for the
+  // code (Java: code=invalid, e.g. "Wrong Display Name 'Australia' for
+  // http://hl7.org/fhir/item-type#string. Valid display is 'String'").
+  ['qr-display-mismatch', 'invalid'],
+  // Coding answer's code is not in the ValueSet bound via answerValueSet
+  // (Java: code=code-invalid, paired with display-mismatch when both apply).
+  ['qr-code-not-in-valueset', 'code-invalid'],
+  ['qr-code-invalid', 'code-invalid'],
+  ['qr-coding-missing-system', 'code-invalid'],
+  ['qr-answer-valueset-not-found', 'code-invalid'],
+  ['qr-open-choice-string-matches-coding', 'invariant'],
+  ['qr-reference-invalid-url', 'invalid'],
+  ['qr-reference-invalid-type', 'invariant'],
+  ['qr-reference-disallowed-type', 'invariant'],
+  ['qr-uri-invalid-uuid', 'invalid'],
+  // Java treats QR answer option mismatches as invariant failures
+  // (e.g. "The code http://example.org::c3 is not in the set of
+  // permitted values", see choice-answer-option-qr baseline).
+  ['qr-invalid-option', 'invariant'],
+  ['qr-exclusive-option', 'invariant'],
+  // Java treats QR answer type mismatches as invariant failures against
+  // the item's declared type (see date-invalid-type-qr baseline).
+  ['qr-type-mismatch', 'invariant'],
+  // Non-repeating items with multiple answers (Java: code=invalid)
+  ['qr-repeats-violation', 'invalid'],
+  // Item text that differs from the question's (Java: code=invalid)
+  ['qr-item-text-mismatch', 'invalid'],
+  // Required group with no sub-items (Java: code=invariant)
+  ['qr-required-group', 'invariant'],
+  ['qr-unknown-linkid', 'structure'],
+  ['qr-', 'structure'],
+];
+
+/**
+ * Measure, MeasureReport, and StructureMap prefix mappings.
+ * Spread into PREFIX_TO_HL7_ISSUE_TYPE (order matters: first prefix wins).
+ */
+export const RESOURCE_PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
+  ['measure-criteria-cql-library-missing', 'invalid'],
+  ['measure-criteria-cql-namespace-not-found', 'invalid'],
+  ['measure-criteria-cql-function-not-found', 'invalid'],
+  ['measure-library-no-elm', 'invalid'],
+  ['measure-shareable-missing-', 'required'],
+  ['measure-group-code-missing', 'required'],
+  ['measure-group-population-missing', 'required'],
+  ['measure-population-code-missing', 'required'],
+  ['measure-stratifier-code-missing', 'required'],
+  ['measure-groups-missing', 'required'],
+  ['measure-report-ratio-missing-unit', 'not-found'],
+  ['structuremap-import-empty', 'structure'],
+  ['structuremap-import-not-found', 'invalid'],
+  ['structuremap-input-mode-invalid', 'invalid'],
+  ['structuremap-input-no-type', 'not-supported'],
+  ['structuremap-source-context-unknown', 'unknown'],
+  ['sd-target-profile-unresolved', 'exception'],
+  ['sd-target-profile-base-check-skipped', 'business-rule'],
+  ['sd-obligation-', 'invalid'],
+  ['sd-inherit-obligations-', 'invalid'],
+  ['sd-slicing-redefined', 'business-rule'],
+  ['sd-slicing-discriminator-invalid-path', 'invalid'],
+  ['searchparam-expression-invalid', 'invalid'],
+  ['searchparam-expression-unknown-extension', 'business-rule'],
+  ['tx-codesystem-classified-with-version-needed', 'business-rule'],
+  ['tx-codesystem-supplement-same-url', 'business-rule'],
+  ['tx-codesystem-supplement-missing-language', 'business-rule'],
+  ['tx-codesystem-supplement-reserved-nested', 'business-rule'],
+  ['tx-codesystem-supplement-concept-unknown', 'business-rule'],
+  ['tx-codesystem-property-base-uri-unknown', 'not-found'],
+  ['tx-codesystem-property-code-not-in-system', 'invalid'],
+  ['tx-codesystem-concept-no-display', 'business-rule'],
+  ['tx-coding-uses-supplement', 'not-found'],
+  ['tx-coding-version-needed', 'business-rule'],
+  ['terminology-versionless-include-mismatch', 'invalid'],
+  ['tx-conceptmap-source-incomplete', 'not-found'],
+  ['tx-conceptmap-target-incomplete', 'not-found'],
+  ['tx-conceptmap-same-system-undirected', 'business-rule'],
+  ['tx-conceptmap-duplicate-equiv-source', 'business-rule'],
+  ['tx-conceptmap-duplicate-equiv-target', 'business-rule'],
+  ['tx-conceptmap-subsumption-conflict', 'business-rule'],
+  ['tx-conceptmap-nomap-reverse-conflict', 'business-rule'],
+  ['tx-conceptmap-reverse-mismatch', 'business-rule'],
+  ['terminology-coding-missing-code', 'invalid'],
+  ['tx-codeableconcept-translation-unrelated', 'business-rule'],
+  ['tx-codeableconcept-translation-nomap', 'business-rule'],
+  ['tx-knowledge-', 'business-rule'],
+];
+
+/** Normalize Records severity names to the HL7 OperationOutcome vocabulary. */
+export function normalizeToHl7Severity(
+  severity: string | undefined,
+): 'fatal' | 'error' | 'warning' | 'information' {
+  switch (severity) {
+    case 'fatal': return 'fatal';
+    case 'error': return 'error';
+    case 'warning': return 'warning';
+    case 'information':
+    case 'info': return 'information';
+    case 'inherit': return 'warning';
+    default: return 'information';
+  }
+}
 
 /**
  * Prefix-based mapping: Records code prefix → HL7 issue-type.

@@ -1,8 +1,7 @@
 import { logger } from './logger.js';
-import { validationFailureMetadata } from './utils/validation-execution-failure.js';
-import { terminologyTargetMetadata } from './utils/sensitive-logging-metadata.js';
+import { terminologyTargetMetadata, validationFailureMetadata } from './utils/sensitive-logging-metadata.js';
 import type { ValueSetCache } from './validators/valueset-cache.js';
-import { versionedCacheKey } from './validators/valueset-package-utils.js';
+import { versionedCacheKey } from './validators/valueset-types.js';
 
 type ValueSetLoader = (url: string) => Promise<unknown>;
 type FhirVersion = 'R4' | 'R5' | 'R6';

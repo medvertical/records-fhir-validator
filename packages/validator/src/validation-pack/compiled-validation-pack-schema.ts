@@ -1,9 +1,16 @@
 import { z } from 'zod';
-import { isCalendarDate } from '../validators/profile-business-date.js';
+import { isSafePackageId, isSafePackageVersion } from '../package/package-artifact-policy.js';
+import { isCalendarDate } from '../validators/fhirpath-sandbox.js';
 
 const sha256Hex = z.string().regex(/^[a-f0-9]{64}$/);
 const calendarDate = z.string().refine(isCalendarDate, 'A complete YYYY-MM-DD calendar date is required');
-const packageIdentity = z.string().regex(/^[^#\s]+#[^#\s]+$/, 'Expected <packageId>#<version>');
+const safePackageIdSchema = z.string().refine(isSafePackageId, 'Unsafe FHIR package identifier');
+const safePackageVersionSchema = z.string().refine(isSafePackageVersion, 'Unsafe FHIR package version');
+const packageIdentity = z.string().refine((value) => {
+  const hashIdx = value.indexOf('#');
+  if (hashIdx <= 0 || value.indexOf('#', hashIdx + 1) !== -1) return false;
+  return isSafePackageId(value.slice(0, hashIdx)) && isSafePackageVersion(value.slice(hashIdx + 1));
+}, 'Expected <packageId>#<version> with safe package identity');
 
 export const compiledMessageTransformSchema = z.object({
   id: z.string().min(1).optional(),
@@ -17,8 +24,8 @@ export const compiledMessageTransformSchema = z.object({
 export type CompiledMessageTransform = z.infer<typeof compiledMessageTransformSchema>;
 
 export const compiledPackageRefSchema = z.object({
-  id: z.string().min(1),
-  version: z.string().min(1),
+  id: safePackageIdSchema,
+  version: safePackageVersionSchema,
   sha256: sha256Hex,
   filename: z.string().min(1).optional(),
   source: z.enum(['embedded-tgz', 'registry']),
@@ -90,7 +97,7 @@ export const compiledProfileDependencyAliasSchema = z.object({
  */
 export const compiledValidationPackSchema = z.object({
   schemaVersion: z.literal('1.0'),
-  id: z.string().regex(/^[a-z0-9][a-z0-9._-]*$/i),
+  id: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,127}$/i),
   version: z.string().min(1),
   sourceFormat: z.enum(['gematik-refv-v1', 'gematik-refv-v2', 'gematik-refv-v3', 'records-pack']),
   sourceSha256: sha256Hex,

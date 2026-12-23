@@ -1,10 +1,11 @@
-import { describe, expect, it, vi } from 'vitest';
 import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
+import { describe, expect, it, vi } from 'vitest';
+import { createExecutorFailureIssue } from '../executors/profile-executor';
+import type { MultiAspectDeps } from '../multi-aspect-bundle-entry-validation';
 import { buildMultiAspectValidateCallback } from '../multi-aspect-validate-callback';
-import type { MultiAspectDeps } from '../multi-aspect-dependencies';
-import { createExecutorFailureIssue } from '../executors/executor-failure-issue';
 
-vi.mock('../profile-loader-utils', () => ({
+vi.mock('../profile-loader-utils', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../profile-loader-utils')>()),
   loadProfileOrBase: vi.fn(async (_loader, _generator, profileUrl: string, resourceType: string) => ({
     structureDef: { resourceType: 'StructureDefinition', type: resourceType, url: profileUrl,
       snapshot: { element: [] } },

@@ -1,9 +1,53 @@
-import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import { dirname, join, relative, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { constants, existsSync } from 'node:fs';
+import { lstat, open, realpath, readFile } from 'node:fs/promises';
+import { resolve, dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
-import { inspectRootPackagePolicy, isPinnedValidatorRuntimeImport } from './validator-boundary-policy.mjs';
+
+// --- validator-boundary-policy.mjs ---
+
+const CLOSED_RECORDS_ROOT_NAMES = new Set(['records', 'rest-express']);
+
+export async function isPinnedValidatorRuntimeImport(root, file, specifier) {
+  if (file !== 'packages/validator/src/validators/ucum-validator.ts'
+    || specifier !== '../../vendor/ucum22.cjs') return false;
+  let handle;
+  try {
+    const path = resolve(root, 'packages/validator/vendor/ucum22.cjs');
+    const stat = await lstat(path);
+    if (!stat.isFile() || stat.size !== 105111 || await realpath(path) !== path) return false;
+    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (!(await handle.stat()).isFile()) return false;
+    const bytes = Buffer.alloc(105112);
+    let size = 0;
+    while (size < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, size, bytes.length - size);
+      if (bytesRead === 0) break;
+      size += bytesRead;
+    }
+    return size === 105111 && createHash('sha256').update(bytes.subarray(0, size)).digest('hex')
+      === 'a3421d46c8396649bbe4cdde03eada0d0440cf5731e313ee6b231e63761d7fed';
+  } catch { return false; }
+  finally { await handle?.close(); }
+}
+
+export function inspectRootPackagePolicy(rootPackage) {
+  const violations = [];
+  const isClosedRecordsMonorepo = CLOSED_RECORDS_ROOT_NAMES.has(rootPackage?.name);
+
+  if (
+    isClosedRecordsMonorepo
+    && (rootPackage.private !== true || rootPackage.license !== 'UNLICENSED')
+  ) {
+    violations.push('root package must remain private + UNLICENSED');
+  } else if (!isClosedRecordsMonorepo && rootPackage?.private !== true) {
+    violations.push('public repo workspace root must remain private');
+  }
+
+  return violations;
+}
+// --- audit-validator-boundary.mjs ---
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 
@@ -33,7 +77,9 @@ const forbiddenPackages = new Set([
 ]);
 
 const sourceExtensions = ['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs'];
+
 const includeTests = process.argv.includes('--include-tests');
+
 const existingPackageRoots = packageRoots.filter((root) => existsSync(join(repoRoot, root)));
 
 function run(command, args) {
@@ -166,6 +212,7 @@ for (const file of files) {
 const validatorPackage = JSON.parse(
   await readFile(join(repoRoot, 'packages/validator/package.json'), 'utf8'),
 );
+
 if (validatorPackage.exports?.['./*']) {
   violations.push({
     file: 'packages/validator/package.json',
@@ -174,6 +221,7 @@ if (validatorPackage.exports?.['./*']) {
 }
 
 const rootPackage = JSON.parse(await readFile(join(repoRoot, 'package.json'), 'utf8'));
+
 for (const policyViolation of inspectRootPackagePolicy(rootPackage)) {
   violations.push({
     file: 'package.json',
@@ -190,4 +238,5 @@ if (violations.length > 0) {
 }
 
 const scope = includeTests ? 'runtime + tests' : 'runtime';
+
 console.log(`OSS validator boundary audit passed (${scope}, ${files.length} files)`);

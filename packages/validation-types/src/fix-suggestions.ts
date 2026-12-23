@@ -50,13 +50,11 @@ export const FixSuggestions: Record<string, FixSuggestion> = {
 export function getFixSuggestion(code: string): FixSuggestion | undefined {
     if (!code) return undefined;
 
-    const direct = FixSuggestions[code];
-    if (direct) return direct;
+    if (Object.hasOwn(FixSuggestions, code)) return FixSuggestions[code];
 
-    const aliased = FIX_SUGGESTION_ALIASES[code];
-    if (aliased) {
-        const suggestion = FixSuggestions[aliased];
-        if (suggestion) return suggestion;
+    const aliased = Object.hasOwn(FIX_SUGGESTION_ALIASES, code) ? FIX_SUGGESTION_ALIASES[code] : undefined;
+    if (aliased && Object.hasOwn(FixSuggestions, aliased)) {
+        return FixSuggestions[aliased];
     }
 
     // Prefix-stripping heuristic: `structural-cardinality-min` → try
@@ -65,8 +63,7 @@ export function getFixSuggestion(code: string): FixSuggestion | undefined {
     const dashIndex = code.indexOf('-');
     if (dashIndex > 0) {
         const suffix = code.slice(dashIndex + 1);
-        const stripped = FixSuggestions[suffix];
-        if (stripped) return stripped;
+        if (Object.hasOwn(FixSuggestions, suffix)) return FixSuggestions[suffix];
     }
 
     return undefined;
@@ -76,7 +73,7 @@ export function getFixSuggestion(code: string): FixSuggestion | undefined {
  * Get a fallback suggestion based on aspect
  */
 export function getAspectFallback(aspect: string | undefined): FixSuggestion | undefined {
-    if (!aspect) return undefined;
+    if (!aspect || !Object.hasOwn(ASPECT_FALLBACKS, aspect)) return undefined;
     return ASPECT_FALLBACKS[aspect];
 }
 
@@ -107,7 +104,7 @@ export function resolvePatch(
 ): FixPatch | null {
     const interpolate = (template: string): string => {
         return template.replace(/\{\{(\w+)\}\}/g, (_match, key: string) => {
-            const val = details?.[key];
+            const val = details && Object.hasOwn(details, key) ? details[key] : undefined;
             if (val === undefined || val === null) return `{{${key}}}`;
             return typeof val === 'object' ? JSON.stringify(val) : String(val);
         });

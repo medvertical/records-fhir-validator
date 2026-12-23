@@ -137,9 +137,8 @@ class JsonTokeniser {
     private readonly source: string;
     private lineStarts?: number[];
 
-    constructor(source: string, private readonly captureNumbers = false) {
-        this.source = source;
-    }
+    private depth = 0;
+    constructor(source: string, private readonly captureNumbers = false, private readonly maxDepth = 200) { this.source = source; }
 
     positionAt(offset: number): SourcePosition {
         const lineStarts = this.lineStarts ??= computeLineStarts(this.source);
@@ -179,22 +178,18 @@ class JsonTokeniser {
     }
 
     parseValue(path: string, map?: JsonSourceMap): NumberTokens | undefined {
-        this.skipWhitespace();
-        const ch = this.source[this.index];
-        if (ch === '{') {
-            return this.parseObject(path, map);
-        } else if (ch === '[') {
-            return this.parseArray(path, map);
-        } else if (ch === '"') {
-            this.parseString();
-        } else if (ch === 't' || ch === 'f') {
-            this.parseKeyword(ch === 't' ? 'true' : 'false');
-        } else if (ch === 'n') {
-            this.parseKeyword('null');
-        } else {
+        if (++this.depth > this.maxDepth) throw new Error('FHIR JSON input exceeded depth limit');
+        try {
+            this.skipWhitespace();
+            const ch = this.source[this.index];
+            if (ch === '{') return this.parseObject(path, map);
+            if (ch === '[') return this.parseArray(path, map);
+            if (ch === '"') { this.parseString(); return; }
+            if (ch === 't' || ch === 'f') { this.parseKeyword(ch === 't' ? 'true' : 'false'); return; }
+            if (ch === 'n') { this.parseKeyword('null'); return; }
             const token = this.parseNumber();
             return this.captureNumbers ? token : undefined;
-        }
+        } finally { this.depth--; }
     }
 
     private parseObject(path: string, map?: JsonSourceMap): NumberTokens | undefined {

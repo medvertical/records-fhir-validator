@@ -51,9 +51,9 @@ export function expectedHl7ExtensionPackPackage(
  * The key matches the Extension.url; the value lists the FHIR type names
  * that the spec permits.
  */
-const KNOWN_HL7_EXTENSION_ALLOWED_TYPES: Record<string, string[]> = {
-  'http://hl7.org/fhir/StructureDefinition/narrativeLink': ['url'],
-};
+const KNOWN_HL7_EXTENSION_ALLOWED_TYPES = new Map<string, readonly string[]>([
+  ['http://hl7.org/fhir/StructureDefinition/narrativeLink', ['url']],
+]);
 
 export function isAbsoluteExtensionUrl(url: string): boolean {
   if (typeof url !== 'string' || url.length === 0) return false;
@@ -172,8 +172,9 @@ export function validateExtensionValueType(
 
   const valueType = valueKey.replace('value', '');
   const capitalizedType = valueType.charAt(0).toUpperCase() + valueType.slice(1);
+  const loweredType = valueType.charAt(0).toLowerCase() + valueType.slice(1);
   const isValidType = allowedTypes.some(allowedType =>
-    allowedType === capitalizedType || allowedType === valueType
+    allowedType === capitalizedType || allowedType === loweredType || allowedType === valueType
   );
 
   if (!isValidType) {
@@ -194,9 +195,8 @@ export function validateKnownHl7ExtensionValueType(
   resourceType = 'Unknown',
 ): ValidationIssue[] {
   const url = typeof extension.url === 'string' ? extension.url : undefined;
-  if (!url || !KNOWN_HL7_EXTENSION_ALLOWED_TYPES[url]) return [];
-
-  const allowed = KNOWN_HL7_EXTENSION_ALLOWED_TYPES[url];
+  const allowed = url ? KNOWN_HL7_EXTENSION_ALLOWED_TYPES.get(url) : undefined;
+  if (!url || !allowed) return [];
   const found = Object.keys(extension)
     .filter(k => k.startsWith('value') && k.length > 'value'.length)
     .map(k => k.slice('value'.length));

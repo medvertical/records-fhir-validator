@@ -1,11 +1,108 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { join, basename } from 'node:path';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
-import { writeMinimalR4CorePackage, writeMiiPresetSmokePackage } from './smoke-fhir-packages.mjs';
+
+// --- smoke-fhir-packages.mjs ---
+
+function structureDefinition(type, elements) {
+  return {
+    resourceType: 'StructureDefinition',
+    url: `http://hl7.org/fhir/StructureDefinition/${type}`,
+    version: '4.0.1',
+    fhirVersion: '4.0.1',
+    name: type,
+    status: 'active',
+    kind: 'resource',
+    abstract: false,
+    type,
+    snapshot: {
+      element: [
+        { id: type, path: type, min: 0, max: '*' },
+        ...elements,
+      ],
+    },
+  };
+}
+
+async function writePackageResource(packageDir, filename, resource) {
+  await writeFile(join(packageDir, filename), `${JSON.stringify(resource, null, 2)}\n`, 'utf8');
+}
+
+export async function writeMinimalR4CorePackage(cacheRoot) {
+  const packageDir = join(cacheRoot, 'hl7.fhir.r4.core#4.0.1', 'package');
+  await mkdir(packageDir, { recursive: true });
+  await writePackageResource(packageDir, 'package.json', {
+    name: 'hl7.fhir.r4.core',
+    version: '4.0.1',
+    fhirVersions: ['4.0.1'],
+  });
+  await writePackageResource(packageDir, 'StructureDefinition-Patient.json', structureDefinition('Patient', [
+    {
+      id: 'Patient.gender',
+      path: 'Patient.gender',
+      min: 0,
+      max: '1',
+      type: [{ code: 'code' }],
+      binding: {
+        strength: 'required',
+        valueSet: 'http://hl7.org/fhir/ValueSet/administrative-gender',
+      },
+    },
+    {
+      id: 'Patient.birthDate',
+      path: 'Patient.birthDate',
+      min: 0,
+      max: '1',
+      type: [{ code: 'date' }],
+    },
+  ]));
+  await writePackageResource(packageDir, 'ValueSet-administrative-gender.json', {
+    resourceType: 'ValueSet',
+    url: 'http://hl7.org/fhir/ValueSet/administrative-gender',
+    version: '4.0.1',
+    status: 'active',
+    expansion: {
+      contains: ['male', 'female', 'other', 'unknown'].map((code) => ({
+        system: 'http://hl7.org/fhir/administrative-gender',
+        code,
+      })),
+    },
+  });
+}
+
+export async function writeMiiPresetSmokePackage(cacheRoot) {
+  const id = 'de.medizininformatikinitiative.kerndatensatz.base';
+  const directory = join(cacheRoot, `${id}#2026.0.0`, 'package');
+  await mkdir(directory, { recursive: true });
+  await writePackageResource(directory, 'package.json', { name: id, version: '2026.0.0', fhirVersions: ['4.0.1'] });
+  // Minimal local profile to exercise the documented preset and package layout.
+  await writePackageResource(directory, 'StructureDefinition-preset-smoke.json', {
+    ...structureDefinition('Patient', []),
+    url: 'https://example.test/StructureDefinition/Patient',
+    version: '2026.0.0',
+    baseDefinition: 'http://hl7.org/fhir/StructureDefinition/Patient',
+    derivation: 'constraint',
+  });
+  // Newer 2027.0.0 version adds required Patient.active so unpinned resolution fails.
+  const newerDirectory = join(cacheRoot, `${id}#2027.0.0`, 'package');
+  await mkdir(newerDirectory, { recursive: true });
+  await writePackageResource(newerDirectory, 'package.json', { name: id, version: '2027.0.0', fhirVersions: ['4.0.1'] });
+  await writePackageResource(newerDirectory, 'StructureDefinition-preset-smoke.json', {
+    ...structureDefinition('Patient', [
+      { id: 'Patient.active', path: 'Patient.active', min: 1, max: '1', type: [{ code: 'boolean' }] },
+    ]),
+    url: 'https://example.test/StructureDefinition/Patient',
+    version: '2027.0.0',
+    baseDefinition: 'http://hl7.org/fhir/StructureDefinition/Patient',
+    derivation: 'constraint',
+  });
+}
+// --- smoke-validator-package.mjs ---
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+
 const consumerNode = process.env.RECORDS_PACKAGE_SMOKE_NODE || process.execPath;
 
 function run(command, args, options = {}) {
@@ -81,8 +178,11 @@ async function packWorkspace(workspace, destination) {
 }
 
 const tmp = await mkdtemp(join(tmpdir(), 'records-fhir-validator-smoke-'));
+
 const packageDir = join(tmp, 'consumer');
+
 const sourcePackage = JSON.parse(await readFile(join(repoRoot, 'package.json'), 'utf8'));
+
 const runtimeSecurityOverrides = {
   '@lhncbc/ucum-lhc': sourcePackage.overrides['@lhncbc/ucum-lhc'],
   'follow-redirects': sourcePackage.overrides['follow-redirects'],
@@ -225,15 +325,30 @@ const { resources } = parseFhirJson(JSON.stringify({
 }));
 const pinnedResult = await validator.validateBatch(resources, { fhirVersion: 'R4', settings: pinnedSettings });
 const pinnedIssues = pinnedResult.get(resources[0]);
-const loaded = await validator.loadProfileWithSnapshot(profileUrl, 'R4');
-const pins = validator.getSdLoader().getPackageVersionPins();
+const leakedPins = validator.getSdLoader().getPackageVersionPins();
 if ('workspaceModules' in (pinnedSettings.packageDownload ?? {})
   || 'hapiConfig' in pinnedSettings
   || 'listViewPollingInterval' in pinnedSettings
-  || pins['de.medizininformatikinitiative.kerndatensatz.base'] !== '2026.0.0'
-  || loaded?.url !== profileUrl || loaded?.version !== '2026.0.0'
+  || Object.keys(leakedPins).length !== 0
   || !Array.isArray(pinnedIssues) || pinnedIssues.some(issue => issue.severity === 'error')) {
-  throw new Error('Packed engine settings did not validate against the pinned profile: ' + JSON.stringify(pinnedIssues));
+  throw new Error('Packed engine settings did not validate against the pinned profile without leaking pins: ' + JSON.stringify({ pinnedIssues, leakedPins }));
+}
+
+const pinnedValidator = new RecordsValidator({
+  autoDownload: false,
+  enableCaching: false,
+  packageCachePath,
+  bundledProfilesPath: packageCachePath,
+  packageVersionPins: {
+    'de.medizininformatikinitiative.kerndatensatz.base': '2026.0.0',
+  },
+});
+await pinnedValidator.waitForInitialization();
+const pinnedLoaderPins = pinnedValidator.getSdLoader().getPackageVersionPins();
+const loadedPinned = await pinnedValidator.loadProfileWithSnapshot(profileUrl, 'R4');
+if (pinnedLoaderPins['de.medizininformatikinitiative.kerndatensatz.base'] !== '2026.0.0'
+  || loadedPinned?.url !== profileUrl || loadedPinned?.version !== '2026.0.0') {
+  throw new Error('Explicit packageVersionPins did not resolve the pinned 2026.0.0 profile: ' + JSON.stringify({ pinnedLoaderPins, loadedVersion: loadedPinned?.version }));
 }
 
 const metadataIssues = await validator.validateMetadata({

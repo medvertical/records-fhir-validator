@@ -1,17 +1,11 @@
-/**
- * StructureDefinition Meta-Validation Rules
- *
- * Enforces profile-authoring invariants checked by HL7's reference validator:
- *  - Range contradictions (minValue* > maxValue*, including slicer -> slice inheritance)
- *  - Slice cardinality contradictions (sum of slice mins > slicer max; slice child min > slicer child max)
- *  - Stated bindings on non-bindable element types (e.g. boolean)
- *  - Canonical targetProfile reachability to CanonicalResource (R5+ structuredefinition-implements)
- */
-
 import type { ValidationIssue } from '@records-fhir/validation-types';
-import { createValidationIssue } from '../issues/index.js';
-import type { ElementDefinition, StructureDefinition } from '../core/structure-definition-types.js';
+import { findChoiceSidecarProperty, findConcreteChoiceProperty, resolveFhirSegmentValue } from '../core/fhir-primitive-sidecar.js';
+import { constrainedProfileElements } from '../core/prepared-profile-rules.js';
 import type { StructureDefinitionLoader } from '../core/structure-definition-loader.js';
+import type { Constraint, ElementDefinition, StructureDefinition } from '../core/structure-definition-types.js';
+import { createValidationIssue } from '../issues/index.js';
+import { logger } from '../logger.js';
+import { profileCanonicalMetadata } from '../utils/sensitive-logging-metadata.js';
 import { applicableFhirFamiliesForSidecar, getVersionSpecificRange } from './version-specific-use.js';
 
 const IMPLEMENTS_EXT_URL = 'http://hl7.org/fhir/StructureDefinition/structuredefinition-implements';
@@ -346,4 +340,329 @@ function getElementArray(section: unknown): ElementDefinition[] {
 }
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// ============================================================================
+// Types
+// ============================================================================
+
+export interface ElementContext {
+    /** The element value(s) to evaluate constraints on */
+    value: unknown;
+    /** Full path including indices */
+    fullPath: string;
+    /** Whether this is an array element */
+    isArray: boolean;
+    /** Index if array element */
+    index?: number;
+}
+
+// ============================================================================
+// Element Context Resolver
+// ============================================================================
+
+export class ElementContextResolver {
+
+    /**
+     * Resolve all contexts for an element path
+     * Returns multiple contexts for array elements
+     */
+    resolveContexts(resource: unknown, elementPath: string, resourceType: string): ElementContext[] {
+        const contexts: ElementContext[] = [];
+
+        // Remove resource type prefix
+        let relativePath = elementPath;
+        if (elementPath.startsWith(resourceType + '.')) {
+            relativePath = elementPath.substring(resourceType.length + 1);
+        }
+
+        // Root element
+        if (!relativePath || elementPath === resourceType) {
+            return [{
+                value: resource,
+                fullPath: resourceType,
+                isArray: false
+            }];
+        }
+
+        // Traverse the path
+        this.traversePath(resource, relativePath, resourceType, contexts);
+
+        return contexts;
+    }
+
+    /**
+     * Recursively traverse path and collect all matching contexts
+     */
+    private traversePath(
+        current: unknown,
+        remainingPath: string,
+        currentFullPath: string,
+        contexts: ElementContext[]
+    ): void {
+        if (current === undefined || current === null) {
+            return;
+        }
+
+        // Split into segments
+        const dotIndex = remainingPath.indexOf('.');
+        const segment = dotIndex >= 0 ? remainingPath.substring(0, dotIndex) : remainingPath;
+        const restPath = dotIndex >= 0 ? remainingPath.substring(dotIndex + 1) : '';
+
+        // Handle choice types (value[x])
+        let actualSegment = segment;
+        let value: unknown;
+
+        if (segment.endsWith('[x]')) {
+            if (!isObjectRecord(current)) return;
+            const baseName = segment.slice(0, -3);
+            const concreteKey = findConcreteChoiceProperty(current, baseName);
+            const sidecarKey = findChoiceSidecarProperty(current, baseName);
+            if (concreteKey) {
+                actualSegment = concreteKey;
+                value = current[concreteKey];
+            } else if (sidecarKey) {
+                actualSegment = sidecarKey.slice(1);
+                value = resolveFhirSegmentValue(current, segment);
+            }
+            if (value === undefined) {
+                return; // Choice type not present
+            }
+        } else {
+            value = resolveFhirSegmentValue(current, segment);
+            if (value === undefined) {
+                return; // Element not present
+            }
+        }
+
+        const newFullPath = `${currentFullPath}.${actualSegment}`;
+
+        // If no more path segments, we've reached the target
+        if (!restPath) {
+            if (Array.isArray(value)) {
+                // Add context for each array element
+                for (let i = 0; i < value.length; i++) {
+                    contexts.push({
+                        value: value[i],
+                        fullPath: `${newFullPath}[${i}]`,
+                        isArray: true,
+                        index: i
+                    });
+                }
+            } else {
+                contexts.push({
+                    value,
+                    fullPath: newFullPath,
+                    isArray: false
+                });
+            }
+            return;
+        }
+
+        // Continue traversing
+        if (Array.isArray(value)) {
+            // Traverse each array element
+            for (let i = 0; i < value.length; i++) {
+                this.traversePath(
+                    value[i],
+                    restPath,
+                    `${newFullPath}[${i}]`,
+                    contexts
+                );
+            }
+        } else {
+            this.traversePath(value, restPath, newFullPath, contexts);
+        }
+    }
+
+    /**
+     * Check if an element exists at the given path
+     */
+    elementExists(resource: unknown, elementPath: string, resourceType: string): boolean {
+        const contexts = this.resolveContexts(resource, elementPath, resourceType);
+        return contexts.length > 0;
+    }
+
+    /**
+     * Get all values at a path (flattened)
+     */
+    getValuesAtPath(resource: unknown, elementPath: string, resourceType: string): unknown[] {
+        const contexts = this.resolveContexts(resource, elementPath, resourceType);
+        return contexts.map(c => c.value);
+    }
+}
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// ============================================================================
+// Types
+// ============================================================================
+
+export interface CollectedConstraint {
+    /** Full path to the element (e.g., "Patient.contact") */
+    elementPath: string;
+    /** The constraint from the SD */
+    constraint: Constraint;
+    /** Whether this is on the root element */
+    isRootConstraint: boolean;
+    /** Element cardinality - 0 means optional */
+    minCardinality: number;
+    /** Type(s) of the element */
+    elementTypes: string[];
+    /**
+     * Slice name when the source element is part of a slice
+     * (e.g. `Organization.identifier:NPI` → `'NPI'`). Constraints on
+     * slice elements only apply to instances matching the slice
+     * discriminator — the generic executor does not have slice-aware
+     * context resolution and would fire the constraint on every value
+     * at the path, so the executor uses this field to skip them.
+     */
+    sliceName?: string;
+}
+
+export interface ConstraintCollectionResult {
+    /** All constraints from the SD */
+    constraints: CollectedConstraint[];
+    /** Constraints grouped by key (e.g., 'dom-2', 'obs-6') */
+    byKey: Map<string, CollectedConstraint[]>;
+    /** Root-level constraints (apply to entire resource) */
+    rootConstraints: CollectedConstraint[];
+    /** Element-level constraints */
+    elementConstraints: CollectedConstraint[];
+    /** Stats */
+    totalCount: number;
+    uniqueKeys: string[];
+}
+
+// ============================================================================
+// SD Constraint Collector
+// ============================================================================
+
+export class SDConstraintCollector {
+    private collectionCache = new WeakMap<ElementDefinition[], ConstraintCollectionResult>();
+
+    constructor(
+        private readonly elementContextResolver: ElementContextResolver = new ElementContextResolver(),
+    ) {}
+
+    /**
+     * Collect ALL constraints from a StructureDefinition
+     */
+    collect(structureDef: StructureDefinition): ConstraintCollectionResult {
+        const constraints: CollectedConstraint[] = [];
+        const byKey = new Map<string, CollectedConstraint[]>();
+
+        if (!structureDef?.snapshot?.element) {
+            return this.buildResult(constraints, byKey);
+        }
+
+        const cached = this.collectionCache.get(structureDef.snapshot.element);
+        if (cached) return cached;
+
+        const resourceType = structureDef.snapshot.element[0]?.path || '';
+
+        logger.debug(
+            '[SDConstraintCollector] Collecting constraints from profile',
+            profileCanonicalMetadata(structureDef.url || resourceType),
+        );
+
+        // Iterate through ALL elements
+        for (const element of constrainedProfileElements(structureDef.snapshot.element)) {
+            if (!element.constraint || element.constraint.length === 0) {
+                continue;
+            }
+
+            const isRootConstraint = element.path === resourceType;
+            const elementTypes = element.type?.map(t => t.code) || [];
+
+            for (const constraint of element.constraint) {
+                // Skip constraints without expressions (they can't be evaluated)
+                if (!constraint.expression) {
+                    continue;
+                }
+
+                const collected: CollectedConstraint = {
+                    elementPath: element.path,
+                    constraint,
+                    isRootConstraint,
+                    minCardinality: element.min || 0,
+                    elementTypes,
+                    ...(element.sliceName ? { sliceName: element.sliceName } : {}),
+                };
+
+                constraints.push(collected);
+
+                // Index by key
+                const key = constraint.key;
+                if (!byKey.has(key)) {
+                    byKey.set(key, []);
+                }
+                byKey.get(key)!.push(collected);
+            }
+        }
+
+        const result = this.buildResult(constraints, byKey);
+
+        logger.debug('[SDConstraintCollector] Constraint collection complete', {
+            constraintCount: result.totalCount,
+            uniqueKeyCount: result.uniqueKeys.length,
+        });
+
+        this.collectionCache.set(structureDef.snapshot.element, result);
+        return result;
+    }
+
+    /**
+     * Get constraints that MUST be evaluated (root + present elements)
+     */
+    getMandatoryConstraints(
+        structureDef: StructureDefinition,
+        resource: unknown,
+    ): CollectedConstraint[] {
+        const allConstraints = this.collect(structureDef).constraints;
+        const mandatory: CollectedConstraint[] = [];
+        const resourceType =
+            structureDef.snapshot?.element[0]?.path || structureDef.type;
+
+        for (const collected of allConstraints) {
+            // Root constraints are always mandatory
+            if (collected.isRootConstraint) {
+                mandatory.push(collected);
+                continue;
+            }
+
+            if (this.elementContextResolver.elementExists(
+                resource,
+                collected.elementPath,
+                resourceType,
+            )) {
+                mandatory.push(collected);
+            }
+        }
+
+        return mandatory;
+    }
+
+    /**
+     * Build the result object
+     */
+    private buildResult(
+        constraints: CollectedConstraint[],
+        byKey: Map<string, CollectedConstraint[]>
+    ): ConstraintCollectionResult {
+        const rootConstraints = constraints.filter(c => c.isRootConstraint);
+        const elementConstraints = constraints.filter(c => !c.isRootConstraint);
+        const uniqueKeys = Array.from(byKey.keys()).sort();
+
+        return {
+            constraints,
+            byKey,
+            rootConstraints,
+            elementConstraints,
+            totalCount: constraints.length,
+            uniqueKeys
+        };
+    }
 }

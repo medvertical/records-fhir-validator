@@ -1,15 +1,24 @@
+import type { ValidationIssue } from '@records-fhir/validation-types';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 import { promises as fs, type BigIntStats } from 'node:fs';
+import { realpath } from 'node:fs/promises';
 import path from 'node:path';
-import { captureValidationDependency, PROFILE_REFERENCE_FALLBACK_INVENTORY } from '../validation-dependency-snapshot.js';
-import { preparedMetadataKey } from '../validation-dependency-encoding.js';
-import { requirePreparedPackageCatalogVerification } from './package-catalog-preparation.js';
-import { packageFileSignature, readStablePackageFile } from '../package/package-file-read-authority.js';
+import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
+import { currentPreparedPackageBasis, requirePreparedPackageCatalogVerification } from './package-catalog-preparation.js';
+import { copyPreparedProfileDefinition, isPreparedProfileDefinition, preparedProfileBasis, preparedProfileDefinitionKey, profileDefinitionMetadataKey, sealPreparedProfileDefinition } from './prepared-profile-definitions.js';
+import { profileMatchesCanonical } from './sd-loader-filesystem.js';
 import { readProfileFileResult } from './sd-loader-package-profile-reader.js';
-import { readFallbackInventory, type ProfileDescriptor } from './profile-reference-fallback-catalog.js';
-import { profileMatchesCanonical } from './sd-loader-profile-identity.js';
-import { selectBetterUnversionedProfile } from './sd-loader-package-profile-index.js';
-import { parseProfileCanonical, type FhirVersionFamily } from './sd-loader-version-utils.js';
-import type { StructureDefinition } from './structure-definition-types.js';
+import { selectBetterUnversionedProfile } from './sd-loader-package-scanner.js';
+import { readFallbackInventory, type ProfileDescriptor } from './sd-loader-policy-state.js';
+import { parseProfileCanonical, type ElementDefinition, type FhirVersionFamily, type StructureDefinition } from './structure-definition-types.js';
+import { createValidationIssue } from '../issues/issue-factory.js';
+import { copyElementTypeProfileSource, copyElementTypeTargetProfileSource, copyProfilePackageProvenance, dependencyClosureEntries, elementTypeProfileSource, elementTypeTargetProfileSource, isPinExemptCanonical, lookupProfilePackageDirectory, lookupProfilePackageProvenance, recordElementTypeProfileSource, recordElementTypeTargetProfileSource, recordProfilePackageProvenance, sharedPinStore } from '../package/canonical-pin-context.js';
+import type { PackageDependencyAliases } from '../package/canonical-pin-manifest-candidates.js';
+import type { PackageRef } from '../package/canonical-pin-store.js';
+import { packageFileSignature, readStablePackageFile } from '../package/package-profile-patterns.js';
+import { preparedMetadataKey } from '../validation-dependency-encoding.js';
+import { capturedValidationDependencyBasis, captureValidationDependency, PROFILE_REFERENCE_FALLBACK_INVENTORY, ValidationDependencySnapshotLimitError } from '../validation-dependency-snapshot.js';
 
 export interface ProfileReferenceCaptureOwner {
   reuseScope: object;
@@ -321,4 +330,495 @@ async function matchesBoundary(directory: string, expected: string): Promise<boo
 /** An incompatible package can still own this identity; that is refusal evidence, never usable authority. */
 function matchesReferenceIdentity(profile: ProfileIdentity, canonical: string, family: FhirVersionFamily, identityOnly: boolean): boolean {
   return profileMatchesCanonical(identityOnly ? { ...profile, fhirVersion: undefined } : profile, canonical, family);
+}
+
+/** The profile whose content names the canonical being resolved. */
+export interface ProfileReferenceSource {
+  url?: string;
+  version?: string;
+}
+
+export interface ProfileReferencePinScope {
+  dependencyAliases?: PackageDependencyAliases;
+  /** Package stores the profile loader reads, in precedence order. */
+  storeDirs: readonly string[];
+  /** Host package pins; a pinned package resolves only at its pinned release. */
+  packageVersionPins: Readonly<Record<string, string>>;
+}
+
+
+export interface ProfileDependencyReceipt {
+  canonical: string;
+  source?: PackageRef;
+  dependency?: PackageRef;
+  cause: string;
+}
+export class ProfileReferenceUnavailableError extends Error {
+  readonly receipt: Readonly<ProfileDependencyReceipt>;
+  constructor(receipt: ProfileDependencyReceipt) {
+    super('The selected profile dependency could not be verified.');
+    this.name = 'ProfileReferenceUnavailableError';
+    this.receipt = Object.freeze({ ...receipt,
+      ...(receipt.source ? { source: Object.freeze({ ...receipt.source }) } : {}),
+      ...(receipt.dependency ? { dependency: Object.freeze({ ...receipt.dependency }) } : {}) });
+  }
+}
+export type ProfileReferenceAuthority =
+  | { status: 'unscoped' | 'exhausted' }
+  | { status: 'selected'; profile: StructureDefinition; packageDirectory: string; filename: string }
+  | { status: 'unavailable'; receipt: ProfileDependencyReceipt };
+const CORE_PACKAGE = /^hl7\.fhir\.r[456][ab]?\.(?:core|examples)$/i;
+const selectedDefinition = new AsyncLocalStorage<{ profile: StructureDefinition; key: string; family: 'R4' | 'R5' | 'R6' }>();
+
+/** Recursive conformance retains the already-read package definition instead of selecting globally again. */
+export function withSelectedProfileDefinition<T>(profile: StructureDefinition, family: 'R4' | 'R5' | 'R6', run: () => T,
+  sourceKey?: string, options?: { allowInline?: boolean }): T {
+  const origin = lookupProfilePackageProvenance(profile);
+  if (!origin && !options?.allowInline) return selectedDefinition.exit(run);
+  const key = sourceKey ?? profileDefinitionSourceKey(profile)
+    ?? createHash('sha256').update(JSON.stringify([origin ?? null, lookupProfilePackageDirectory(profile) ?? null, profile])).digest('hex');
+  const copied = isPreparedProfileDefinition(profile)
+    ? sealPreparedProfileDefinition(profile)
+    : cloneSelectedDefinition(profile);
+  return selectedDefinition.run({ profile: copied, key, family }, run);
+}
+export function selectedProfileLookup(url: string, family: 'R4' | 'R5' | 'R6') {
+  const selected = selectedDefinition.getStore();
+  if (!selected || selected.family !== family || !profileMatchesCanonical(selected.profile, url, family)) return undefined;
+  const profile = isPreparedProfileDefinition(selected.profile)
+    ? copyPreparedProfileDefinition(selected.profile)
+    : cloneSelectedDefinition(selected.profile);
+  return { ...selected, profile };
+}
+
+function cloneSelectedDefinition(profile: StructureDefinition): StructureDefinition {
+  const copied = structuredClone(profile);
+  copyProfilePackageProvenance(profile, copied);
+  return copied;
+}
+
+/** Identity-only readers must not copy the complete selected definition. */
+export function selectedProfileIdentity(url: string, family: 'R4' | 'R5' | 'R6'): Readonly<{ key: string; type: string }> | undefined {
+  const selected = selectedDefinition.getStore();
+  if (!selected || selected.family !== family || !profileMatchesCanonical(selected.profile, url, family)) return undefined;
+  return { key: selected.key, type: selected.profile.type };
+}
+
+/** Unscoped host references keep their normal lookup policy and do not enter the implicit package inventory budget. */
+export function profileReferenceHasPackageAuthority(canonical: string, source: ProfileReferenceSource | null | undefined): boolean {
+  const origin = source && lookupProfilePackageProvenance(source);
+  return Boolean(origin && !isPinExemptCanonical(canonical.split('|')[0]) && !CORE_PACKAGE.test(origin.name));
+}
+
+export async function resolveProfileReferenceAuthority(
+  canonical: string, source: ProfileReferenceSource | null | undefined,
+  scope: ProfileReferencePinScope, family: 'R4' | 'R5' | 'R6', owner?: ProfileReferenceCaptureOwner,
+): Promise<ProfileReferenceAuthority> {
+  const origin = source && lookupProfilePackageProvenance(source);
+  if (!origin || !profileReferenceHasPackageAuthority(canonical, source)) return { status: 'unscoped' };
+  const unavailable = (cause: string, dependency?: PackageRef): ProfileReferenceAuthority => ({
+    status: 'unavailable', receipt: { canonical, source: origin, ...(dependency ? { dependency } : {}), cause },
+  });
+  try {
+    let manifests = await captureValidationDependency('profile', 'profile-reference-installed-manifests', scope.storeDirs,
+      () => sharedPinStore.listInstalledManifestCandidates(scope.storeDirs), owner?.reuseScope, owner?.currentScope);
+    const sourceDirectory = lookupProfilePackageDirectory(source!);
+    if (sourceDirectory) {
+      const sourcePath = await realpath(sourceDirectory);
+      let actual: typeof manifests[number] | undefined;
+      for (const manifest of manifests) {
+        if (manifest.ref.name === origin.name && manifest.ref.version === origin.version && manifest.packageDirectory
+          && await realpath(manifest.packageDirectory) === sourcePath) { actual = manifest; break; }
+      }
+      if (!actual) return unavailable('source-missing');
+      // An equal package ref in an earlier store does not own this issued profile.
+      manifests = [actual, ...manifests.filter(manifest => manifest !== actual)];
+    }
+    const entries = dependencyClosureEntries(manifests, origin, scope.packageVersionPins, name => CORE_PACKAGE.test(name), scope.dependencyAliases);
+    for (const entry of entries) {
+      if (entry.status === 'unavailable') return unavailable(entry.cause, entry.ref);
+      const manifest = entry.manifest;
+      const versions = manifest.fhirVersions;
+      const major = family.slice(1);
+      const packageDirectory = manifest.ref.name === origin.name && manifest.ref.version === origin.version && sourceDirectory
+        ? sourceDirectory : manifest.packageDirectory!;
+      if (versions.length && !versions.some(version => version.startsWith(`${major}.`))) {
+        const claim = await readPackageReference(packageDirectory, canonical, family, owner, true, undefined, true);
+        if (claim.status === 'unavailable') return unavailable(claim.cause, manifest.ref);
+        if (claim.status === 'found') return unavailable('dependency-fhir-version-incompatible', manifest.ref);
+        continue;
+      }
+      const result = await readPackageReference(packageDirectory, canonical, family, owner);
+      if (result.status === 'unavailable') return unavailable(result.cause, manifest.ref);
+      if (result.status === 'absent') continue;
+      recordProfilePackageProvenance(result.profile, `${manifest.ref.name}#${manifest.ref.version}`, packageDirectory);
+      return { status: 'selected', profile: result.profile, packageDirectory, filename: result.filename };
+    }
+    return { status: 'exhausted' };
+  } catch (error: unknown) {
+    return unavailable(error instanceof ValidationDependencySnapshotLimitError ? 'dependency-snapshot-limit' : 'store-unreadable');
+  }
+}
+
+const preparedSourceKeys = new BoundedLruCache<string, string>(512);
+
+export function profileDefinitionSourceKey(profile: StructureDefinition): string | undefined {
+  const origin = lookupProfilePackageProvenance(profile);
+  if (!origin) return undefined;
+  const preparedKey = preparedProfileDefinitionKey(profile);
+  if (preparedKey) {
+    const cached = preparedSourceKeys.get(preparedKey);
+    if (cached) return cached;
+    const computed = createHash('sha256').update(JSON.stringify([origin, lookupProfilePackageDirectory(profile), profile])).digest('hex');
+    preparedSourceKeys.set(preparedKey, computed);
+    return computed;
+  }
+  return createHash('sha256').update(JSON.stringify([origin, lookupProfilePackageDirectory(profile), profile])).digest('hex');
+}
+/** Capture failures occur after resolution; preserve unavailable evidence at that outer boundary too. */
+export function rethrowProfileReferenceCaptureFailure(error: unknown, canonical: string, source: ProfileReferenceSource | null | undefined): never {
+  const origin = source && lookupProfilePackageProvenance(source);
+  if (error instanceof ValidationDependencySnapshotLimitError) {
+    throw new ProfileReferenceUnavailableError({ canonical, ...(origin ? { source: origin } : {}), cause: 'dependency-snapshot-limit' });
+  }
+  throw error;
+}
+
+export function profileReferenceUnavailableIssue(error: ProfileReferenceUnavailableError, path: string): ValidationIssue {
+  return createValidationIssue({ code: 'profile-reference-unavailable', path, resourceType: path.split('.')[0],
+    aspectOverride: 'profile', severityOverride: 'information', customMessage: error.message,
+    details: { validationComplete: false, validationStatus: 'incomplete', ...error.receipt } });
+}
+
+const resolutionOwners = new WeakMap<object, number>();
+let nextResolutionOwner = 0;
+/** Private cache identity includes loader policy changes; it does not attest transitive content. */
+export function profileResolutionOwnerKey(owner: object | undefined): string {
+  if (!owner) return '';
+  let key = resolutionOwners.get(owner);
+  if (key === undefined) { key = ++nextResolutionOwner; resolutionOwners.set(owner, key); }
+  return String(key);
+}
+
+type ElementType = NonNullable<ElementDefinition['type']>[number];
+export function recordSnapshotTypeSources(elements: readonly ElementDefinition[], source: ProfileReferenceSource): void {
+  const identity: ProfileReferenceSource = { url: source.url, version: source.version };
+  copyProfilePackageProvenance(source, identity);
+  Object.freeze(identity);
+  if (!Array.isArray(elements)) return;
+  for (const element of elements) {
+    if (!element || !Array.isArray(element.type)) continue;
+    for (const type of element.type) {
+      if (type && typeof type === 'object' && !Array.isArray(type)) {
+        recordElementTypeProfileSource(type, identity);
+        recordElementTypeTargetProfileSource(type, identity);
+      }
+    }
+  }
+}
+export function snapshotTypeSource(type: ElementType, fallback: ProfileReferenceSource): ProfileReferenceSource {
+  return elementTypeProfileSource(type) ?? fallback;
+}
+export const copySnapshotTypeSource = copyElementTypeProfileSource;
+export const copySnapshotTargetProfileSource = copyElementTypeTargetProfileSource;
+export function snapshotTargetProfileSource(type: ElementType, fallback: ProfileReferenceSource): ProfileReferenceSource {
+  return elementTypeTargetProfileSource(type) ?? fallback;
+}
+const MAX_CLONE_DEPTH = 200;
+
+function cloneElementData<T>(value: T, visited = new WeakSet<object>(), depth = 0): T {
+  if (value === null || typeof value !== 'object') return value;
+  if (depth >= MAX_CLONE_DEPTH || visited.has(value)) return value;
+  visited.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const out = new Array<unknown>(value.length);
+      for (let i = 0; i < value.length; i++) {
+        const item = value[i];
+        if (item === null || typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean') {
+          out[i] = item;
+        } else if (item === undefined || typeof item === 'function' || typeof item === 'symbol') {
+          out[i] = null;
+        } else {
+          out[i] = cloneElementData(item, visited, depth + 1);
+        }
+      }
+      return out as T;
+    }
+    const maybeJson = value as { toJSON?: unknown };
+    if (typeof maybeJson.toJSON === 'function') {
+      return JSON.parse(JSON.stringify(value)) as T;
+    }
+    const out: Record<string, unknown> = {};
+    const keys = Object.keys(value);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      if (key === '__proto__') continue;
+      const prop = (value as Record<string, unknown>)[key];
+      if (prop === null || typeof prop === 'string' || typeof prop === 'number' || typeof prop === 'boolean') {
+        out[key] = prop;
+      } else if (prop !== undefined && typeof prop !== 'function' && typeof prop !== 'symbol') {
+        out[key] = cloneElementData(prop, visited, depth + 1);
+      }
+    }
+    return out as T;
+  } finally {
+    visited.delete(value);
+  }
+}
+
+export function cloneSnapshotElements(elements: readonly ElementDefinition[]): ElementDefinition[] {
+  const copies = cloneElementData(elements) as ElementDefinition[];
+  for (let index = 0; index < copies.length; index++) {
+    const originalTypes = elements[index].type;
+    const copiedTypes = copies[index].type;
+    if (!originalTypes || !copiedTypes) continue;
+    for (let typeIndex = 0; typeIndex < copiedTypes.length; typeIndex++) {
+      const original = originalTypes[typeIndex];
+      const copy = copiedTypes[typeIndex];
+      if (original && copy) {
+        copySnapshotTypeSource(original, copy);
+        copySnapshotTargetProfileSource(original, copy);
+      }
+    }
+  }
+  return copies;
+}
+export function snapshotTypeProfileKey(element: ElementDefinition): string | undefined {
+  const reference = element.type?.length === 1 && element.type[0].profile?.length === 1 ? element.type[0].profile[0] : undefined;
+  const id = element.id ?? element.path;
+  return reference && id ? JSON.stringify([id, reference]) : undefined;
+}
+
+export function snapshotTypeRecursionKey(reference: string, source: ProfileReferenceSource, family: 'R4' | 'R5' | 'R6'): string {
+  return JSON.stringify([reference, family, source.url, source.version,
+    lookupProfilePackageProvenance(source), lookupProfilePackageDirectory(source)]);
+}
+
+/**
+ * Copy root-level constraints from a datatype profile (`tp-root-string`,
+ * `tp-root-cc`) onto the snapshot element that uses it, so violations are
+ * checked once through the element definition without duplicating checks.
+ */
+export function mergeTypeProfileRootConstraints(
+  element: ElementDefinition,
+  root: ElementDefinition,
+  profileUrl: string | undefined,
+  hasExplicitDiffBinding: boolean,
+): void {
+  if (typeof root.maxLength === 'number') {
+    element.maxLength = typeof element.maxLength === 'number'
+      ? Math.min(element.maxLength, root.maxLength)
+      : root.maxLength;
+  }
+  if (Array.isArray(root.constraint) && root.constraint.length > 0) {
+    const existingKeys = new Set((element.constraint ?? []).map(c => c.key));
+    const additions = root.constraint
+      .filter(c => c.key && !existingKeys.has(c.key))
+      .map(c => ({ ...c, source: c.source ?? profileUrl }));
+    if (additions.length > 0) {
+      element.constraint = [...(element.constraint ?? []), ...additions];
+    }
+  }
+  if (root.binding && !hasExplicitDiffBinding) {
+    element.binding = { ...root.binding };
+  }
+  for (const key of Object.keys(root)) {
+    const isBoundRule = key.startsWith('fixed') || key.startsWith('pattern')
+      || key.startsWith('minValue') || key.startsWith('maxValue');
+    if (isBoundRule && element[key] === undefined && root[key] !== undefined) {
+      element[key] = root[key];
+    }
+  }
+}
+
+/**
+ * Local `#Type.path` contentReferences inherited from a base definition
+ * (e.g. `Parameters.parameter.part` -> `#Parameters.parameter`) refer to the
+ * base structure's content model, not the derived constraint profile's own
+ * top-level constraints (such as `patternString` on `Parameters.parameter.name`).
+ * Qualifying them with `baseProfileUrl` matches HL7 IG Publisher snapshots.
+ */
+export function qualifyInheritedContentReferences(
+  baseElements: ElementDefinition[],
+  baseProfileUrl: string | undefined,
+  derivedProfile: StructureDefinition,
+): ElementDefinition[] {
+  if (!baseProfileUrl || derivedProfile.derivation === 'specialization') return baseElements;
+  const baseCanonical = baseProfileUrl.split('|')[0];
+  const derivedCanonical = derivedProfile.url?.split('|')[0];
+  if (!baseCanonical || baseCanonical === derivedCanonical) return baseElements;
+  let changed = false;
+  const qualified = baseElements.map(element => {
+    if (typeof element.contentReference === 'string' && element.contentReference.startsWith('#')) {
+      changed = true;
+      return { ...element, contentReference: `${baseCanonical}${element.contentReference}` };
+    }
+    return element;
+  });
+  return changed ? qualified : baseElements;
+}
+
+export interface FastVerifyTypeDependency {
+  url: string;
+  definer: ProfileReferenceSource;
+  recursionKey: string;
+  expectedKey: string | null;
+}
+
+interface FastVerifyEntry {
+  cacheKey: string;
+  basisKey: string;
+  typeDeps: FastVerifyTypeDependency[];
+}
+
+interface VerifiedBasisEntry {
+  elements: ElementDefinition[];
+  resultKey: string;
+}
+
+export interface VerifiedBasisOutcome {
+  elements: ElementDefinition[];
+  resultKey?: string;
+  basisVerified: boolean;
+}
+
+const DEFAULT_VERIFIED_BASIS_MAX_ENTRIES = 1024;
+const sharedVerifiedBasisCache = new WeakMap<object, BoundedLruCache<string, VerifiedBasisEntry>>();
+const sharedVerifiedBasisInFlight = new WeakMap<object, Map<string, Promise<VerifiedBasisOutcome>>>();
+
+/**
+ * Two-tier fast path for SnapshotGenerator:
+ * - Tier 1 skips base/type loading inside a verified preparation or dependency basis
+ *   and shares/coalesces across all SnapshotGenerator instances within that basis.
+ * - Tier 2 skips intermediate merges and full-snapshot JSON hashing once base/type keys match.
+ */
+export class SnapshotFastPathCache {
+  private readonly fastVerifyCache: BoundedLruCache<string, FastVerifyEntry>;
+  private readonly maxEntries: number;
+
+  constructor(maxEntries: number) {
+    this.maxEntries = Math.max(1, Math.trunc(maxEntries));
+    this.fastVerifyCache = new BoundedLruCache<string, FastVerifyEntry>(this.maxEntries);
+  }
+
+  getVerifiedBasisHit(
+    verifiedBasis: object,
+    basisCacheKey: string,
+  ): { elements: ElementDefinition[]; resultKey: string } | undefined {
+    const hit = sharedVerifiedBasisCache.get(verifiedBasis)?.get(basisCacheKey);
+    return hit ? { elements: cloneSnapshotElements(hit.elements), resultKey: hit.resultKey } : undefined;
+  }
+
+  storeVerifiedBasisHit(
+    verifiedBasis: object,
+    basisCacheKey: string,
+    elements: ElementDefinition[],
+    resultKey: string,
+  ): void {
+    if (activeVerifiedBasis() !== verifiedBasis) return;
+    let cache = sharedVerifiedBasisCache.get(verifiedBasis);
+    if (!cache) {
+      cache = new BoundedLruCache<string, VerifiedBasisEntry>(
+        Math.max(this.maxEntries, DEFAULT_VERIFIED_BASIS_MAX_ENTRIES),
+      );
+      sharedVerifiedBasisCache.set(verifiedBasis, cache);
+    }
+    cache.set(basisCacheKey, { elements: cloneSnapshotElements(elements), resultKey });
+  }
+
+  async coalesceVerifiedBasis(
+    verifiedBasis: object,
+    basisCacheKey: string,
+    compute: () => Promise<VerifiedBasisOutcome>,
+  ): Promise<VerifiedBasisOutcome> {
+    let pendingMap = sharedVerifiedBasisInFlight.get(verifiedBasis);
+    if (!pendingMap) {
+      pendingMap = new Map();
+      sharedVerifiedBasisInFlight.set(verifiedBasis, pendingMap);
+    }
+    const existing = pendingMap.get(basisCacheKey);
+    if (existing) {
+      const outcome = await existing;
+      return { ...outcome, elements: cloneSnapshotElements(outcome.elements) };
+    }
+    const promise = compute().finally(() => {
+      if (pendingMap.get(basisCacheKey) === promise) {
+        pendingMap.delete(basisCacheKey);
+      }
+    });
+    pendingMap.set(basisCacheKey, promise);
+    const outcome = await promise;
+    return { ...outcome, elements: cloneSnapshotElements(outcome.elements) };
+  }
+
+  setFastVerify(fastVerifyKey: string, cacheKey: string, basisKey: string, typeDeps: FastVerifyTypeDependency[]): void {
+    this.fastVerifyCache.set(fastVerifyKey, { cacheKey, basisKey, typeDeps });
+  }
+
+  async verifyFastPath(
+    fastVerifyKey: string,
+    loadTypeProfile: (dep: FastVerifyTypeDependency) => Promise<StructureDefinition | null>,
+    resolveTypeOutcome: (
+      profile: StructureDefinition,
+      recursionKey: string,
+    ) => Promise<{ resultKey?: string; basisVerified: boolean }>,
+    getSnapshot: (cacheKey: string) => ElementDefinition[] | undefined,
+  ): Promise<{ elements: ElementDefinition[]; basisKey: string; typeDepsBasisVerified: boolean } | undefined> {
+    const entry = this.fastVerifyCache.get(fastVerifyKey);
+    if (!entry) return undefined;
+    let typeDepsBasisVerified = true;
+    for (const dep of entry.typeDeps) {
+      try {
+        const profile = await loadTypeProfile(dep);
+        if (dep.expectedKey === null) {
+          if (profile !== null) return undefined;
+          typeDepsBasisVerified = false;
+          continue;
+        }
+        if (!profile) return undefined;
+        const outcome = await resolveTypeOutcome(profile, dep.recursionKey);
+        if (outcome.resultKey !== dep.expectedKey) return undefined;
+        if (!outcome.basisVerified) typeDepsBasisVerified = false;
+      } catch (error: unknown) {
+        if (error instanceof ProfileReferenceUnavailableError) throw error;
+        return undefined;
+      }
+    }
+    const cachedSnapshot = getSnapshot(entry.cacheKey);
+    if (!cachedSnapshot) {
+      this.fastVerifyCache.delete(fastVerifyKey);
+      return undefined;
+    }
+    return { elements: cachedSnapshot, basisKey: entry.basisKey, typeDepsBasisVerified };
+  }
+
+  clear(): void {
+    this.fastVerifyCache.clear();
+    const basis = activeVerifiedBasis();
+    if (basis) {
+      sharedVerifiedBasisCache.delete(basis);
+      sharedVerifiedBasisInFlight.delete(basis);
+    }
+  }
+}
+
+export function activeVerifiedBasis(): object | undefined {
+  return capturedValidationDependencyBasis() ?? currentPreparedPackageBasis();
+}
+
+export function isBasisVerifiedProfile(profile: StructureDefinition): boolean {
+  if (capturedValidationDependencyBasis()) return true;
+  const preparedBasis = currentPreparedPackageBasis();
+  return preparedBasis !== undefined && preparedProfileBasis(profile) === preparedBasis;
+}
+
+export function profileKeyOf(profile: StructureDefinition): string | undefined {
+  return preparedProfileDefinitionKey(profile) ?? profileDefinitionMetadataKey(profile);
+}
+
+export function freezeDefiner(source: ProfileReferenceSource): ProfileReferenceSource {
+  const copied: ProfileReferenceSource = { url: source.url, version: source.version };
+  copyProfilePackageProvenance(source, copied);
+  return Object.freeze(copied);
 }

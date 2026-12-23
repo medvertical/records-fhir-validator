@@ -1,28 +1,3 @@
-/**
- * Fix Patch Applier (D-1 phase 1)
- *
- * Takes a resolved `FixPatch` (one that has already been run through
- * `resolvePatch()` so the `{{key}}` templates are expanded) and applies
- * it to a deep-cloned copy of a FHIR resource.
- *
- * Supported path syntax:
- *   - dot paths:           `Patient.gender`
- *   - array indexing:      `Patient.identifier[0].system`
- *   - resource-type prefix optional: `Patient.gender` and `gender` both work
- *
- * Not supported (intentionally — these need full FHIRPath, which is
- * what the validator engine itself uses):
- *   - choice-type collapsing (`Observation.value` instead of
- *     `valueQuantity`)
- *   - filters (`Patient.identifier.where(use='official').system`)
- *   - traversal across references
- *
- * The applier is a *patch executor*, not a fixer that infers the right
- * value. Callers are expected to supply a concrete `value` in the patch.
- * Patches whose `value` still contains `{{...}}` placeholders are
- * rejected (they came out of `resolvePatch()` unresolved).
- */
-
 import type { FixPatch } from '@records-fhir/validation-types/fix-suggestions';
 
 export interface FixApplyResult {
@@ -52,6 +27,9 @@ const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
  * if it matches the resource's `resourceType`. This lets patches use
  * either `Patient.gender` or `gender` and behave the same.
  */
+const MAX_PATCH_ARRAY_INDEX = 10_000;
+const PROSE_PLACEHOLDER_RE = /^\([^)]+\)$/;
+
 function parsePath(path: string, resourceType?: string): PathSegment[] | null {
   if (!path) return null;
   const raw = path.split('.').map(s => s.trim()).filter(Boolean);
@@ -66,7 +44,11 @@ function parsePath(path: string, resourceType?: string): PathSegment[] | null {
     if (!match) return null;
     const segment: PathSegment = { key: match[1] };
     if (UNSAFE_OBJECT_KEYS.has(segment.key)) return null;
-    if (match[2] !== undefined) segment.index = Number(match[2]);
+    if (match[2] !== undefined) {
+      const idx = Number(match[2]);
+      if (!Number.isSafeInteger(idx) || idx < 0 || idx > MAX_PATCH_ARRAY_INDEX) return null;
+      segment.index = idx;
+    }
     segments.push(segment);
   }
   return segments;
@@ -110,6 +92,7 @@ function walkToParent(
 
     if (seg.index !== undefined) {
       if (!Array.isArray(next)) return null;
+      if (seg.index > next.length) return null;
       let entry = next[seg.index];
       if (entry === undefined) {
         if (!createMissing) return null;
@@ -150,7 +133,7 @@ function coerceValue(raw: string | undefined): unknown {
   if (trimmed === 'true') return true;
   if (trimmed === 'false') return false;
   if (trimmed === 'null') return null;
-  if (/^-?\d+(\.\d+)?$/.test(trimmed)) return Number(trimmed);
+  if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(trimmed)) return Number(trimmed);
   return raw;
 }
 
@@ -175,6 +158,9 @@ export function applyFixPatch(
   }
   if (patch.value !== undefined && /\{\{\w+\}\}/.test(patch.value)) {
     return { applied: false, resource, reason: 'Patch value still contains unresolved {{templates}}' };
+  }
+  if (patch.value !== undefined && PROSE_PLACEHOLDER_RE.test(patch.value.trim())) {
+    return { applied: false, resource, reason: 'Patch value is a human-readable placeholder rather than concrete FHIR data' };
   }
 
   const resourceType = typeof resource.resourceType === 'string' ? resource.resourceType : undefined;
@@ -205,6 +191,9 @@ export function applyFixPatch(
         if (!Array.isArray(arr)) {
           return { applied: false, resource, reason: `Path target is not an array: ${patch.path}` };
         }
+        if (finalSeg.index > arr.length) {
+          return { applied: false, resource, reason: `Array index out of bounds (sparse arrays not allowed): ${patch.path}` };
+        }
         arr[finalSeg.index] = value;
         parent[finalSeg.key] = arr;
       } else {
@@ -223,7 +212,7 @@ export function applyFixPatch(
         }
         arr[finalSeg.index] = value;
       } else {
-        if (!(finalSeg.key in parent)) {
+        if (!Object.hasOwn(parent, finalSeg.key)) {
           return { applied: false, resource, reason: `Cannot replace missing field: ${patch.path}` };
         }
         parent[finalSeg.key] = value;
@@ -252,3 +241,18 @@ export function applyFixPatch(
 
   return { applied: false, resource, reason: `Unknown patch action: ${String(patch.action)}` };
 }
+
+/**
+ * Validation Fix Suggestions
+ *
+ * Re-exports from the canonical shared catalog.
+ * The full catalog lives in shared/fix-suggestions.ts to avoid duplication
+ * between the server and client.
+ */
+
+export {
+    type FixSuggestion,
+    FixSuggestions,
+    getFixSuggestion,
+    formatFixSuggestion,
+} from '@records-fhir/validation-types/fix-suggestions';

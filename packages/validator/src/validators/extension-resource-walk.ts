@@ -1,14 +1,24 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
-import type { ExtensionUsageSite, ExtensionVersionRestriction, NormalizedExtensionContext } from './extension-context-matching.js';
-import type { ExtensionValidationContext } from './extension-types.js';
-import { ProfileReferenceUnavailableError, profileReferenceUnavailableIssue } from '../core/profile-reference-authority.js';
-import { KNOWN_FHIR_RESOURCE_TYPES } from '../reference/reference-resource-types.js';
-import type { StructureDefinition } from '../core/structure-definition-types.js';
-import { isFhirResource, isRecord, resourceTypeOf } from '../core/fhir-resource.js';
+import { getValidationTargets, type ValidationTarget } from '../business-rules/element-validation-targets.js';
+import type { BoundedLruCache } from '../cache/bounded-lru-cache.js';
+import { resolveFhirSegmentValue } from '../core/fhir-primitive-sidecar.js';
+import { isPreparedProfileDefinition } from '../core/prepared-profile-definitions.js';
+import { isFhirResource, isRecord, resourceTypeOf } from '../core/profile-loader-utils.js';
+import { ProfileReferenceUnavailableError, profileReferenceUnavailableIssue } from '../core/profile-reference-package-inventory.js';
+import { getOrCreateSharedSnapshotGenerator, type SnapshotGenerator } from '../core/snapshot-generator.js';
+import type { ProfileReferenceSource, StructureDefinitionLoader } from '../core/structure-definition-loader.js';
+import type { ElementDefinition, StructureDefinition } from '../core/structure-definition-types.js';
 import { createValidationIssue } from '../issues/index.js';
-import { unprofiledResourceDefinition } from './extension-embedded-resource-scope.js';
+import { logger } from '../logger.js';
+import { copyProfilePackageProvenance } from '../package/canonical-pin-context.js';
+import { KNOWN_FHIR_RESOURCE_TYPES } from '../reference/reference-resource-types.js';
+import { profileCanonicalMetadata, validationFailureMetadata } from '../utils/sensitive-logging-metadata.js';
+import { createSliceDefinitionMatcher } from './constraint-slice-targets.js';
+import type { ExtensionUsageSite, ExtensionVersionRestriction, NormalizedExtensionContext } from './extension-context-matching.js';
+import { filterDefinitionsForFhirVersion, unprofiledResourceDefinition } from './extension-group-resolver.js';
+import { definitionReferencingProfile, extensionDefinitionCacheKey, extractSubExtensionDefinitions, loadExtensionProfile, normalizeExtensionUrlForMatching, rethrowUnavailableProfile, validateExtensionInstanceRules, type ExtensionInstanceRuleDependencies, type ExtensionProfileCache } from './extension-profile-validation.js';
 import { isAbsoluteExtensionUrl } from './extension-structure-rules.js';
-import { validateUniversalExtensionRules } from './extension-universal-rules.js';
+import { validateUniversalExtensionRules, type ExtensionDefinition, type ExtensionValidationContext } from './extension-universal-rules.js';
 import type { FhirReleaseFamily } from './version-specific-use.js';
 
 export interface ExtensionResourceWalkOptions {
@@ -315,4 +325,452 @@ function undeterminedEmbeddedScope(
     rootResource: parent.context.rootResource ?? parent.context.resource, profileUrl: profileSD.url },
     options: { maxNestedExtensionDepth: parent.options.maxNestedExtensionDepth,
       resolveExtensionUrl: async () => 'undetermined', getDeclaredContexts: async () => null } };
+}
+
+/** Frozen prepared definitions never mutate, so sub-extension extraction is keyed by object identity. */
+const preparedSubDefinitions = new WeakMap<StructureDefinition, Map<string, ExtensionDefinition>>();
+
+/**
+ * Load and cache the nested definitions owned by one extension profile;
+ * undefined when the profile itself cannot be loaded.
+ */
+export async function getSubExtensionDefinitions(
+  parentProfileUrl: string,
+  fhirVersion: 'R4' | 'R5' | 'R6',
+  sdLoader: StructureDefinitionLoader,
+  cache: ExtensionProfileCache<Map<string, ExtensionDefinition>>,
+  referencingProfile?: ProfileReferenceSource | null,
+  snapshotGenerator?: SnapshotGenerator,
+  preloadedDefinition?: StructureDefinition | null,
+): Promise<Map<string, ExtensionDefinition> | undefined> {
+  let parentSD: StructureDefinition | null = null;
+  if (preloadedDefinition !== undefined) {
+    parentSD = preloadedDefinition;
+  } else {
+    try {
+      parentSD = await loadExtensionProfile(sdLoader, parentProfileUrl, referencingProfile, fhirVersion);
+    } catch (error: unknown) {
+      rethrowUnavailableProfile(error);
+      logger.warn('[ExtensionValidator] Failed to load parent extension profile', {
+        ...profileCanonicalMetadata(parentProfileUrl),
+        ...validationFailureMetadata(error),
+      });
+    }
+  }
+
+  if (!parentSD) return undefined;
+  const suppliedSnapshot = Boolean(parentSD.snapshot?.element?.length);
+  if (suppliedSnapshot) {
+    const immutable = isPreparedProfileDefinition(parentSD) && Object.isFrozen(parentSD);
+    if (immutable) {
+      const cached = preparedSubDefinitions.get(parentSD);
+      if (cached) return cached;
+    }
+    const result = extractSubExtensionDefinitions(parentSD);
+    if (immutable) preparedSubDefinitions.set(parentSD, result);
+    logger.debug('[ExtensionValidator] Extracted sub-extension definitions', {
+      ...profileCanonicalMetadata(parentProfileUrl),
+      definitionCount: result.size,
+    });
+    return result;
+  }
+
+  let derivedKey: string | undefined;
+  if (parentSD.differential?.element?.length) {
+    const cacheKey = extensionDefinitionCacheKey(parentSD, fhirVersion);
+    const generator = snapshotGenerator ?? getOrCreateSharedSnapshotGenerator(sdLoader);
+    const { elements, resultKey, ownerKey } = await generator.generateSnapshotWithKey(parentSD, { fhirVersion });
+    derivedKey = resultKey ? `${cacheKey}|${ownerKey}|${resultKey}` : undefined;
+    const cachedDerived = derivedKey ? cache.get(derivedKey) : undefined;
+    if (cachedDerived) return cachedDerived;
+    const materialized = { ...parentSD, snapshot: { element: elements } };
+    copyProfilePackageProvenance(parentSD, materialized);
+    parentSD = materialized;
+  }
+  const result = extractSubExtensionDefinitions(parentSD);
+  if (derivedKey) cache.set(derivedKey, result);
+  logger.debug('[ExtensionValidator] Extracted sub-extension definitions', {
+    ...profileCanonicalMetadata(parentProfileUrl),
+    definitionCount: result.size,
+  });
+  return result;
+}
+
+export function checkExtensionPathCardinality(
+  elementPath: string,
+  definitionsByUrl: Map<string, ExtensionDefinition>,
+  counts: Map<string, number>,
+  profileUrl: string,
+  resourceType = 'Unknown',
+): ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+
+  for (const [url, def] of definitionsByUrl.entries()) {
+    const count = counts.get(url) ?? 0;
+
+    if (def.min > 0 && count < def.min) {
+      issues.push(createValidationIssue({
+        code: 'profile-extension-min-cardinality',
+        path: elementPath,
+        resourceType,
+        profile: profileUrl,
+        messageParams: { url, found: count, min: def.min },
+        target: {
+          path: elementPath,
+          elementId: elementPath,
+          extensionUrl: url,
+        },
+      }));
+    }
+
+    if (def.max !== '*') {
+      const maxNum = parseInt(def.max, 10);
+      if (!Number.isNaN(maxNum) && count > maxNum) {
+        issues.push(createValidationIssue({
+          code: 'profile-extension-max-cardinality',
+          path: elementPath,
+          resourceType,
+          profile: profileUrl,
+          messageParams: { url, found: count, max: def.max },
+          target: {
+            path: elementPath,
+            elementId: elementPath,
+            extensionUrl: url,
+          },
+        }));
+      }
+    }
+  }
+
+  return issues;
+}
+
+/**
+ * Multiple slices on the same extension path may share one canonical extension
+ * URL (for example ISO 3166 vs. Anlage 8 codedString country extensions). Sum
+ * their bounds for aggregate URL cardinality checks so sibling slices do not
+ * trip a single slice's `max: 1` limit.
+ */
+export function mergeSameUrlExtensionCardinality(definitions: readonly ExtensionDefinition[]): ExtensionDefinition {
+  if (definitions.length === 1) return definitions[0];
+  let min = 0;
+  let maxSum: number | '*' = 0;
+  for (const def of definitions) {
+    min += def.min;
+    if (maxSum === '*') continue;
+    if (def.max === '*') {
+      maxSum = '*';
+      continue;
+    }
+    const parsed = parseInt(def.max, 10);
+    maxSum = Number.isNaN(parsed) ? '*' : maxSum + parsed;
+  }
+  return {
+    ...definitions[0],
+    min,
+    max: maxSum === '*' ? '*' : String(maxSum),
+  };
+}
+
+/**
+ * A relative url inside an extension can only name one of that extension's
+ * own sub-extensions; the reference validator rejects any other, also under
+ * an extension that defines none. Absolute urls name extensions of their own
+ * and are checked as such.
+ */
+export function undefinedSubExtensionIssues(
+  extension: Record<string, unknown>,
+  definedUrls: ReadonlySet<string>,
+  profileUrl: string,
+  extensionPath: string,
+  resourceType: string,
+): ValidationIssue[] {
+  if (!Array.isArray(extension.extension)) return [];
+  return extension.extension.flatMap(nested => {
+    const url = isRecord(nested) && typeof nested.url === 'string' ? nested.url : undefined;
+    if (!url || isAbsoluteExtensionUrl(url) || definedUrls.has(normalizeExtensionUrlForMatching(url))) return [];
+    return [createValidationIssue({
+      code: 'profile-extension-subextension-invalid',
+      path: `${extensionPath}.extension[url='${url}']`,
+      resourceType,
+      profile: profileUrl,
+      customMessage: `Sub-extension url '${url}' is not defined by the Extension ${profileUrl}`,
+      details: { url, extension: profileUrl, definedSubExtensions: [...definedUrls] },
+    })];
+  });
+}
+
+export interface ExtensionInstanceValidationDependencies extends ExtensionInstanceRuleDependencies {
+  maxNestedExtensionDepth: number;
+  subExtensionDefinitionsCache: BoundedLruCache<string, Map<string, ExtensionDefinition>>;
+}
+
+interface ExtensionInstanceValidationInput {
+  context: ExtensionValidationContext;
+  definition: ExtensionDefinition | undefined;
+  depth?: number;
+  elementPath: string;
+  extensionType: 'extension' | 'modifierExtension';
+  extensionValue: unknown;
+  skipUniversalChecks?: boolean;
+}
+
+export async function validateExtensionInstance(
+  dependencies: ExtensionInstanceValidationDependencies,
+  input: ExtensionInstanceValidationInput,
+): Promise<ValidationIssue[]> {
+  const issues: ValidationIssue[] = [];
+  const resourceType = resourceTypeOf(input.context.resource, 'Unknown');
+  const extension = isRecord(input.extensionValue) ? input.extensionValue : null;
+  const url = typeof extension?.url === 'string' ? extension.url : undefined;
+  const extensionPath = `${input.elementPath}[url='${url ?? 'unknown'}']`;
+  if (!extension || !url) {
+    if (!input.skipUniversalChecks) {
+      issues.push(createValidationIssue({
+        code: 'profile-extension-url-missing',
+        path: input.elementPath,
+        resourceType,
+        messageParams: { extensionType: input.extensionType },
+      }));
+    }
+    return issues;
+  }
+  issues.push(...await validateExtensionInstanceRules(
+    dependencies,
+    {
+      context: input.context,
+      definition: input.definition,
+      extension,
+      extensionPath,
+      extensionType: input.extensionType,
+      skipUniversalChecks: input.skipUniversalChecks ?? false,
+      url,
+    },
+  ));
+  issues.push(...await validateNestedExtensions(
+    dependencies,
+    extension,
+    input.definition,
+    extensionPath,
+    input.context,
+    input.depth ?? 0,
+    input.skipUniversalChecks ?? false,
+  ));
+  return issues;
+}
+
+/**
+ * Holds an extension the resource's profile does not slice to its own
+ * definition below the top level, as the reference validator does whatever
+ * profile the resource declares: each sub-extension against the slice of its
+ * url, value type included, and the slices' cardinality. The universal rules
+ * the resource walk already applied are not repeated.
+ */
+export function validateOwnSubExtensions(
+  dependencies: ExtensionInstanceValidationDependencies,
+  extension: Record<string, unknown>,
+  profileUrl: string,
+  extensionPath: string,
+  context: ExtensionValidationContext,
+  referencingProfile: ProfileReferenceSource | null = context.profileSD,
+  preloadedDefinition?: StructureDefinition | null,
+): Promise<ValidationIssue[]> {
+  const definition: ExtensionDefinition = { url: profileUrl, path: 'Extension', min: 0, max: '*', profileUrl };
+  return validateNestedExtensions(
+    dependencies, extension, definition, extensionPath, context, 0, true, referencingProfile, preloadedDefinition,
+  );
+}
+
+async function validateNestedExtensions(
+  dependencies: ExtensionInstanceValidationDependencies,
+  extension: Record<string, unknown>,
+  definition: ExtensionDefinition | undefined,
+  extensionPath: string,
+  context: ExtensionValidationContext,
+  depth: number,
+  skipUniversalChecks = false,
+  referencingProfile?: ProfileReferenceSource | null,
+  preloadedDefinition?: StructureDefinition | null,
+): Promise<ValidationIssue[]> {
+  if (extension.extension !== undefined && !Array.isArray(extension.extension)) return [];
+  const nestedExtensions = Array.isArray(extension.extension) ? extension.extension : [];
+  const resourceType = resourceTypeOf(context.resource, 'Unknown');
+  if (nestedExtensions.length > 0 && depth >= dependencies.maxNestedExtensionDepth) {
+    return [createValidationIssue({
+      code: 'profile-extension-max-depth',
+      path: extensionPath,
+      resourceType,
+      messageParams: {
+        url: extension.url,
+        maxDepth: dependencies.maxNestedExtensionDepth,
+      },
+    })];
+  }
+  const issues: ValidationIssue[] = [];
+  let definitions: Map<string, ExtensionDefinition> | undefined;
+  try {
+  definitions = definition?.profileUrl
+    ? await getSubExtensionDefinitions(
+      definition.profileUrl,
+      context.fhirVersion,
+      dependencies.sdLoader,
+      dependencies.subExtensionDefinitionsCache,
+      referencingProfile === undefined ? definitionReferencingProfile(definition, context.profileSD) : referencingProfile,
+      dependencies.snapshotGenerator,
+      preloadedDefinition,
+    )
+    : undefined;
+  } catch (error: unknown) {
+    if (!(error instanceof ProfileReferenceUnavailableError)) throw error;
+    issues.push(profileReferenceUnavailableIssue(error, extensionPath));
+  }
+  const compatible = filterDefinitionsForFhirVersion(
+    definitions ?? new Map<string, ExtensionDefinition>(),
+    context.fhirVersion,
+  );
+  const nestedCounts = new Map<string, number>();
+  for (const nestedValue of nestedExtensions) {
+    const nested = isRecord(nestedValue) ? nestedValue : null;
+    const nestedUrl = typeof nested?.url === 'string' ? nested.url : undefined;
+    const normalizedUrl = nestedUrl
+      ? normalizeExtensionUrlForMatching(nestedUrl)
+      : undefined;
+    if (normalizedUrl) {
+      nestedCounts.set(normalizedUrl, (nestedCounts.get(normalizedUrl) ?? 0) + 1);
+    }
+    issues.push(...await validateExtensionInstance(dependencies, {
+      context,
+      definition: normalizedUrl ? compatible.get(normalizedUrl) : undefined,
+      depth: depth + 1,
+      elementPath: `${extensionPath}.extension`,
+      extensionType: 'extension',
+      extensionValue: nestedValue,
+      skipUniversalChecks,
+    }));
+  }
+  if (definition?.profileUrl && definitions) {
+    issues.push(...undefinedSubExtensionIssues(
+      extension,
+      new Set(compatible.keys()),
+      definition.profileUrl,
+      extensionPath,
+      resourceType,
+    ));
+  }
+  if (compatible.size > 0) {
+    issues.push(...checkExtensionPathCardinality(
+      `${extensionPath}.extension`,
+      compatible,
+      nestedCounts,
+      definition?.profileUrl ?? context.profileUrl,
+      resourceType,
+    ));
+  }
+  return issues;
+}
+
+/**
+ * Slice ancestors ABOVE the extension element itself. A definition whose id
+ * is `Task.input:AttachmentsNeeded.extension:paLineNumber` is only binding
+ * for `Task.input` repeats that belong to the AttachmentsNeeded slice, so
+ * its min/max must never be enforced against sibling slices' repeats.
+ */
+export function getParentSliceAncestors(
+  definition: ExtensionDefinition,
+  elements: ElementDefinition[],
+): ElementDefinition[] {
+  const elementId = definition.elementId;
+  if (!elementId) return [];
+  return elements.filter(candidate =>
+    Boolean(candidate.sliceName) &&
+    typeof candidate.id === 'string' &&
+    candidate.id !== elementId &&
+    elementId.startsWith(`${candidate.id}.`),
+  );
+}
+
+interface SliceScopedCardinalityInput {
+  elementPath: string;
+  definitions: Array<[string, ExtensionDefinition]>;
+  elements: ElementDefinition[];
+  resource: unknown;
+  profileUrl: string;
+}
+
+/**
+ * Enforce extension cardinality for definitions that live under a parent
+ * slice, counting only within parent repeats that match every ancestor
+ * slice's discriminators.
+ */
+export function checkSliceScopedExtensionCardinality(
+  input: SliceScopedCardinalityInput,
+): ValidationIssue[] {
+  const { elementPath, definitions, elements, resource, profileUrl } = input;
+  const lastDot = elementPath.lastIndexOf('.');
+  if (definitions.length === 0 || lastDot <= 0) return [];
+
+  const parentPath = elementPath.slice(0, lastDot);
+  const leafKey = elementPath.slice(lastDot + 1);
+  const parentTargets = getValidationTargets(resource, parentPath);
+  const matchesSlice = createSliceDefinitionMatcher(elements);
+  const issues: ValidationIssue[] = [];
+
+  const grouped = new Map<string, { url: string; ancestors: ElementDefinition[]; defs: ExtensionDefinition[] }>();
+  for (const [url, definition] of definitions) {
+    const ancestors = getParentSliceAncestors(definition, elements);
+    const scopeKey = `${url}|${ancestors.map(a => a.id ?? '').join('>')}`;
+    const bucket = grouped.get(scopeKey) ?? { url, ancestors, defs: [] };
+    bucket.defs.push(definition);
+    grouped.set(scopeKey, bucket);
+  }
+
+  for (const { url, ancestors, defs } of grouped.values()) {
+    const merged = mergeSameUrlExtensionCardinality(defs);
+    for (const parentTarget of parentTargets) {
+      if (!isRecord(parentTarget.value)) continue;
+      if (!parentTargetMatchesAncestors(parentTarget, ancestors, matchesSlice, resource)) continue;
+
+      const count = countExtensionsWithUrl(parentTarget.value, leafKey, url);
+      issues.push(...checkExtensionPathCardinality(
+        elementPath,
+        new Map([[url, merged]]),
+        new Map([[url, count]]),
+        profileUrl,
+        resourceTypeOf(resource, 'Unknown'),
+      ));
+    }
+  }
+
+  return issues;
+}
+
+function countExtensionsWithUrl(parentValue: Record<string, unknown>, leafKey: string, url: string): number {
+  const extensions = coerceToArray(resolveFhirSegmentValue(parentValue, leafKey));
+  return extensions.filter(extension =>
+    isRecord(extension) &&
+    typeof extension.url === 'string' &&
+    normalizeExtensionUrlForMatching(extension.url) === url,
+  ).length;
+}
+
+function parentTargetMatchesAncestors(
+  parentTarget: ValidationTarget,
+  ancestors: ElementDefinition[],
+  matchesSlice: ReturnType<typeof createSliceDefinitionMatcher>,
+  resource: unknown,
+): boolean {
+  return ancestors.every(slice => {
+    const ancestorTargets = getValidationTargets(resource, slice.path).filter(candidate =>
+      parentTarget.fullPath === candidate.fullPath ||
+      parentTarget.fullPath.startsWith(`${candidate.fullPath}.`),
+    );
+    return ancestorTargets.some(target =>
+      matchesSlice(target.value, slice, { resource, target }),
+    );
+  });
+}
+
+function coerceToArray(value: unknown): unknown[] {
+  if (value === undefined || value === null) return [];
+  return Array.isArray(value) ? value : [value];
 }

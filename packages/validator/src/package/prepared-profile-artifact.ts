@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
 import { compileProfileRules, type PreparedProfileRules } from '../core/prepared-profile-rules.js';
 import type { StructureDefinition } from '../core/structure-definition-types.js';
-import { readStablePackageFile, packageFileSignature } from './package-file-read-authority.js';
+import { packageFileSignature, readStablePackageFile } from './package-profile-patterns.js';
 
 const ARTIFACT = '.records-prepared-profiles.json';
 const KEY = '.records-profile-preparation-key';

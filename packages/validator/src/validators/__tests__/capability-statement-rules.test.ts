@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { validateCapabilityStatementSearchParams } from '../capability-statement-rules';
+import { validateCapabilityStatementSearchParams } from '../search-parameter-validator';
 
 const packageDirectories = vi.hoisted(() => ({ calls: 0 }));
 vi.mock('../valueset-package-resource-access.js', async importOriginal => {

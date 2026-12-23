@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-
 import type { StructureDefinition } from '../../core/structure-definition-types';
 import { ConstraintValidator } from '../constraint-validator';
-import type { FHIRPathTerminologyResolver } from '../fhirpath-async-terminology';
+import type { FHIRPathTerminologyResolver } from '../fhirpath-functions';
 import { SDFHIRPathExecutor } from '../sd-fhirpath-executor';
 
 const sdFHIRPathExecutor = new SDFHIRPathExecutor();

@@ -1,10 +1,4 @@
-/**
- * Structural Validation Codes
- * 
- * Codes for structural validation (JSON, cardinality, types).
- */
-
-import type { ValidationCodeMetadata } from './validation-code-types.js';
+import type { ValidationCodeMetadata } from './profile-codes.js';
 
 export const StructuralCodes = {
     'structural-required-element-missing': {

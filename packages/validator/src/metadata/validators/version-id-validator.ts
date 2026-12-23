@@ -1,14 +1,8 @@
-/**
- * Version ID Validator
- * 
- * Validates meta.versionId field format and consistency.
- * Refactored to use createValidationIssue factory for consistent issue creation.
- */
-
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../../issues/index.js';
 import { logger } from '../../logger.js';
-import { validationFailureMetadata } from '../../utils/validation-execution-failure.js';
+import { describeActualValueType } from '../profile-validators.js';
+import { validationFailureMetadata } from '../../utils/sensitive-logging-metadata.js';
 
 const PATH = 'meta.versionId';
 
@@ -25,13 +19,14 @@ export class VersionIdValidator {
     try {
       // Check if versionId is a string
       if (typeof versionId !== 'string') {
+        const actualType = describeActualValueType(versionId);
         issues.push(createValidationIssue({
           code: 'metadata-version-id-invalid-type',
           path: PATH,
           resourceType,
           profile: profileUrl,
-          messageParams: { value: versionId },
-          details: { actualValue: versionId, expectedType: 'string' },
+          messageParams: { value: actualType },
+          details: { actualType, expectedType: 'string' },
         }));
         return issues;
       }
@@ -55,9 +50,8 @@ export class VersionIdValidator {
           path: PATH,
           resourceType,
           profile: profileUrl,
-          messageParams: { value: versionId },
+          messageParams: { value: `<invalid versionId (${versionId.length} chars)>` },
           details: {
-            actualValue: versionId,
             actualLength: versionId.length,
             maxLength: 64
           },

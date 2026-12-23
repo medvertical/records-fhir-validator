@@ -1,28 +1,10 @@
-/**
- * Reference Type Extractor
- * 
- * Utility for extracting resource types from FHIR reference strings.
- * Handles various reference formats including relative, absolute, canonical, and contained references.
- * 
- * Task 6.1: Add resource type extraction from reference strings
- */
-
-import {
-  CANONICAL_PATTERNS,
-  KNOWN_FHIR_RESOURCE_TYPES,
-  getKnownFhirResourceTypes,
-  isFhirVersionPathSegment,
-} from './reference-resource-types.js';
-import type {
-  ReferenceParseResult,
-  ReferenceTypeExtractionOptions,
-} from './reference-type-extractor-types.js';
-import { isOtherSchemeAbsoluteUri, parseAbsoluteReference, parseCanonicalReference } from './reference-url-parser.js';
+import type { ReferenceCircuitBreaker } from './reference-circuit-breaker.js';
+import { CANONICAL_PATTERNS, getKnownFhirResourceTypes, isFhirVersionPathSegment, isOtherSchemeAbsoluteUri, KNOWN_FHIR_RESOURCE_TYPES, parseAbsoluteReference, parseCanonicalReference, type ReferenceParseResult, type ReferenceTypeExtractionOptions } from './reference-resource-types.js';
 
 export type {
   ReferenceParseResult,
   ReferenceTypeExtractionOptions,
-} from './reference-type-extractor-types.js';
+} from './reference-resource-types.js';
 
 // ============================================================================
 // Types
@@ -347,3 +329,429 @@ export function getKnownResourceTypes(): string[] {
 // ============================================================================
 
 export { defaultExtractor as referenceTypeExtractor };
+
+interface ReferenceProbeUrlConfig {
+  baseUrl: string;
+  allowExternalAbsoluteReferences: boolean;
+  allowSameOriginAbsoluteReferences: boolean;
+}
+
+export function asSummaryUrl(url: string): string {
+  const separator = url.includes('?') ? '&' : '?';
+  return `${url}${separator}_summary=count`;
+}
+
+export function extractUrlHost(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return null;
+  }
+}
+
+export function isSameOriginUrl(referenceUrl: string, baseUrl: string): boolean {
+  try {
+    return new URL(referenceUrl).origin === new URL(baseUrl).origin;
+  } catch {
+    return false;
+  }
+}
+
+function parseHttpUrl(rawUrl: string): URL | null {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function hasUnsafeRelativeSegment(reference: string): boolean {
+  if (reference.includes('\\')) return true;
+  const pathPart = reference.split(/[?#]/, 1)[0] ?? '';
+  for (const segment of pathPart.split('/')) {
+    if (segment === '.' || segment === '..') return true;
+    try {
+      const decoded = decodeURIComponent(segment);
+      if (decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\')) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function buildReferenceProbeUrl(
+  reference: string,
+  parseResult: ReferenceParseResult,
+  config: ReferenceProbeUrlConfig
+): string | null {
+  if (parseResult.referenceType === 'absolute') {
+    const parsed = parseHttpUrl(reference);
+    if (!parsed) return null;
+    if (config.allowExternalAbsoluteReferences) {
+      return parsed.href;
+    }
+    if (
+      config.allowSameOriginAbsoluteReferences
+      && config.baseUrl
+      && isSameOriginUrl(parsed.href, config.baseUrl)
+    ) {
+      return parsed.href;
+    }
+    return null;
+  }
+
+  if (parseResult.referenceType === 'relative' && config.baseUrl) {
+    if (hasUnsafeRelativeSegment(reference)) return null;
+    const base = parseHttpUrl(config.baseUrl.endsWith('/') ? config.baseUrl : `${config.baseUrl}/`);
+    if (!base) return null;
+    const cleanRef = reference.startsWith('/') ? reference.slice(1) : reference;
+    try {
+      const resolved = new URL(cleanRef, base);
+      if (resolved.origin !== base.origin || !resolved.pathname.startsWith(base.pathname)) {
+        return null;
+      }
+      return resolved.href;
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
+
+export interface BatchCheckConfig {
+  /** Maximum concurrent requests (default: 5) */
+  maxConcurrent?: number;
+  /** Timeout per request in milliseconds (default: 5000) */
+  timeoutMs?: number;
+  /** Base URL for FHIR server */
+  baseUrl?: string;
+  /** Whether to use caching (default: true) */
+  enableCache?: boolean;
+  /** Cache TTL in milliseconds (default: 300000 = 5 minutes) */
+  cacheTtlMs?: number;
+  /** Custom headers for requests */
+  headers?: Record<string, string>;
+  /** Whether to follow redirects (default: false to prevent cross-origin SSRF bypass) */
+  followRedirects?: boolean;
+  /** Whether absolute references may call arbitrary external hosts (default: false). */
+  allowExternalAbsoluteReferences?: boolean;
+  /** Whether absolute references may call the configured FHIR server origin (default: true). */
+  allowSameOriginAbsoluteReferences?: boolean;
+}
+
+export type ResolvedBatchCheckConfig = Required<BatchCheckConfig>;
+
+export interface ReferenceHttpResponse {
+  status: number;
+}
+
+export interface ReferenceHttpClient {
+  head(url: string): Promise<ReferenceHttpResponse>;
+  get(url: string): Promise<ReferenceHttpResponse>;
+}
+
+export function normalizeReferenceMaxConcurrent(value: number | undefined, fallback = 10): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 1
+    ? Math.trunc(value)
+    : fallback;
+}
+
+export function resolveBatchCheckConfig(config?: Partial<BatchCheckConfig>): ResolvedBatchCheckConfig {
+  return {
+    maxConcurrent: normalizeReferenceMaxConcurrent(config?.maxConcurrent, 10),
+    timeoutMs: typeof config?.timeoutMs === 'number' && Number.isFinite(config.timeoutMs) && config.timeoutMs > 0
+      ? config.timeoutMs
+      : 3000,
+    baseUrl: config?.baseUrl || '',
+    enableCache: config?.enableCache !== undefined ? config.enableCache : true,
+    cacheTtlMs: typeof config?.cacheTtlMs === 'number' && Number.isFinite(config.cacheTtlMs) && config.cacheTtlMs >= 0
+      ? config.cacheTtlMs
+      : 900000,
+    headers: config?.headers || {
+      'Accept': 'application/fhir+json',
+    },
+    followRedirects: config?.followRedirects ?? false,
+    allowExternalAbsoluteReferences: config?.allowExternalAbsoluteReferences ?? false,
+    allowSameOriginAbsoluteReferences: config?.allowSameOriginAbsoluteReferences ?? true,
+  };
+}
+
+function normalizeFetchFailure(error: unknown): unknown {
+  if (!error || typeof error !== 'object') return error;
+  const err = error as { name?: unknown; code?: unknown; cause?: { code?: unknown } };
+  if (err.name === 'TimeoutError' || err.name === 'AbortError') {
+    return Object.assign(new Error('Request timed out'), { code: 'ABORT_ERR', cause: error });
+  }
+  if (!err.code && typeof err.cause?.code === 'string') {
+    return Object.assign(new Error('Reference request failed'), { code: err.cause.code, cause: error });
+  }
+  return error;
+}
+
+export function createReferenceHttpClient(config: ResolvedBatchCheckConfig): ReferenceHttpClient {
+  const send = async (method: 'HEAD' | 'GET', url: string): Promise<ReferenceHttpResponse> => {
+    try {
+      const response = await fetch(url, {
+        method,
+        headers: config.headers,
+        redirect: config.followRedirects ? 'follow' : 'manual',
+        signal: AbortSignal.timeout(config.timeoutMs),
+      });
+      // Drain/cancel body to release keep-alive socket immediately.
+      await response.body?.cancel().catch(() => undefined);
+      return { status: response.status };
+    } catch (error) {
+      throw normalizeFetchFailure(error);
+    }
+  };
+
+  return {
+    head: (url: string) => send('HEAD', url),
+    get: (url: string) => send('GET', url),
+  };
+}
+
+export interface ReferenceCheckCacheEntry {
+  exists: boolean;
+  statusCode?: number;
+  timestamp: number;
+}
+
+export interface ReferenceCheckCacheStats {
+  size: number;
+  entries: Array<{ reference: string; exists: boolean; age: number }>;
+}
+
+const DEFAULT_MAX_REFERENCE_CACHE_ENTRIES = 10_000;
+
+export class ReferenceCheckCache {
+  private entries = new Map<string, ReferenceCheckCacheEntry>();
+  private readonly maxEntries: number;
+
+  constructor(maxEntries = DEFAULT_MAX_REFERENCE_CACHE_ENTRIES) {
+    this.maxEntries = Number.isFinite(maxEntries) ? Math.max(1, Math.trunc(maxEntries)) : DEFAULT_MAX_REFERENCE_CACHE_ENTRIES;
+  }
+
+  get(reference: string, ttlMs: number): ReferenceCheckCacheEntry | null {
+    const entry = this.entries.get(reference);
+    if (!entry) return null;
+
+    const age = Date.now() - entry.timestamp;
+    if (age > ttlMs) {
+      this.entries.delete(reference);
+      return null;
+    }
+
+    this.entries.delete(reference);
+    this.entries.set(reference, entry);
+    return entry;
+  }
+
+  set(reference: string, exists: boolean, statusCode?: number): void {
+    this.entries.delete(reference);
+    this.entries.set(reference, {
+      exists,
+      statusCode,
+      timestamp: Date.now(),
+    });
+    while (this.entries.size > this.maxEntries) {
+      const oldestKey = this.entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.entries.delete(oldestKey);
+    }
+  }
+
+  clear(): void {
+    this.entries.clear();
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  getStats(): ReferenceCheckCacheStats {
+    const now = Date.now();
+    const entries = Array.from(this.entries.entries()).map(([reference, entry]) => ({
+      reference,
+      exists: entry.exists,
+      age: now - entry.timestamp,
+    }));
+
+    return {
+      size: this.entries.size,
+      entries,
+    };
+  }
+}
+
+export interface ReferenceRequestFailure {
+  message: string;
+  metadata: {
+    errorType: 'error' | 'non-error';
+    errorCode?: string;
+    status?: number;
+  };
+}
+
+const timeoutCodes = new Set(['ETIMEDOUT', 'ECONNABORTED', 'ABORT_ERR']);
+
+function extractHttpStatus(error: unknown): number | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  const response = (error as { response?: unknown }).response;
+  const raw = response && typeof response === 'object'
+    ? (response as { status?: unknown }).status
+    : (error as { status?: unknown }).status;
+  return typeof raw === 'number' && Number.isInteger(raw) && raw >= 100 && raw < 600
+    ? raw
+    : undefined;
+}
+
+/** Classify request failures without exposing exception messages or target URLs. */
+export function classifyReferenceRequestFailure(error: unknown): ReferenceRequestFailure {
+  const rawCode = error && typeof error === 'object'
+    ? (error as { code?: unknown }).code
+    : undefined;
+  const errorCode = typeof rawCode === 'string' && /^[A-Z0-9_-]{1,64}$/.test(rawCode)
+    ? rawCode
+    : undefined;
+  const status = extractHttpStatus(error);
+  const message = timeoutCodes.has(errorCode ?? '')
+    ? 'Reference target request timed out'
+    : errorCode === 'ENOTFOUND'
+      ? 'Reference target could not be resolved'
+      : errorCode === 'ECONNREFUSED'
+        ? 'Reference target refused the connection'
+        : 'Reference target request failed';
+  return {
+    message,
+    metadata: {
+      errorType: error instanceof Error ? 'error' : 'non-error',
+      ...(errorCode ? { errorCode } : {}),
+      ...(status !== undefined ? { status } : {}),
+    },
+  };
+}
+
+export interface ParsedReferenceCheck {
+  reference: string;
+  parseResult: ReferenceParseResult;
+}
+
+export interface ReferenceExistenceCheck extends ParsedReferenceCheck {
+  exists: boolean;
+  statusCode?: number;
+  errorMessage?: string;
+  responseTimeMs?: number;
+  fromCache?: boolean;
+}
+
+export interface BatchCheckResult {
+  results: ReferenceExistenceCheck[];
+  existCount: number;
+  notExistCount: number;
+  failedCount: number;
+  cacheHitCount: number;
+  totalTimeMs: number;
+  averageResponseTimeMs: number;
+}
+
+interface ReferenceProbeOptions extends ParsedReferenceCheck {
+  cacheKey?: string;
+  cache: ReferenceCheckCache;
+  circuitBreaker: ReferenceCircuitBreaker;
+  config: ResolvedBatchCheckConfig;
+  httpClient: ReferenceHttpClient;
+}
+
+export async function executeReferenceProbe({
+  reference,
+  cacheKey,
+  parseResult,
+  cache,
+  circuitBreaker,
+  config,
+  httpClient,
+}: ReferenceProbeOptions): Promise<ReferenceExistenceCheck> {
+  const startTime = Date.now();
+  const url = buildReferenceProbeUrl(reference, parseResult, config);
+  if (!url) {
+    return {
+      reference,
+      parseResult,
+      exists: false,
+      errorMessage: 'Cannot build URL for reference',
+    };
+  }
+
+  const host = extractUrlHost(url);
+  if (host && circuitBreaker.isOpen(host)) {
+    return {
+      reference,
+      parseResult,
+      exists: false,
+      errorMessage: `Circuit breaker open for ${host} (degraded mode)`,
+      responseTimeMs: Date.now() - startTime,
+      fromCache: false,
+    };
+  }
+
+  const useHead = circuitBreaker.supportsHead(host);
+  try {
+    const response = useHead
+      ? await httpClient.head(url)
+      : await httpClient.get(asSummaryUrl(url));
+    let finalResponse = response;
+    const responseTime = Date.now() - startTime;
+
+    if (useHead && finalResponse.status === 405) {
+      circuitBreaker.markHeadUnsupported(host);
+      finalResponse = await httpClient.get(asSummaryUrl(url));
+    }
+
+    const isUnfollowedRedirect = !config.followRedirects
+      && finalResponse.status >= 300
+      && finalResponse.status < 400;
+    const exists = !isUnfollowedRedirect
+      && finalResponse.status >= 200
+      && finalResponse.status < 400;
+    const isServerReachable = finalResponse.status < 500;
+    if (isServerReachable && host) {
+      circuitBreaker.recordSuccess(host);
+    } else if (!isServerReachable && host) {
+      circuitBreaker.recordFailure(host);
+    }
+
+    if (config.enableCache && !isUnfollowedRedirect) {
+      cache.set(cacheKey ?? (config.baseUrl ? `${config.baseUrl}|${reference}` : reference), exists, finalResponse.status);
+    }
+
+    return {
+      reference,
+      parseResult,
+      exists,
+      statusCode: finalResponse.status,
+      ...(isUnfollowedRedirect
+        ? { errorMessage: `HTTP ${finalResponse.status} redirect not followed` }
+        : {}),
+      responseTimeMs: responseTime,
+      fromCache: false,
+    };
+  } catch (error) {
+    const responseTime = Date.now() - startTime;
+    const failure = classifyReferenceRequestFailure(error);
+    if (host) circuitBreaker.recordFailure(host);
+
+    return {
+      reference,
+      parseResult,
+      exists: false,
+      errorMessage: failure.message,
+      responseTimeMs: responseTime,
+      fromCache: false,
+    };
+  }
+}

@@ -1,12 +1,11 @@
 import { mkdtemp, rm } from 'node:fs/promises';
-import path from 'node:path';
 import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { initializeStructureDefinitionCache, scanProfileSources } from './sd-loader-runtime.js';
 
 const scanner = vi.hoisted(() => vi.fn().mockResolvedValue(0));
 vi.mock('./sd-loader-package-scanner.js', () => ({ scanCacheDirectory: scanner }));
-import { scanProfileSources } from './sd-loader-package-source-scanning.js';
-import { initializeStructureDefinitionCache } from './sd-loader-cache-runtime.js';
 
 describe('runtime package source reader ownership', () => {
   const roots: string[] = [];

@@ -1,3 +1,6 @@
+import { BusinessRuleCodes, MetadataCodes, ProfileCodes, ReferenceCodes, TerminologyCodes, type ValidationCodeMetadata } from './profile-codes.js';
+import { StructuralCodes } from './structural-codes.js';
+
 /**
  * Validation Message Codes - Central Registry
  * 
@@ -6,24 +9,15 @@
  */
 
 // Re-export types
-export type { ValidationCodeMetadata } from './validation-code-types.js';
+export type { ValidationCodeMetadata } from './profile-codes.js';
 
 // Re-export aspect-specific codes
-export { TerminologyCodes, type TerminologyCode } from './terminology-codes.js';
-export { MetadataCodes, type MetadataCode } from './metadata-codes.js';
-export { ReferenceCodes, type ReferenceCode } from './reference-codes.js';
+export { TerminologyCodes, type TerminologyCode } from './profile-codes.js';
+export { MetadataCodes, type MetadataCode } from './profile-codes.js';
+export { ReferenceCodes, type ReferenceCode } from './profile-codes.js';
 export { StructuralCodes, type StructuralCode } from './structural-codes.js';
 export { ProfileCodes, type ProfileCode } from './profile-codes.js';
-export { BusinessRuleCodes, type BusinessRuleCode } from './business-rule-codes.js';
-
-// Import for internal use
-import { TerminologyCodes } from './terminology-codes.js';
-import { MetadataCodes } from './metadata-codes.js';
-import { ReferenceCodes } from './reference-codes.js';
-import { StructuralCodes } from './structural-codes.js';
-import { ProfileCodes } from './profile-codes.js';
-import { BusinessRuleCodes } from './business-rule-codes.js';
-import type { ValidationCodeMetadata } from './validation-code-types.js';
+export { BusinessRuleCodes, type BusinessRuleCode } from './profile-codes.js';
 
 // ============================================================================
 // Unified Validation Codes Registry

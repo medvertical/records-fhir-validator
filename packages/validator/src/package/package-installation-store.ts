@@ -1,20 +1,10 @@
-import * as fs from 'fs/promises';
-import * as path from 'path';
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
 import { logger } from '../logger.js';
-import {
-  isSafePackageId,
-  isSafePackageVersion,
-  packageErrorMetadata,
-  packageReferenceMetadata,
-} from './package-artifact-policy.js';
-import {
-  isPreReleasePackageVersion,
-  isSafeInstalledPackageDirectoryName,
-  resolveContainedPackagePath,
-} from './package-downloader-paths.js';
-import { compareVersions } from '../package-resolver/version-comparator.js';
-import { invalidatePackageProfileIndex } from './package-profile-index-metadata.js';
-import { reportUnreadablePackageStore } from './package-store-diagnostics.js';
+import { compareVersions } from '../package-resolver/canonical-pinner.js';
+import { reportUnreadablePackageStore } from './canonical-pin-store.js';
+import { isPreReleasePackageVersion, isSafeInstalledPackageDirectoryName, isSafePackageId, isSafePackageVersion, packageErrorMetadata, packageReferenceMetadata, resolveContainedPackagePath } from './package-artifact-policy.js';
+import { invalidatePackageProfileIndex } from './package-profile-patterns.js';
 
 export interface InstalledPackage {
   packageId: string;

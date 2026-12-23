@@ -9,6 +9,15 @@ This package ships in lockstep with `@records-fhir/validator`; cross-
 package changes are noted in that package's CHANGELOG. This file
 captures changes that affect type-package consumers directly.
 
+## [0.6.1] — 2026-12-23
+
+Ships with `@records-fhir/validator` 0.16.5.
+
+### Fixed
+
+- Guard aspect-alias, HAPI message-ID, and fix-suggestion lookups against prototype keys (`Object.hasOwn` / unsafe key filtering in `validation/aspect-aliases.ts`, `validation/hapi-message-id-map.ts`, `fix-suggestions.ts`).
+- Include terminology server capability metadata in normalized settings cache projections (`validation/settings-cache-projection.ts`, `validation/settings-core-schema.ts`).
+
 ## [0.6.0] — 2026-12-16
 
 Ships with `@records-fhir/validator` 0.16.0 (`0.5.0` shipped alongside `@records-fhir/validator` 0.15.0).

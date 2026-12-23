@@ -1,8 +1,5 @@
-import { isValueEmpty } from '../core/executors/structural-executor-helpers.js';
-import {
-  isConcreteChoiceProperty,
-  splitConcreteChoiceProperty,
-} from '../core/fhir-choice-property.js';
+import { isValueEmpty } from '../core/executors/structural-primitive-sanity-rules.js';
+import { isConcreteChoiceProperty, splitConcreteChoiceProperty } from '../core/fhir-primitive-sidecar.js';
 
 const CONFORMANCE_RESOURCE_TYPES = new Set([
   'ActivityDefinition', 'CapabilityStatement', 'ChargeItemDefinition',

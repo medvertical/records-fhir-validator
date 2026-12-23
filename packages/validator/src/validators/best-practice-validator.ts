@@ -1,10 +1,6 @@
-/**
- * Informational best-practice recommendations that mirror HAPI/Java advice.
- */
-
 import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/index.js';
-import { applyBestPracticeSeverity } from '../strictness/best-practice-severity.js';
+import { applyBestPracticeSeverity } from '../strictness/strictness-filter.js';
 
 type FhirRecord = Record<string, unknown>;
 
@@ -143,7 +139,9 @@ export class BestPracticeValidator {
         if (!resource) return [];
 
         const resourceType = getResourceType(resource, context.resourceType);
-        const rules = RULES_BY_RESOURCE_TYPE[resourceType] ?? [];
+        const rules = Object.hasOwn(RULES_BY_RESOURCE_TYPE, resourceType)
+            ? RULES_BY_RESOURCE_TYPE[resourceType]
+            : [];
         return rules.flatMap(rule =>
             rule.shouldReport(resource)
                 ? [createBestPracticeIssue(

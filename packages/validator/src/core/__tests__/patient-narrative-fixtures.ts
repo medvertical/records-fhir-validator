@@ -1,8 +1,8 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
+import type { Constraint, StructureDefinition } from '../structure-definition-types.js';
+import { recordPatientNarrativeOrigins } from '../validation-issue-dedupe-rule-predicates.js';
 import { BestPracticeValidator } from '../../validators/best-practice-validator.js';
 import { buildConstraintViolationIssue } from '../../validators/constraint-violation-issue.js';
-import type { Constraint, StructureDefinition } from '../structure-definition-types.js';
-import { recordPatientNarrativeOrigins } from '../patient-narrative-issue-reconciliation.js';
 
 export const PATIENT_PROFILE = 'http://hl7.org/fhir/StructureDefinition/Patient';
 export const DOMAIN_PROFILE = 'http://hl7.org/fhir/StructureDefinition/DomainResource';

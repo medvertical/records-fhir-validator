@@ -1,6 +1,246 @@
-import { unwrapFhirPathNavigable, unwrapFhirPathValue } from './fhirpath-node-unwrap.js';
+import type { SubsumptionOutcome } from './code-system-validation-evidence.js';
 import type { ValueSetCache } from './valueset-cache.js';
-import type { FHIRPathTerminologyResolver } from './fhirpath-terminology-types.js';
+import type { CodeBindingOutcome } from './valueset-types.js';
+
+export type FHIRPathTerminologyVersion = 'R4' | 'R5' | 'R6';
+export type FHIRPathInvocationParameterType =
+  | 'Expr'
+  | 'AnyAtRoot'
+  | 'Identifier'
+  | 'TypeSpecifier'
+  | 'Any'
+  | 'Integer'
+  | 'Boolean'
+  | 'Number'
+  | 'String';
+export type FHIRPathInvocationTable = Record<string, {
+  fn: (inputs: unknown[], argument: unknown) => unknown;
+  arity: Record<number, FHIRPathInvocationParameterType[]>;
+}>;
+
+export interface FHIRPathTerminologyResolver {
+  resolveCodeMembership(
+    code: string,
+    system: string | undefined,
+    valueSetUrl: string,
+    fhirVersion: FHIRPathTerminologyVersion,
+  ): Promise<CodeBindingOutcome>;
+  resolveSubsumption(
+    system: string,
+    codeA: string,
+    codeB: string,
+  ): Promise<SubsumptionOutcome>;
+}
+
+export class FHIRPathTerminologyUnverifiedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'FHIRPathTerminologyUnverifiedError';
+  }
+}
+
+const MAX_TERMINOLOGY_INPUTS = 32;
+const MAX_CANONICAL_LENGTH = 2_048;
+
+export function buildAsyncTerminologyInvocationTable(
+  resolver: FHIRPathTerminologyResolver,
+  fhirVersion: FHIRPathTerminologyVersion,
+): FHIRPathInvocationTable {
+  return {
+    recordsAsyncMemberOf: {
+      fn: (inputs: unknown[], valueSetUrl: unknown) =>
+        resolveMemberOfInvocation(inputs, valueSetUrl, resolver, fhirVersion),
+      arity: { 1: ['String'] },
+    },
+    recordsAsyncSubsumes: {
+      fn: (inputs: unknown[], other: unknown) =>
+        resolveSubsumesInvocation(inputs, other, resolver),
+      arity: { 1: ['Any'] },
+    },
+  };
+}
+
+export async function resolveMemberOfInvocation(
+  inputs: unknown[],
+  rawValueSetUrl: unknown,
+  resolver: FHIRPathTerminologyResolver,
+  fhirVersion: FHIRPathTerminologyVersion,
+): Promise<boolean[]> {
+  const valueSetUrl = normalizeCanonical(rawValueSetUrl);
+  if (!valueSetUrl || inputs.length === 0) return [];
+
+  const boundedInputs = inputs.slice(0, MAX_TERMINOLOGY_INPUTS);
+  let sawUnverified = inputs.length > MAX_TERMINOLOGY_INPUTS;
+  for (const input of boundedInputs) {
+    const candidates = extractCodingCandidates(input).slice(0, MAX_TERMINOLOGY_INPUTS);
+    if (candidates.length === 0) {
+      sawUnverified = true;
+      continue;
+    }
+
+    let itemHasValidCoding = false;
+    let itemHasUnverifiedCoding = false;
+    for (const candidate of candidates) {
+      const outcome = await resolver.resolveCodeMembership(
+        candidate.code,
+        candidate.system,
+        valueSetUrl,
+        fhirVersion,
+      );
+      if (outcome === 'valid') {
+        itemHasValidCoding = true;
+        break;
+      }
+      if (outcome === 'unverified') itemHasUnverifiedCoding = true;
+    }
+    if (itemHasValidCoding) continue;
+    if (itemHasUnverifiedCoding) {
+      sawUnverified = true;
+      continue;
+    }
+    return [false];
+  }
+
+  if (sawUnverified) {
+    throw new FHIRPathTerminologyUnverifiedError(
+      `ValueSet membership could not be verified for ${valueSetUrl}`,
+    );
+  }
+  return [true];
+}
+
+async function resolveSubsumesInvocation(
+  inputs: unknown[],
+  other: unknown,
+  resolver: FHIRPathTerminologyResolver,
+): Promise<boolean[]> {
+  if (inputs.length !== 1) return [];
+  const left = extractCodingCandidates(inputs[0]);
+  const right = extractCodingCandidates(other);
+  if (left.length !== 1 || right.length !== 1) return [];
+
+  const system = left[0].system ?? right[0].system;
+  if (!system || (left[0].system && right[0].system && left[0].system !== right[0].system)) {
+    return [];
+  }
+  const outcome = await resolver.resolveSubsumption(system, left[0].code, right[0].code);
+  if (outcome === 'unknown') {
+    throw new FHIRPathTerminologyUnverifiedError(
+      `Code-system subsumption could not be verified for ${system}`,
+    );
+  }
+  return [outcome === 'subsumes' || outcome === 'equivalent'];
+}
+
+function normalizeCanonical(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const normalized = value.trim();
+  return normalized && normalized.length <= MAX_CANONICAL_LENGTH ? normalized : null;
+}
+
+function extractCodingCandidates(value: unknown): Array<{ code: string; system?: string }> {
+  const candidates: Array<{ code: string; system?: string }> = [];
+  const pending: unknown[] = [value];
+  const visited = new WeakSet<object>();
+  while (pending.length > 0 && candidates.length < MAX_TERMINOLOGY_INPUTS) {
+    const current = pending.pop();
+    if (typeof current === 'string' && current.length > 0) {
+      candidates.push({ code: current });
+      continue;
+    }
+    if (typeof current !== 'object' || current === null || visited.has(current)) continue;
+    visited.add(current);
+    if (Array.isArray(current)) {
+      for (let index = current.length - 1; index >= 0; index--) pending.push(current[index]);
+      continue;
+    }
+    const record = current as Record<string, unknown>;
+    if (typeof record.code === 'string' && record.code.length > 0) {
+      candidates.push({
+        code: record.code,
+        ...(typeof record.system === 'string' && record.system.length > 0
+          ? { system: record.system }
+          : {}),
+      });
+    } else if (Array.isArray(record.coding)) {
+      pending.push(record.coding);
+    }
+  }
+  return candidates;
+}
+
+/**
+ * fhirpath.js hands `userInvocationTable` functions ResourceNode wrappers for
+ * model-typed inputs but raw values for direct contexts. Custom functions must
+ * read through the wrapper — and, when they return resources, hand back typed
+ * nodes so downstream type operators (`is`, `ofType`) keep working. The
+ * ResourceNode class is not part of the library's public API, so the factory
+ * is reached through the constructor of a node fhirpath.js already built.
+ */
+
+type ObjectRecord = Record<string, unknown>;
+
+interface ResourceNodeLike extends ObjectRecord {
+    data: unknown;
+    _data?: unknown;
+}
+
+type ResourceNodeFactory = {
+    makeResNode?: (
+        evaluationContext: unknown,
+        resource: unknown,
+        parentResNode: null,
+        path: null,
+        _data: null,
+        fhirNodeDataType: null,
+    ) => unknown;
+};
+
+export function isFhirPathResourceNode(item: unknown): item is ResourceNodeLike {
+    return isObjectRecord(item) && 'fhirNodeDataType' in item && 'data' in item;
+}
+
+/** The node's plain data value (a primitive node yields its primitive). */
+export function unwrapFhirPathValue(item: unknown): unknown {
+    return isFhirPathResourceNode(item) ? item.data : item;
+}
+
+/**
+ * The node's navigable object. A primitive node keeps its sibling
+ * `_property` sidecar (extensions) in `_data`, so that is the navigable
+ * object for a primitive value.
+ */
+export function unwrapFhirPathNavigable(item: unknown): unknown {
+    if (isFhirPathResourceNode(item)) {
+        const nodeValue = item.data;
+        const sidecar = isObjectRecord(item._data) ? item._data : undefined;
+        if (isObjectRecord(nodeValue)) return sidecar ? { ...sidecar, ...nodeValue } : nodeValue;
+        return sidecar ?? nodeValue;
+    }
+    return item;
+}
+
+/**
+ * Wraps a resolved resource as a typed ResourceNode via the factory carried on
+ * the template node's class, mirroring fhirpath.js's own async `resolve()`.
+ * Without the wrap, `resolve() is Practitioner` sees an untyped object and is
+ * always false. Falls back to the raw resource when no factory is reachable
+ * (direct helper calls outside a fhirpath.js evaluation).
+ */
+export function makeTypedResourceNode(
+    templateNode: unknown,
+    evaluationContext: unknown,
+    resource: unknown,
+): unknown {
+    if (!evaluationContext || !isFhirPathResourceNode(templateNode)) return resource;
+    const nodeClass = templateNode.constructor as ResourceNodeFactory | undefined;
+    if (typeof nodeClass?.makeResNode !== 'function') return resource;
+    return nodeClass.makeResNode(evaluationContext, resource, null, null, null, null);
+}
+
+function isObjectRecord(value: unknown): value is ObjectRecord {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 type FhirRecord = Record<string, unknown>;
 type FhirVersion = 'R4' | 'R5' | 'R6';

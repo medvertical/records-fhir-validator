@@ -1,36 +1,10 @@
-/**
- * Unit Tests for Terminology Executor
- *
- * Task 18.6: Add missing tests to reach coverage gates
- *
- * Tests terminology validation:
- * - ValueSet binding validation
- * - CodeSystem validation
- * - Terminology expansion
- * - Binding strength enforcement
- */
-
-import { describe, it, expect, beforeEach, vi } from "vitest";
-import type {
-  StructureDefinition,
-  ElementDefinition,
-} from "../../structure-definition-types";
-import type { ValidationIssue } from "../../../types";
-import {
-  TerminologyExecutor,
-  type TerminologyValidationContext,
-} from "../terminology-executor";
-import {
-  createTerminologyValidationPortMock,
-  codeSystemServerResponse,
-  localCodeSystemUnverifiedIssue,
-  type TerminologyValidationPortMock,
-} from "./terminology-validation-port.test-support";
-import {
-  buildInvalidUcumIssueDetails,
-  buildInvalidUcumMessage,
-} from "../terminology-ucum-rules";
-import { getValueAtPath } from "../../validation-utils";
+import type { ValidationIssue } from '../../../types';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { codeSystemServerResponse, createTerminologyValidationPortMock, localCodeSystemUnverifiedIssue, type TerminologyValidationPortMock } from './terminology-validation-port.test-support';
+import { buildInvalidUcumIssueDetails, buildInvalidUcumMessage } from '../terminology-binding-selection';
+import { TerminologyExecutor, type TerminologyValidationContext } from '../terminology-executor';
+import type { ElementDefinition, StructureDefinition } from '../../structure-definition-types';
+import { getValueAtPath } from '../../validation-utils';
 
 vi.mock("../../../logger", () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },

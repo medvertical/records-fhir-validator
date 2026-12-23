@@ -1,25 +1,15 @@
+import type { ValidationIssue } from '@records-fhir/validation-types';
+import { urlMatchesRequestedFhirVersion, type FhirVersionFamily, type SlicingDefinition, type SlicingDiscriminator } from '../core/structure-definition-types.js';
+import { createValidationIssue } from '../issues/index.js';
 import { KNOWN_FHIR_RESOURCE_TYPES } from '../reference/reference-resource-types.js';
-import { directProfileSliceStates } from './slice-profile-nonmember-proof.js';
-import { assessResolvedTypeElementMatch } from './slice-resolved-type-evidence.js';
-import type { SlicingDefinition, SlicingDiscriminator } from '../core/structure-definition-types.js';
-import { urlMatchesRequestedFhirVersion, type FhirVersionFamily } from '../core/sd-loader-version-utils.js';
-import {
-  matchDiscriminator,
-  sliceHasDiscriminatorEvidence,
-} from './slice-discriminator-matcher.js';
-import { usesDirectExistsDiscrimination } from './slice-discriminator-constraints.js';
-import { isRelaxedCodingIdentityCardinalityMatch } from './slicing-cardinality-relaxation.js';
-import { normalizeDiscriminatorPath, splitResolveDiscriminatorPath } from './slice-discriminator-path.js';
-import {
-  getTypeSpecsForDiscriminator,
-  matchTypeDiscriminator,
-  profileListContains,
-  stripCanonicalVersion,
-  toProfileArray,
-} from './slice-type-discriminator.js';
-import type { ReferenceResolver, ResolvedCodeElementMatch, SliceDefinition } from './slice-types.js';
-import { codingMatchesBindingCodes, getValueAtPath, matchesPattern } from './slice-utils.js';
-import { assessResolvedCodeDiscriminator, requiredReferencePrecludesSlice, resolvedCodeDiscriminatorHasEvidence, usesResolvedCodeDiscrimination } from './slice-resolved-code-discriminator.js';
+import { assessResolvedCodeDiscriminator, getChildConstraints, requiredReferencePrecludesSlice, resolvedCodeDiscriminatorHasEvidence, resolvedCodeTargetIsUnavailable, usesDirectExistsDiscrimination, usesResolvedCodeDiscrimination } from './slice-discriminator-constraints.js';
+import { matchDiscriminator, sliceHasDiscriminatorEvidence } from './slice-fhirpath-function.js';
+import { assessResolvedTypeElementMatch } from './slice-info-input.js';
+import type { ReferenceResolver, ResolvedCodeElementMatch, SliceDefinition } from './slice-preparation-scope.js';
+import { getTypeSpecsForDiscriminator, matchTypeDiscriminator, profileListContains, stripCanonicalVersion, toProfileArray } from './slice-type-discriminator.js';
+import { normalizeChildConstraintPath, normalizeDiscriminatorPath, splitResolveDiscriminatorPath } from './slice-type-shapes.js';
+import { codingMatchesBindingCodes, getValueAtPath, isRelaxedCodingIdentityCardinalityMatch, matchesPattern, valueMatchesFixedConstraint, valuesMatch } from './slice-utils.js';
+import { assessValidatedProfileNonmembers, directProfileSliceStates } from './slice-validated-conformance.js';
 
 export function matchElementToSlice(
   element: unknown,
@@ -61,7 +51,7 @@ export function assessElementSliceMembership(
   return assessDiscriminatorElementMatch(element, slices, slicing, resolver);
 }
 
-export type { ResolvedCodeElementMatch } from './slice-types.js';
+export type { ResolvedCodeElementMatch } from './slice-preparation-scope.js';
 
 /** Only post-resolve code slicing uses complete per-occurrence identity evidence. */
 export function assessResolvedCodeElementMatch(
@@ -339,4 +329,502 @@ function leafSlices(slices: SliceDefinition[]): SliceDefinition[] {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export interface SliceElementMatch {
+  element: unknown;
+  index: number;
+}
+
+export interface SlicingMatchAssignment {
+  sliceMatches: Map<string, SliceElementMatch[]>;
+  cardinalityMatches: Map<string, SliceElementMatch[]>;
+  /** Ambiguous and unverified occurrences bound possible minima without assignment. */
+  possibleCardinalityMatches: Map<string, SliceElementMatch[]>;
+  unresolvedCodeMetadataElements: SliceElementMatch[];
+  unmatchedElements: SliceElementMatch[];
+  /** Null retains the existing policy when no supported per-occurrence receipt exists. */
+  provedUnmatchedElements: SliceElementMatch[] | null;
+  hasUnresolvedReferenceDiscriminator: boolean;
+  hasUnverifiedProfileConformance?: boolean;
+  hasDirectProfileConformanceEvidence?: boolean;
+  hasUnverifiedResolvedType?: boolean;
+  /** An unresolved discriminator reads the target itself, not just its type. */
+  unresolvedDiscriminatorReadsTarget: boolean;
+}
+
+export function assignElementsToSlices(
+  elements: unknown[],
+  slices: SliceDefinition[],
+  slicing: SlicingDefinition,
+  referenceResolver: ReferenceResolver | null,
+): SlicingMatchAssignment {
+  const sliceMatches = new Map<string, SliceElementMatch[]>();
+  const cardinalityMatches = new Map<string, SliceElementMatch[]>();
+  const possibleCardinalityMatches = new Map<string, SliceElementMatch[]>();
+  const unresolvedCodeMetadataElements: SliceElementMatch[] = [];
+  const unmatchedElements: SliceElementMatch[] = [];
+  let hasUnverifiedResolvedType = false;
+  let hasUnresolvedReferenceTypeMatch = false;
+  let hasUnverifiedReferenceTypeMatch = false;
+  const discriminators = slicing.discriminator ?? [];
+  const profileProof = assessValidatedProfileNonmembers(elements, slices, slicing, referenceResolver,
+    element => matchElementToSlice(element, slices, slicing, referenceResolver));
+  let hasDirectProfileConformanceEvidence = assessDirectProfileElementMatch(undefined, slices, slicing, referenceResolver) !== null;
+  let hasUnverifiedDirectProfile = false;
+  let provedUnmatchedElements: SliceElementMatch[] | null = profileProof ? [] : null;
+  const unknownElementIndices = new Set<number>(profileProof?.unverifiedIndices);
+
+  for (let index = 0; index < elements.length; index++) {
+    const element = elements[index];
+    const typeProof = assessResolvedTypeElementMatch(element, slices);
+    hasUnverifiedResolvedType ||= typeProof?.state === 'unknown';
+    const directProfileProof = assessDirectProfileElementMatch(element, slices, slicing, referenceResolver);
+    hasDirectProfileConformanceEvidence ||= directProfileProof !== null;
+    hasUnverifiedDirectProfile ||= (directProfileProof?.unknownSlices.length ?? 0) > 0;
+    const resolvedCodeProof = directProfileProof ? null : assessResolvedCodeElementMatch(element, slices, slicing, referenceResolver);
+    const directExistsProof = directProfileProof || resolvedCodeProof ? null : assessDirectExistsElementMatch(element, slices, slicing, referenceResolver);
+    const referenceTypeProof = directProfileProof || resolvedCodeProof || directExistsProof || typeProof
+      ? null
+      : assessReferenceTypeElementMatch(element, slices, slicing, referenceResolver);
+    if (referenceTypeProof?.state === 'unknown') {
+      if (referenceTypeTargetCouldNotBeResolved(element, slicing, referenceResolver)) {
+        hasUnresolvedReferenceTypeMatch = true;
+      } else {
+        hasUnverifiedReferenceTypeMatch = true;
+      }
+    }
+    const proof = directProfileProof ?? resolvedCodeProof ?? directExistsProof ?? typeProof ?? referenceTypeProof;
+    if (proof?.hasUnresolvedCodeMetadata) unresolvedCodeMetadataElements.push({ element, index });
+    for (const slice of proof?.unknownSlices ?? []) {
+      appendMatch(possibleCardinalityMatches, slice.sliceName, { element, index });
+    }
+    if (proof && provedUnmatchedElements === null) provedUnmatchedElements = [];
+    if (proof?.state === 'unknown') unknownElementIndices.add(index);
+    if (proof?.state === 'ambiguous') {
+      for (const slice of proof.possibleSlices) {
+        if (proof.certainAncestorSlices.includes(slice)) {
+          appendKnownMembership(sliceMatches, cardinalityMatches, { element, index }, slice, slices, slicing, referenceResolver);
+        } else appendMatch(possibleCardinalityMatches, slice.sliceName, { element, index });
+      }
+      continue;
+    }
+    const profileNonmember = profileProof?.nonmemberIndices.has(index) === true;
+    const matchedSlice = profileNonmember ? null
+      : proof ? proof.slice : matchElementToSlice(element, slices, slicing, referenceResolver);
+    if (!matchedSlice) {
+      unmatchedElements.push({ element, index });
+      if (proof?.state === 'nonmember' || profileNonmember) provedUnmatchedElements?.push({ element, index });
+      continue;
+    }
+
+    // A reslice occurrence also belongs to its ancestor slices.
+    const members = proof?.state === 'matched' ? proof.matchedSlices : matchedSliceWithAncestors(matchedSlice, slices);
+    for (const member of members) {
+      appendKnownMembership(sliceMatches, cardinalityMatches, { element, index }, member, slices, slicing, referenceResolver);
+    }
+  }
+
+  const unresolvedDiscriminators = discriminators.filter(discriminator => elements.some((element, index) => (
+    (provedUnmatchedElements === null || unknownElementIndices.has(index)) && (
+      referenceDiscriminatorCouldNotBeResolved(element, discriminator, referenceResolver)
+      || resolvedCodeTargetIsUnavailable(element, discriminator, referenceResolver)
+    )
+  )));
+  return {
+    sliceMatches,
+    cardinalityMatches,
+    possibleCardinalityMatches,
+    unresolvedCodeMetadataElements,
+    unmatchedElements,
+    provedUnmatchedElements,
+    hasUnresolvedReferenceDiscriminator: unresolvedDiscriminators.length > 0 || hasUnresolvedReferenceTypeMatch,
+    ...(profileProof || hasDirectProfileConformanceEvidence ? {
+      hasUnverifiedProfileConformance: hasUnverifiedDirectProfile || (profileProof?.unverifiedIndices.size ?? 0) > 0,
+    } : {}),
+    ...(hasDirectProfileConformanceEvidence ? { hasDirectProfileConformanceEvidence } : {}),
+    ...(slices.some(slice => slice.resolvedTypeEvidence) || hasUnverifiedReferenceTypeMatch ? {
+      hasUnverifiedResolvedType: hasUnverifiedResolvedType || hasUnverifiedReferenceTypeMatch,
+    } : {}),
+    unresolvedDiscriminatorReadsTarget: unresolvedDiscriminators.some(discriminator => discriminator.type !== 'type'),
+  };
+}
+
+function appendKnownMembership(
+  sliceMatches: Map<string, SliceElementMatch[]>,
+  cardinalityMatches: Map<string, SliceElementMatch[]>,
+  occurrence: SliceElementMatch,
+  slice: SliceDefinition,
+  slices: SliceDefinition[],
+  slicing: SlicingDefinition,
+  resolver: ReferenceResolver | null,
+): void {
+  appendMatch(sliceMatches, slice.sliceName, occurrence);
+  if (elementCountsForSliceCardinality(
+    occurrence.element, slice, slicing.discriminator ?? [], slices, resolver, slicing.rules,
+  )) appendMatch(cardinalityMatches, slice.sliceName, occurrence);
+}
+
+function matchedSliceWithAncestors(matchedSlice: SliceDefinition, slices: SliceDefinition[]): SliceDefinition[] {
+  if (!matchedSlice.sliceName.includes('/')) return [matchedSlice];
+  const ancestors = slices.filter(candidate =>
+    candidate !== matchedSlice && matchedSlice.sliceName.startsWith(`${candidate.sliceName}/`));
+  return [...ancestors, matchedSlice];
+}
+
+function appendMatch(
+  matches: Map<string, SliceElementMatch[]>,
+  sliceName: string,
+  match: SliceElementMatch,
+): void {
+  const existing = matches.get(sliceName);
+  if (existing) existing.push(match);
+  else matches.set(sliceName, [match]);
+}
+
+export function resourceTypeFromPath(path: string): string {
+  const firstSegment = path.split(".")[0]?.replace(/\[[^\]]+\]/g, "");
+  return firstSegment || "Unknown";
+}
+
+export function formatConstraintValue(value: unknown): string {
+  if (typeof value === "string") return value;
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+
+interface AmbiguousSliceMatchOptions {
+  elements: unknown[];
+  slices: SliceDefinition[];
+  slicing: SlicingDefinition;
+  referenceResolver: ReferenceResolver | null;
+  elementPath: string;
+  profileUrl?: string;
+}
+
+/**
+ * Complete resolved-code and direct-exists sibling matches are reported even when the target
+ * patterns differ. Other discriminators retain the existing signature policy.
+ * HL7-Java-validator parity for indistinguishable slices: when an element
+ * fully matches several sibling slices whose discriminator evidence is
+ * byte-identical (e.g. BALP reslices otherId/subject-id, otherId/npi,
+ * otherId/provider-id all fixing the same extension url), the discriminator
+ * cannot decide membership and the Java validator reports one "matches more
+ * than one slice" error per additional match instead of validating content
+ * against an arbitrary slice. Reslice parents (`otherId` vs `otherId/x`)
+ * are hierarchical, not ambiguous, and slices whose evidence differs are
+ * genuinely distinguishable — both stay excluded so the error only fires
+ * where no discriminator value could ever separate the candidates.
+ */
+export function buildAmbiguousSliceMatchIssues(
+  options: AmbiguousSliceMatchOptions,
+): ValidationIssue[] {
+  const discriminators = options.slicing.discriminator ?? [];
+  if (discriminators.length === 0 || options.slices.length < 2) return [];
+
+  const issues: ValidationIssue[] = [];
+  for (let index = 0; index < options.elements.length; index++) {
+    const ambiguous = findIndistinguishableMatches(
+      options.elements[index],
+      options.slices,
+      options.slicing,
+      options.referenceResolver,
+    );
+    for (let position = 1; position < ambiguous.length; position++) {
+      issues.push(createAmbiguousMatchIssue(
+        options.elementPath,
+        index,
+        ambiguous[0],
+        ambiguous[position],
+        options.profileUrl,
+      ));
+    }
+  }
+  return issues;
+}
+
+function findIndistinguishableMatches(
+  element: unknown,
+  slices: SliceDefinition[],
+  slicing: SlicingDefinition,
+  resolver: ReferenceResolver | null,
+): string[] {
+  const proof = assessDirectProfileElementMatch(element, slices, slicing, resolver)
+    ?? assessResolvedCodeElementMatch(element, slices, slicing, resolver)
+    ?? assessDirectExistsElementMatch(element, slices, slicing, resolver);
+  if (proof) return proof.state === 'ambiguous' ? proof.conflictingSlices.map(slice => slice.sliceName) : [];
+  const discriminators = slicing.discriminator ?? [];
+  const wildcardMatch = findWildcardResourceTypeAmbiguity(element, slices, discriminators, resolver);
+  if (wildcardMatch.length >= 2) return wildcardMatch;
+  const signatures = new Map<string, string>();
+  for (const slice of slices) {
+    const signature = fullEvidenceMatchSignature(element, slice, discriminators, slices, resolver);
+    if (signature !== null) signatures.set(slice.sliceName, signature);
+  }
+  if (signatures.size < 2) return [];
+
+  const candidates = Array.from(signatures.keys()).filter(sliceName =>
+    !isResliceParentOfAny(sliceName, signatures),
+  );
+  const groups = new Map<string, string[]>();
+  for (const sliceName of candidates) {
+    const signature = signatures.get(sliceName)!;
+    const group = groups.get(signature);
+    if (group) group.push(sliceName);
+    else groups.set(signature, [sliceName]);
+  }
+  for (const group of groups.values()) {
+    if (group.length >= 2) return group;
+  }
+  return [];
+}
+
+function fullEvidenceMatchSignature(
+  element: unknown,
+  slice: SliceDefinition,
+  discriminators: SlicingDiscriminator[],
+  allSlices: SliceDefinition[],
+  resolver: ReferenceResolver | null,
+): string | null {
+  const parts: string[] = [];
+  for (const discriminator of discriminators) {
+    const evidence = concreteDiscriminatorEvidence(slice, discriminator);
+    if (evidence === null) return null;
+    if (!sliceHasDiscriminatorEvidence(slice, discriminator)) return null;
+    if (!matchDiscriminator(
+      element,
+      slice,
+      discriminator,
+      resolver,
+      matchesPattern,
+      codingMatchesBindingCodes,
+      allSlices,
+    )) return null;
+    parts.push(evidence);
+  }
+  return parts.join(' ');
+}
+
+function concreteDiscriminatorEvidence(
+  slice: SliceDefinition,
+  discriminator: SlicingDiscriminator,
+): string | null {
+  const path = normalizeChildConstraintPath(normalizeDiscriminatorPath(discriminator.path));
+  const values: unknown[] = [];
+  if (slice.childFixed) values.push(...getChildConstraints(slice.childFixed, path));
+  if (slice.childPatterns) values.push(...getChildConstraints(slice.childPatterns, path));
+  for (const root of [slice.fixed, slice.pattern]) {
+    if (root === undefined) continue;
+    const rootValue = path === '' || path === '$this' ? root : getValueAtPath(root, path);
+    if (rootValue !== undefined) values.push(rootValue);
+  }
+  if (path === 'url') {
+    for (const typeSpec of slice.type ?? []) {
+      if (typeSpec.code !== 'Extension') continue;
+      values.push(...(typeSpec.profile ?? []).map(stripCanonicalVersion));
+    }
+  }
+  if (values.length === 0) return null;
+  return canonicalJson(Array.from(new Set(values.map(canonicalJson))).sort());
+}
+
+function findWildcardResourceTypeAmbiguity(
+  element: unknown,
+  slices: SliceDefinition[],
+  discriminators: SlicingDiscriminator[],
+  resolver: ReferenceResolver | null,
+): string[] {
+  const typeDisc = discriminators.find(d => d.type === 'type');
+  if (!typeDisc) return [];
+  const typePath = normalizeDiscriminatorPath(typeDisc.path);
+  const matching = slices.filter(slice => {
+    const resolved = discriminators.filter(d => sliceHasDiscriminatorEvidence(slice, d));
+    return resolved.length > 0 && resolved.every(d => matchDiscriminator(
+      element, slice, d, resolver, matchesPattern, codingMatchesBindingCodes, slices,
+    ));
+  });
+  const leaves = matching.filter(slice => !matching.some(other =>
+    other !== slice && other.sliceName.startsWith(`${slice.sliceName}/`)));
+  if (leaves.length < 2) return [];
+  const hasWildcard = leaves.some(slice => {
+    const specs = getTypeSpecsForDiscriminator(slice, typePath);
+    return specs.some(spec => spec.code === 'Resource' || spec.code === 'DomainResource')
+      && discriminators.every(d => d === typeDisc || !sliceHasDiscriminatorEvidence(slice, d));
+  });
+  return hasWildcard ? leaves.map(slice => slice.sliceName) : [];
+}
+
+function isResliceParentOfAny(
+  sliceName: string,
+  signatures: Map<string, string>,
+): boolean {
+  const reslicePrefix = `${sliceName}/`;
+  for (const otherName of signatures.keys()) {
+    if (otherName !== sliceName && otherName.startsWith(reslicePrefix)) return true;
+  }
+  return false;
+}
+
+function createAmbiguousMatchIssue(
+  elementPath: string,
+  index: number,
+  firstSliceName: string,
+  otherSliceName: string,
+  profileUrl?: string,
+): ValidationIssue {
+  return createValidationIssue({
+    code: 'profile-slice-ambiguous-match',
+    path: `${elementPath}[${index}]`,
+    resourceType: resourceTypeFromPath(elementPath),
+    profile: profileUrl,
+    customMessage: `Element matches more than one slice - ${firstSliceName}, ${otherSliceName}`,
+    // Without a pair-specific rule id, semantic dedupe folds the per-pair
+    // reports at one element into a single row and drops the Java-parity
+    // listing of every conflicting slice.
+    ruleId: `slice-ambiguous-${firstSliceName}-${otherSliceName}`,
+    details: { sliceNames: [firstSliceName, otherSliceName] },
+  });
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(',')}]`;
+  }
+  if (value !== null && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    const body = Object.keys(record)
+      .sort()
+      .filter(key => record[key] !== undefined)
+      .map(key => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
+      .join(',');
+    return `{${body}}`;
+  }
+  return JSON.stringify(value) ?? 'undefined';
+}
+
+function describeActualValueType(value: unknown): string {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "array";
+  return typeof value;
+}
+
+export function validateSliceRootConstraints(
+  element: unknown,
+  slice: SliceDefinition,
+  elementPath: string,
+): ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+
+  if (slice.fixed !== undefined && !valueMatchesFixedConstraint(element, slice.fixed, slice.fixedKind)) {
+    const fieldIssues = validateRootFixedValueFields(element, slice, elementPath);
+    if (fieldIssues.length > 0) {
+      issues.push(...fieldIssues);
+    } else {
+      issues.push(
+        createValidationIssue({
+          code: "profile-slice-fixed-value-mismatch",
+          path: elementPath,
+          resourceType: resourceTypeFromPath(elementPath),
+          customMessage: `Slice '${slice.sliceName}' requires fixed value '${formatConstraintValue(slice.fixed)}'`,
+          details: {
+            sliceName: slice.sliceName,
+            relativePath: "$this",
+            expectedValue: slice.fixed,
+            actualValueType: describeActualValueType(element),
+          },
+        }),
+      );
+    }
+  }
+
+  if (slice.pattern !== undefined && !matchesPattern(element, slice.pattern)) {
+    issues.push(
+      createValidationIssue({
+        code: "profile-slice-pattern-mismatch",
+        path: elementPath,
+        resourceType: resourceTypeFromPath(elementPath),
+        customMessage: `Slice '${slice.sliceName}' pattern mismatch`,
+        details: {
+          sliceName: slice.sliceName,
+          relativePath: "$this",
+          expectedPattern: slice.pattern,
+          actualValueType: describeActualValueType(element),
+        },
+      }),
+    );
+  }
+
+  return issues;
+}
+
+function validateRootFixedValueFields(
+  actualValue: unknown,
+  slice: SliceDefinition,
+  elementPath: string,
+): ValidationIssue[] {
+  const fixedValue = slice.fixed;
+  if (!isPlainObject(actualValue) || !isPlainObject(fixedValue)) return [];
+
+  const issues: ValidationIssue[] = [];
+  const fixedKeys = new Set(Object.keys(fixedValue));
+  for (const key of Object.keys(actualValue)) {
+    if (fixedKeys.has(key)) continue;
+    issues.push(
+      createRootFixedFieldIssue(
+        slice,
+        `${elementPath}.${key}`,
+        key,
+        undefined,
+        actualValue[key],
+        `The element ${key} is present in the instance but not allowed in the applicable fixed value specified in profile`,
+      ),
+    );
+  }
+
+  for (const key of fixedKeys) {
+    const expected = fixedValue[key];
+    const actual = actualValue[key];
+    if (valuesMatch(actual, expected)) continue;
+    issues.push(
+      createRootFixedFieldIssue(
+        slice,
+        `${elementPath}.${key}`,
+        key,
+        expected,
+        actual,
+        `Slice '${slice.sliceName}' requires '${key}' to match fixed value '${formatConstraintValue(expected)}'`,
+      ),
+    );
+  }
+
+  return issues;
+}
+
+function createRootFixedFieldIssue(
+  slice: SliceDefinition,
+  path: string,
+  relativePath: string,
+  expectedValue: unknown,
+  actualValue: unknown,
+  customMessage: string,
+): ValidationIssue {
+  return createValidationIssue({
+    code: "profile-fixed-value-mismatch",
+    path,
+    resourceType: resourceTypeFromPath(path),
+    customMessage,
+    details: {
+      sliceName: slice.sliceName,
+      relativePath,
+      expectedValue,
+      actualValueType: describeActualValueType(actualValue),
+    },
+  });
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }

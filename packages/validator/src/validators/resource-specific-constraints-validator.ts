@@ -1,18 +1,9 @@
-/**
- * Resource-specific invariant implementations that are safer to evaluate
- * directly than through generic FHIRPath.
- */
-
+import type { ValidationIssue } from '@records-fhir/validation-types';
+import { observeLiveConformanceInput } from '../core/profile-conformance-reuse.js';
 import { createValidationIssue } from '../issues/index.js';
 import { logger } from '../logger.js';
-import type { ValidationIssue } from '@records-fhir/validation-types';
-import { validateCompositionConstraints } from './resource-specific-composition-constraints.js';
-import {
-  validateMeasureDefinition,
-  validateMeasureReportDefinition,
-  type MeasureValidationOptions,
-} from './measure-definition-rules.js';
-import { validateObservationConstraints } from './resource-specific-observation-constraints.js';
+import { validateMeasureDefinition, validateMeasureReportDefinition, type MeasureValidationOptions } from './measure-definition-rules.js';
+import { validateCompositionConstraints, validateObservationConstraints } from './resource-specific-observation-constraints.js';
 import { validateStructureMap } from './structuremap-validator.js';
 
 type FhirResource = Record<string, unknown> & { resourceType: string };
@@ -118,8 +109,7 @@ export class ResourceSpecificConstraintsValidator {
     );
     if (
       hasAbatement &&
-      clinicalStatus &&
-      !['inactive', 'remission', 'resolved'].includes(clinicalStatus)
+      (!clinicalStatus || !['inactive', 'remission', 'resolved'].includes(clinicalStatus))
     ) {
       issues.push(createValidationIssue({
         code: 'con-4-violation',
@@ -187,7 +177,7 @@ export class ResourceSpecificConstraintsValidator {
           path: 'Patient.birthDate',
           resourceType: 'Patient',
           customMessage:
-            `Patient.birthDate is in the future (${resource.birthDate}). ` +
+            'Patient.birthDate is in the future. ' +
             'This is almost always a data-entry or timezone bug; age-based ' +
             'dosage and cohort queries will mis-classify the patient.',
           severityOverride: 'warning',
@@ -329,4 +319,3 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export const resourceSpecificConstraintsValidator = new ResourceSpecificConstraintsValidator();
-import { observeLiveConformanceInput } from '../core/profile-conformance-reuse.js';

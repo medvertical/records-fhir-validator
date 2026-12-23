@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ElementDefinition, StructureDefinition } from '../../structure-definition-types.js';
-import { ValueSetCache } from '../../../validators/valueset-cache.js';
-import { ValueSetValidator } from '../../../validators/valueset-validator.js';
-import { UcumCodeValidator } from '../../../validators/ucum-validator.js';
+import { TerminologySlicePlanCache } from '../terminology-binding-selection.js';
 import { CodeSystemReferenceLookupCache } from '../terminology-code-system-reference-rules.js';
 import { validateTerminologyElement } from '../terminology-element-validator.js';
-import { TerminologySlicePlanCache } from '../terminology-slice-plan-cache.js';
+import type { ElementDefinition, StructureDefinition } from '../../structure-definition-types.js';
+import { UcumCodeValidator } from '../../../validators/ucum-validator.js';
+import { ValueSetCache } from '../../../validators/valueset-cache.js';
+import { ValueSetValidator } from '../../../validators/valueset-validator.js';
 
 export interface ProfiledQuantityFixtures {
   profile: StructureDefinition;

@@ -1,17 +1,159 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/index.js';
-import {
-  codeSystemDisplayFor,
-  codeSystemHasCode,
-  getCachedCodeSystem,
-  isTxOnlySystem,
-  stripVersion,
-} from './terminology-resource-utils.js';
+import { validateConceptMapSemantics } from './conceptmap-semantic-rules.js';
 import { ValueSetCache } from './valueset-cache.js';
 import { ValueSetPackageLoader } from './valueset-package-loader.js';
 import { ValueSetPackageResourceAccess } from './valueset-package-resource-access.js';
-import type { CodeSystem, ValueSet } from './valueset-types.js';
-import { validateConceptMapSemantics } from './conceptmap-semantic-rules.js';
+import type { CodeSystem, CodeSystemConcept, ValueSet } from './valueset-types.js';
+
+const HL7_URL_PATTERNS = [
+  /^http:\/\/hl7\.org\/fhir\//,
+  /^http:\/\/terminology\.hl7\.org\//,
+  /^https?:\/\/.*\.hl7\.org\//,
+];
+
+export const HL7_CONCEPT_PROPERTY_NAMESPACE = 'http://hl7.org/fhir/concept-properties#';
+
+export const HL7_KNOWN_CONCEPT_PROPERTIES = new Set<string>([
+  'status',
+  'inactive',
+  'effectiveDate',
+  'deprecationDate',
+  'deprecated',
+  'notSelectable',
+  'parent',
+  'child',
+  'partOf',
+  'synonym',
+  'comment',
+  'comments',
+  'itemWeight',
+  'abstract-type',
+  'kind',
+  'interface',
+]);
+
+export const ALLOWED_FILTER_OPS = new Set([
+  '=',
+  'is-a',
+  'descendent-of',
+  'is-not-a',
+  'regex',
+  'in',
+  'not-in',
+  'generalizes',
+  'exists',
+]);
+
+const TX_ONLY_CODE_SYSTEMS = new Set<string>([
+  'http://loinc.org',
+  'http://snomed.info/sct',
+  'http://www.nlm.nih.gov/research/umls/rxnorm',
+  'http://hl7.org/fhir/sid/icd-10',
+  'http://hl7.org/fhir/sid/icd-10-cm',
+  'http://hl7.org/fhir/sid/icd-9-cm',
+  'http://hl7.org/fhir/sid/icd-11',
+  'http://hl7.org/fhir/sid/cvx',
+  'http://www.ama-assn.org/go/cpt',
+  'http://unitsofmeasure.org',
+  'http://www.whocc.no/atc',
+]);
+
+export function parseSystemVersionCode(
+  value: string,
+): { system: string; version?: string; code: string } | null {
+  const hashIdx = value.lastIndexOf('#');
+  if (hashIdx <= 0) return null;
+  const left = value.slice(0, hashIdx);
+  const code = value.slice(hashIdx + 1);
+  if (!code) return null;
+  if (!/^https?:\/\//.test(left) && !/^urn:/.test(left)) return null;
+  const pipeIdx = left.indexOf('|');
+  if (pipeIdx >= 0) {
+    return { system: left.slice(0, pipeIdx), version: left.slice(pipeIdx + 1), code };
+  }
+  return { system: left, code };
+}
+
+export function codeSystemHasCode(cs: CodeSystem | undefined, code: string): boolean {
+  return findCodeSystemConcept(cs, code) !== undefined;
+}
+
+export function codeSystemDisplayFor(cs: CodeSystem | undefined, code: string): string | undefined {
+  const concept = findCodeSystemConcept(cs, code);
+  return typeof concept?.display === 'string' ? concept.display : undefined;
+}
+
+export function countCodeSystemConcepts(concepts: CodeSystemConcept[] | undefined): number {
+  if (!Array.isArray(concepts)) return 0;
+  let count = 0;
+  const stack: unknown[] = [...concepts];
+  const visited = new WeakSet<object>();
+  while (stack.length > 0) {
+    const concept = stack.pop();
+    if (!isRecord(concept) || visited.has(concept)) continue;
+    visited.add(concept);
+    count++;
+    if (Array.isArray(concept.concept)) stack.push(...concept.concept);
+  }
+  return count;
+}
+
+export function getCachedCodeSystem(
+  systemUrl: string | undefined,
+  cache: ValueSetCache = new ValueSetCache(),
+): CodeSystem | undefined {
+  if (!systemUrl) return undefined;
+  return (
+    cache.getCodeSystem(systemUrl) ??
+    cache.getCodeSystemFile(systemUrl) ??
+    undefined
+  );
+}
+
+export function stripVersion(url: string): string {
+  const idx = url.indexOf('|');
+  return idx >= 0 ? url.slice(0, idx) : url;
+}
+
+export function isTxOnlySystem(url: string): boolean {
+  return TX_ONLY_CODE_SYSTEMS.has(stripVersion(url));
+}
+
+export function isHl7Url(url: string): boolean {
+  return HL7_URL_PATTERNS.some(p => p.test(url));
+}
+
+export function isAbsoluteUri(uri: string): boolean {
+  return /^https?:\/\//.test(uri) || /^urn:/.test(uri);
+}
+
+function findCodeSystemConcept(
+  cs: CodeSystem | undefined,
+  code: string,
+): CodeSystemConcept | undefined {
+  if (!cs || !Array.isArray(cs.concept)) return undefined;
+  const stack: unknown[] = [...cs.concept];
+  const visited = new WeakSet<object>();
+  while (stack.length > 0) {
+    const concept = stack.pop();
+    if (!isRecord(concept) || visited.has(concept)) continue;
+    visited.add(concept);
+    if (isCodeSystemConcept(concept) && concept.code === code) return concept;
+    if (Array.isArray(concept.concept)) stack.push(...concept.concept);
+  }
+  return undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isCodeSystemConcept(
+  value: Record<string, unknown>,
+): value is Record<string, unknown> & CodeSystemConcept {
+  return typeof value.code === 'string';
+}
 
 interface ResolvedConceptMapValueSet {
   url: string;
@@ -318,4 +460,285 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
     : undefined;
+}
+
+type FhirRecord = Record<string, unknown>;
+
+export interface ConceptNode {
+  concept: FhirRecord;
+  path: string;
+}
+
+const HL7_STANDARD_PROPERTY_TYPES: Record<string, string> = {
+  status: 'code',
+  inactive: 'boolean',
+  effectiveDate: 'dateTime',
+  deprecationDate: 'dateTime',
+  retirementDate: 'dateTime',
+  notSelectable: 'boolean',
+  parent: 'code',
+  child: 'code',
+  partOf: 'code',
+  synonym: 'code',
+  comment: 'string',
+  comments: 'string',
+  itemWeight: 'decimal',
+};
+
+const PROPERTY_VALUE_FIELDS: Array<[string, string]> = [
+  ['valueCode', 'code'],
+  ['valueCoding', 'Coding'],
+  ['valueString', 'string'],
+  ['valueInteger', 'integer'],
+  ['valueBoolean', 'boolean'],
+  ['valueDateTime', 'dateTime'],
+  ['valueDecimal', 'decimal'],
+];
+
+/**
+ * Validate `CodeSystem.property` declarations (duplicates, standard URI/code/type)
+ * and `concept.property` / `concept.designation` semantics.
+ */
+export function validateCodeSystemPropertyAndDesignationRules(
+  codeSystem: FhirRecord,
+  conceptNodes: ConceptNode[],
+  fhirVersion: 'R4' | 'R5' | 'R6',
+): ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+  const declaredByCode = validateDeclaredCodeSystemProperties(codeSystem, fhirVersion, issues);
+  validateConceptDesignationsAndProperties(codeSystem, conceptNodes, declaredByCode, issues);
+  return issues;
+}
+
+function validateDeclaredCodeSystemProperties(
+  codeSystem: FhirRecord,
+  fhirVersion: 'R4' | 'R5' | 'R6',
+  issues: ValidationIssue[],
+): Map<string, { type?: string; uri?: string }> {
+  const declaredProps = Array.isArray(codeSystem.property) ? codeSystem.property : [];
+  const seenCodes = new Set<string>();
+  const seenUris = new Set<string>();
+  const declaredByCode = new Map<string, { type?: string; uri?: string }>();
+
+  for (let index = 0; index < declaredProps.length; index++) {
+    const property = toRecord(declaredProps[index]);
+    if (!property) continue;
+    const code = getString(property.code);
+    const uri = getString(property.uri);
+    const propType = getString(property.type);
+    const path = `CodeSystem.property[${index}]`;
+
+    if (code) {
+      if (seenCodes.has(code)) {
+        issues.push(createValidationIssue({
+          code: 'business-rule-cs-property-duplicate-code', path, resourceType: 'CodeSystem',
+          customMessage: `A property is already defined with the code '${code}'`, severityOverride: 'error',
+        }));
+      } else {
+        seenCodes.add(code);
+        declaredByCode.set(code, { type: propType, uri });
+      }
+    }
+
+    if (code && !uri) {
+      if (HL7_KNOWN_CONCEPT_PROPERTIES.has(code)) {
+        issues.push(createValidationIssue({
+          code: 'business-rule-cs-property-standard-uri',
+          path,
+          resourceType: 'CodeSystem',
+          customMessage:
+            `This property has only the standard code ('${code}') but not the standard URI ` +
+            `'${HL7_CONCEPT_PROPERTY_NAMESPACE}${code}', so it has no clearly defined meaning in the terminology ecosystem`,
+          severityOverride: 'warning',
+        }));
+        const expectedType = HL7_STANDARD_PROPERTY_TYPES[code];
+        if (propType && expectedType && propType !== expectedType) {
+          issues.push(createValidationIssue({
+            code: 'business-rule-cs-property-type',
+            path,
+            resourceType: 'CodeSystem',
+            customMessage: `Wrong type '${propType}': The code '${code}' identifies a property that has the type '${expectedType}'`,
+            severityOverride: 'warning',
+          }));
+        }
+      } else {
+        issues.push(createValidationIssue({
+          code: 'tx-codesystem-property-no-uri',
+          path,
+          resourceType: 'CodeSystem',
+          customMessage:
+            `This property has only a code ('${code}') and not a URI, ` +
+            'so it has no clearly defined meaning in the terminology ecosystem',
+          severityOverride: 'information',
+        }));
+      }
+    }
+
+    if (!uri) continue;
+    if (seenUris.has(uri)) {
+      issues.push(createValidationIssue({
+        code: 'business-rule-cs-property-duplicate-uri', path, resourceType: 'CodeSystem',
+        customMessage: `A property is already defined with the URI '${uri}'`, severityOverride: 'error',
+      }));
+      continue;
+    }
+    seenUris.add(uri);
+
+    if (!uri.startsWith(HL7_CONCEPT_PROPERTY_NAMESPACE)) continue;
+    const suffix = uri.slice(HL7_CONCEPT_PROPERTY_NAMESPACE.length);
+    if (!HL7_KNOWN_CONCEPT_PROPERTIES.has(suffix)) {
+      if (fhirVersion !== 'R4') {
+        issues.push(createValidationIssue({
+          code: 'tx-codesystem-property-uri-unresolvable',
+          path,
+          resourceType: 'CodeSystem',
+          customMessage:
+            `The uri '${uri}' for the property '${code ?? suffix}' implies ` +
+            'a property exists in the referenced HL7 CodeSystem, but none was found',
+          severityOverride: 'warning',
+        }));
+      }
+      issues.push(createValidationIssue({
+        code: 'business-rule-cs-unknown-hl7-property',
+        path,
+        resourceType: 'CodeSystem',
+        customMessage:
+          `Unknown CodeSystem Property '${uri}'. ` +
+          'If you are creating your own property, do not create it in the HL7 namespace',
+        severityOverride: 'error',
+      }));
+      continue;
+    }
+
+    if (code && code !== suffix) {
+      issues.push(createValidationIssue({
+        code: 'business-rule-cs-property-uri-code',
+        path,
+        resourceType: 'CodeSystem',
+        customMessage:
+          `The URI '${uri}' is normally assigned the code '${suffix}'. ` +
+          `Using the code '${code}' will usually create confusion in ValueSet filters etc`,
+        severityOverride: 'error',
+      }));
+    }
+    const expectedType = HL7_STANDARD_PROPERTY_TYPES[suffix];
+    if (propType && expectedType && propType !== expectedType) {
+      issues.push(createValidationIssue({
+        code: 'business-rule-cs-property-type',
+        path,
+        resourceType: 'CodeSystem',
+        customMessage: `Wrong type '${propType}': The URI '${uri}' identifies a property that has the type '${expectedType}'`,
+        severityOverride: 'error',
+      }));
+    }
+  }
+  return declaredByCode;
+}
+
+function validateConceptDesignationsAndProperties(
+  codeSystem: FhirRecord,
+  conceptNodes: ConceptNode[],
+  declaredByCode: Map<string, { type?: string; uri?: string }>,
+  issues: ValidationIssue[],
+): void {
+  const baseLang = getString(codeSystem.language);
+  const allCodes = new Set(conceptNodes.map(n => getString(n.concept.code)).filter((c): c is string => Boolean(c)));
+  const isComplete = codeSystem.content === 'complete';
+
+  for (const node of conceptNodes) {
+    const designations = Array.isArray(node.concept.designation) ? node.concept.designation : [];
+    const baseDisplay = getString(node.concept.display) ?? '';
+    const seenNoUseByLang = new Map<string, string>();
+    for (let di = 0; di < designations.length; di++) {
+      const des = toRecord(designations[di]);
+      if (!des || des.use !== undefined) continue;
+      const desLang = getString(des.language) ?? baseLang;
+      const langKey = (desLang ?? '').toLowerCase();
+      if (baseLang && desLang && langKey === baseLang.toLowerCase()) {
+        issues.push(createValidationIssue({
+          code: 'business-rule-cs-designation-use',
+          path: `${node.path}.designation[${di}]`,
+          resourceType: 'CodeSystem',
+          customMessage:
+            `The designation '${getString(des.value) ?? ''}' has no use and is in the same language ` +
+            `('${desLang}'), so is not differentiated from the base display ('${baseDisplay}')`,
+          severityOverride: 'warning',
+        }));
+      } else {
+        const priorValue = seenNoUseByLang.get(langKey);
+        if (priorValue !== undefined) {
+          const langLabel = desLang ? ` ('${desLang}')` : '';
+          issues.push(createValidationIssue({
+            code: 'business-rule-cs-designation-use',
+            path: `${node.path}.designation[${di}]`,
+            resourceType: 'CodeSystem',
+            customMessage:
+              `The designation '${getString(des.value) ?? ''}' has no use and is in the same language` +
+              `${langLabel} as another designation ('${priorValue}')`,
+            severityOverride: 'warning',
+          }));
+        } else {
+          seenNoUseByLang.set(langKey, getString(des.value) ?? '');
+        }
+      }
+    }
+
+    const props = Array.isArray(node.concept.property) ? node.concept.property : [];
+    for (let pi = 0; pi < props.length; pi++) {
+      const prop = toRecord(props[pi]);
+      if (!prop) continue;
+      const propCode = getString(prop.code);
+      const propPath = `${node.path}.property[${pi}]`;
+      const declared = propCode ? declaredByCode.get(propCode) : undefined;
+      if (propCode && !declared) {
+        issues.push(createValidationIssue({
+          code: 'business-rule-cs-concept-property-definition',
+          path: propPath,
+          resourceType: 'CodeSystem',
+          customMessage:
+            `The property '${propCode}' has no definition in CodeSystem.property. ` +
+            "Many terminology tools won't know what to do with it",
+          severityOverride: 'warning',
+        }));
+      }
+
+      const valueField = PROPERTY_VALUE_FIELDS.find(([field]) => prop[field] !== undefined);
+      const actualType = valueField?.[1];
+      const rawValue = valueField ? prop[valueField[0]] : undefined;
+      if (declared?.type && actualType && actualType !== declared.type) {
+        issues.push(createValidationIssue({
+          code: 'business-rule-cs-concept-property-type',
+          path: propPath,
+          resourceType: 'CodeSystem',
+          customMessage:
+            `The property '${propCode}' has the invalid type '${actualType}', ` +
+            `when it is defined to have the type '${declared.type}'`,
+          severityOverride: 'error',
+        }));
+      }
+
+      if (propCode === 'synonym' || declared?.uri === `${HL7_CONCEPT_PROPERTY_NAMESPACE}synonym`) {
+        const synCode = rawValue !== undefined && rawValue !== null ? String(rawValue) : undefined;
+        if (synCode && isComplete && !allCodes.has(synCode)) {
+          issues.push(createValidationIssue({
+            code: 'business-rule-cs-synonym-code',
+            path: propPath,
+            resourceType: 'CodeSystem',
+            customMessage: `The synonym '${synCode}' is not also defined in the code system`,
+            severityOverride: 'warning',
+          }));
+        }
+      }
+    }
+  }
+}
+
+function toRecord(value: unknown): FhirRecord | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as FhirRecord
+    : undefined;
+}
+
+function getString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
 }

@@ -1,6 +1,6 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { getValidationTargets } from '../business-rules/index.js';
-import { getDirectValue, isValueEmpty } from '../core/executors/structural-executor-helpers.js';
+import { getDirectValue, isValueEmpty } from '../core/executors/structural-primitive-sanity-rules.js';
 import type { ElementDefinition, StructureDefinition } from '../core/structure-definition-types.js';
 import { createValidationIssue } from '../issues/index.js';
 

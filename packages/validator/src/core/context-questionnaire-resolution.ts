@@ -1,11 +1,9 @@
-import {
-  getProfileSource,
-  type ProfileSourceContext,
-} from '../persistence/index.js';
+import type { ValidationIssue } from '@records-fhir/validation-types';
+import type { BundleCanonicalResolver } from './multi-aspect-bundle-entry-validation.js';
+import type { QuestionnaireContextRegistry } from './questionnaire-context-registry.js';
+import { getProfileSource, type ProfileSourceContext } from '../persistence/index.js';
 import { resolveValueSetPackageDirectories } from '../validators/valueset-package-resource-access.js';
 import { findResourceByCanonicalScan, findResourceInPackages, ValueSetPackageIndexCache } from '../validators/valueset-package-search.js';
-import type { BundleCanonicalResolver } from './multi-aspect-bundle-reference-resolver.js';
-import type { QuestionnaireContextRegistry } from './questionnaire-context-registry.js';
 
 type FhirResource = Record<string, unknown>;
 
@@ -117,4 +115,23 @@ function isMatchingQuestionnaire(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export type EngineFhirVersion = 'R4' | 'R5' | 'R6';
+
+export function withIssueSchemaVersion<T extends ValidationIssue>(
+  issue: T,
+  fhirVersion: EngineFhirVersion,
+): T {
+  return {
+    ...issue,
+    schemaVersion: fhirVersion,
+  };
+}
+
+export function withIssuesSchemaVersion<T extends ValidationIssue>(
+  issues: T[],
+  fhirVersion: EngineFhirVersion,
+): T[] {
+  return issues.map(issue => withIssueSchemaVersion(issue, fhirVersion));
 }

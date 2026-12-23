@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
+import { verifiedCodeSystemResult, type CodeSystemValidationResult } from './code-system-validation-evidence.js';
 import type { CodeSystem, CodeSystemConcept } from './valueset-types.js';
-import type { CodeSystemValidationResult } from './terminology-api-types.js';
-import { verifiedCodeSystemResult } from './code-system-validation-evidence.js';
+
 export const mixedProjectionContract = 'records.fhirsmith.terminology-projection.v2';
 export const importedSourceUrl = 'https://records-fhir.dev/StructureDefinition/imported-terminology-source';
 export const ownLabelCoverageUrl = 'https://records-fhir.dev/StructureDefinition/imported-terminology-label-coverage';

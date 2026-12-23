@@ -2,9 +2,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { RecordsValidator } from '../../core/validator-engine';
 import { writeMinimalR4CorePackage } from '../../core/__tests__/golden-quality-contracts';
-import { issueFingerprint } from '../../issues/issue-contract';
+import { RecordsValidator } from '../../core/validator-engine';
+import { issueFingerprint } from '../../issues/issue-factory';
 
 // Cache deltas prove expression execution independently of resource identities.
 const controls = Array.from({ length: 24 }, (_, index) => ({

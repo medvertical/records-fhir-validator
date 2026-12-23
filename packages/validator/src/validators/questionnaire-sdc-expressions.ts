@@ -1,30 +1,136 @@
+import type { ValidationIssue } from '@records-fhir/validation-types';
+import fhirpath from 'fhirpath';
+import { getFhirPathModel } from '../core/fhirpath-context.js';
+import { createValidationIssue } from '../issues/index.js';
+import { buildUserInvocationTable } from './fhirpath-custom-functions.js';
+import { VersionedExpressionCache } from './fhirpath-memberof-precheck.js';
+import { checkFhirpathSandbox } from './fhirpath-sandbox.js';
+import { visitQuestionnaireResponseItems } from './questionnaire-quantity-answer.js';
+import type { AnswerOption, EnableWhen, QuestionnaireExtension, QuestionnaireItem, QuestionnaireResponseItem } from './terminology-api-client.js';
+
 /**
- * SDC Questionnaire Expression Validator
+ * SDC Questionnaire Expression Extraction Helpers
  *
- * Evaluates Questionnaire-level and item-level FHIRPath expressions against a
- * QuestionnaireResponse:
- *  - `sdc-questionnaire-launchContext` (validating supplied launchContext inputs)
- *  - `sdc-questionnaire-enableWhenExpression`
- *  - `variable` extensions
- *  - `targetConstraint` extensions (root and item-level, status='in-progress' downgrade)
+ * Parses `sdc-questionnaire-launchContext`, `variable`,
+ * `sdc-questionnaire-enableWhenExpression`, and `targetConstraint`
+ * extensions from Questionnaire and Questionnaire.item resources.
  */
 
-import fhirpath from 'fhirpath';
-import type { ValidationIssue } from '@records-fhir/validation-types';
-import { createValidationIssue } from '../issues/index.js';
-import { getFhirPathModel } from '../core/fhirpath-context.js';
-import { buildUserInvocationTable } from './fhirpath-custom-functions.js';
-import { VersionedExpressionCache } from './fhirpath-expression-cache-core.js';
-import type { QuestionnaireItem, QuestionnaireResponseItem } from './questionnaire-types.js';
-import { visitQuestionnaireResponseItems } from './questionnaire-response-traversal.js';
-import {
-  type LaunchContextDecl,
-  type TargetConstraintDecl,
-  parseEnableWhenExpressions,
-  parseLaunchContextDecls,
-  parseTargetConstraints,
-  parseVariableExtensions,
-} from './questionnaire-sdc-expression-extraction.js';
+const LAUNCH_CONTEXT_EXT =
+  'http://hl7.org/fhir/uv/sdc/StructureDefinition/sdc-questionnaire-launchContext';
+const ENABLE_WHEN_EXPR_EXT =
+  'http://hl7.org/fhir/uv/sdc/StructureDefinition/sdc-questionnaire-enableWhenExpression';
+const FIPHR_ENABLE_WHEN_EXT =
+  'http://phr.kanta.fi/StructureDefinition/fiphr-ext-questionnaire-enablewhen';
+const VARIABLE_EXT =
+  'http://hl7.org/fhir/StructureDefinition/variable';
+const TARGET_CONSTRAINT_EXT =
+  'http://hl7.org/fhir/StructureDefinition/targetConstraint';
+
+export interface LaunchContextDecl {
+  name: string;
+  types: string[];
+}
+
+export interface TargetConstraintDecl {
+  key: string;
+  severity: 'error' | 'warning';
+  human: string;
+  expression: string;
+}
+
+export interface VariableDecl {
+  name: string;
+  expression: string;
+}
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function parseLaunchContextDecls(extensions: unknown): Map<string, LaunchContextDecl> {
+  const map = new Map<string, LaunchContextDecl>();
+  if (!Array.isArray(extensions)) return map;
+  for (const ext of extensions) {
+    if (!isRecord(ext) || ext.url !== LAUNCH_CONTEXT_EXT || !Array.isArray(ext.extension)) continue;
+    let name: string | undefined;
+    const types: string[] = [];
+    for (const sub of ext.extension) {
+      if (!isRecord(sub)) continue;
+      if (sub.url === 'name') {
+        if (isRecord(sub.valueCoding) && typeof sub.valueCoding.code === 'string') name = sub.valueCoding.code;
+        else if (typeof sub.valueId === 'string') name = sub.valueId;
+      } else if (sub.url === 'type' && typeof sub.valueCode === 'string') {
+        types.push(sub.valueCode);
+      }
+    }
+    if (name) map.set(name, { name, types });
+  }
+  return map;
+}
+
+export function parseTargetConstraints(extensions: unknown): TargetConstraintDecl[] {
+  const out: TargetConstraintDecl[] = [];
+  if (!Array.isArray(extensions)) return out;
+  for (const ext of extensions) {
+    if (!isRecord(ext) || ext.url !== TARGET_CONSTRAINT_EXT || !Array.isArray(ext.extension)) continue;
+    let key = '';
+    let severity: 'error' | 'warning' = 'error';
+    let human = '';
+    let expression = '';
+    let language = 'text/fhirpath';
+    for (const sub of ext.extension) {
+      if (!isRecord(sub)) continue;
+      if (sub.url === 'key' && typeof sub.valueId === 'string') key = sub.valueId;
+      else if (sub.url === 'severity' && (sub.valueCode === 'error' || sub.valueCode === 'warning')) severity = sub.valueCode;
+      else if (sub.url === 'human' && typeof sub.valueString === 'string') human = sub.valueString;
+      else if (sub.url === 'expression' && isRecord(sub.valueExpression)) {
+        if (typeof sub.valueExpression.expression === 'string') expression = sub.valueExpression.expression;
+        if (typeof sub.valueExpression.language === 'string') language = sub.valueExpression.language;
+      }
+    }
+    if (key && expression && language === 'text/fhirpath') {
+      out.push({ key, severity, human, expression });
+    }
+  }
+  return out;
+}
+
+export function parseVariableExtensions(extensions: unknown): VariableDecl[] {
+  const out: VariableDecl[] = [];
+  if (!Array.isArray(extensions)) return out;
+  for (const ext of extensions) {
+    if (!isRecord(ext) || ext.url !== VARIABLE_EXT) continue;
+    const expr = isRecord(ext.valueExpression) ? ext.valueExpression : undefined;
+    const name = typeof expr?.name === 'string' ? expr.name : undefined;
+    const body = typeof expr?.expression === 'string' ? expr.expression : undefined;
+    const lang = typeof expr?.language === 'string' ? expr.language : 'text/fhirpath';
+    if (!name || !body || lang !== 'text/fhirpath') continue;
+    out.push({ name, expression: body });
+  }
+  return out;
+}
+
+export function parseEnableWhenExpressions(extensions: unknown): string[] {
+  const out: string[] = [];
+  if (!Array.isArray(extensions)) return out;
+  for (const ext of extensions) {
+    if (!isRecord(ext)) continue;
+    if (ext.url === FIPHR_ENABLE_WHEN_EXT) {
+      if (typeof ext.valueString === 'string' && ext.valueString.trim().length > 0) {
+        out.push(ext.valueString.trim());
+      }
+      continue;
+    }
+    if (ext.url !== ENABLE_WHEN_EXPR_EXT) continue;
+    const expr = isRecord(ext.valueExpression) ? ext.valueExpression : undefined;
+    const body = typeof expr?.expression === 'string' ? expr.expression : undefined;
+    const lang = typeof expr?.language === 'string' ? expr.language : 'text/fhirpath';
+    if (!body || lang !== 'text/fhirpath') continue;
+    out.push(body);
+  }
+  return out;
+}
 
 export type LaunchContextInput =
   | { kind: 'resource'; resource: Record<string, unknown>; source?: string }
@@ -284,6 +390,11 @@ function evalFhirPath(
   env: Record<string, unknown>,
   fhirVersion: unknown,
 ): unknown[] {
+  // SDC Questionnaire expressions routinely traverse nested item trees via `repeat(item)`.
+  const sandbox = checkFhirpathSandbox(expression, { allowRepeat: true });
+  if (!sandbox.ok) {
+    throw new Error(`Unsafe SDC FHIRPath expression rejected: ${sandbox.reason ?? 'sandbox limit exceeded'}`);
+  }
   const version = fhirVersion === 'R5' || fhirVersion === 'R6' ? fhirVersion : 'R4';
   const compiled = sdcExpressionCache.getOrCompile(expression, version);
   const out = compiled(node, env);
@@ -305,4 +416,125 @@ function findMissingEnvVar(expression: string, env: Record<string, unknown>): st
     if (!Object.hasOwn(env, varName)) return varName;
   }
   return undefined;
+}
+
+const QUESTIONNAIRE_ITEM_TYPES: ReadonlySet<string> = new Set([
+  'group', 'display', 'boolean', 'decimal', 'integer', 'date', 'dateTime',
+  'time', 'string', 'text', 'url', 'choice', 'open-choice', 'attachment',
+  'reference', 'quantity',
+]);
+
+export function normalizeQuestionnaireItem(item: Record<string, unknown>): QuestionnaireItem | undefined {
+  if (typeof item.linkId !== 'string' || !isQuestionnaireItemType(item.type)) return undefined;
+
+  const answerOptions = Array.isArray(item.answerOption)
+    ? item.answerOption.map(normalizeAnswerOption)
+    : undefined;
+  const enableWhen = Array.isArray(item.enableWhen)
+    ? item.enableWhen.flatMap(entry => {
+        const normalized = normalizeEnableWhen(entry);
+        return normalized ? [normalized] : [];
+      })
+    : undefined;
+  const extensions = Array.isArray(item.extension)
+    ? item.extension.flatMap(entry => {
+        const normalized = normalizeQuestionnaireExtension(entry);
+        return normalized ? [normalized] : [];
+      })
+    : undefined;
+
+  return {
+    linkId: item.linkId,
+    type: item.type,
+    ...(typeof item.text === 'string' ? { text: item.text } : {}),
+    ...(typeof item.required === 'boolean' ? { required: item.required } : {}),
+    ...(typeof item.repeats === 'boolean' ? { repeats: item.repeats } : {}),
+    ...(typeof item.readOnly === 'boolean' ? { readOnly: item.readOnly } : {}),
+    ...(typeof item.maxLength === 'number' ? { maxLength: item.maxLength } : {}),
+    ...(answerOptions ? { answerOption: answerOptions } : {}),
+    ...(typeof item.answerValueSet === 'string' ? { answerValueSet: item.answerValueSet } : {}),
+    ...(enableWhen ? { enableWhen } : {}),
+    ...(item.enableBehavior === 'all' || item.enableBehavior === 'any'
+      ? { enableBehavior: item.enableBehavior }
+      : {}),
+    ...(extensions ? { extension: extensions } : {}),
+    ...(Array.isArray(item.item) ? { item: item.item } : {}),
+  };
+}
+
+function isQuestionnaireItemType(value: unknown): value is QuestionnaireItem['type'] {
+  return typeof value === 'string' && QUESTIONNAIRE_ITEM_TYPES.has(value);
+}
+
+function normalizeAnswerOption(value: unknown): AnswerOption {
+  const option = asRecord(value);
+  if (!option) return {};
+  const coding = asRecord(option.valueCoding);
+  const reference = asRecord(option.valueReference);
+  const extensions = Array.isArray(option.extension)
+    ? option.extension.flatMap(entry => {
+        const extension = asRecord(entry);
+        return extension && typeof extension.url === 'string'
+          ? [{ url: extension.url, ...(typeof extension.valueBoolean === 'boolean' ? { valueBoolean: extension.valueBoolean } : {}) }]
+          : [];
+      })
+    : undefined;
+  return {
+    ...(typeof option.valueInteger === 'number' ? { valueInteger: option.valueInteger } : {}),
+    ...(typeof option.valueDate === 'string' ? { valueDate: option.valueDate } : {}),
+    ...(typeof option.valueTime === 'string' ? { valueTime: option.valueTime } : {}),
+    ...(typeof option.valueString === 'string' ? { valueString: option.valueString } : {}),
+    ...(coding && typeof coding.code === 'string' ? { valueCoding: {
+      code: coding.code,
+      ...(typeof coding.system === 'string' ? { system: coding.system } : {}),
+      ...(typeof coding.display === 'string' ? { display: coding.display } : {}),
+    } } : {}),
+    ...(reference && typeof reference.reference === 'string' ? { valueReference: { reference: reference.reference } } : {}),
+    ...(extensions ? { extension: extensions } : {}),
+  };
+}
+
+function normalizeEnableWhen(value: unknown): EnableWhen | undefined {
+  const condition = asRecord(value);
+  if (!condition || typeof condition.question !== 'string' || !isEnableWhenOperator(condition.operator)) {
+    return undefined;
+  }
+  const coding = asRecord(condition.answerCoding);
+  const quantity = asRecord(condition.answerQuantity);
+  const reference = asRecord(condition.answerReference);
+  return {
+    question: condition.question, operator: condition.operator,
+    ...(typeof condition.answerBoolean === 'boolean' ? { answerBoolean: condition.answerBoolean } : {}),
+    ...(typeof condition.answerDecimal === 'number' ? { answerDecimal: condition.answerDecimal } : {}),
+    ...(typeof condition.answerInteger === 'number' ? { answerInteger: condition.answerInteger } : {}),
+    ...(typeof condition.answerDate === 'string' ? { answerDate: condition.answerDate } : {}),
+    ...(typeof condition.answerDateTime === 'string' ? { answerDateTime: condition.answerDateTime } : {}),
+    ...(typeof condition.answerTime === 'string' ? { answerTime: condition.answerTime } : {}),
+    ...(typeof condition.answerString === 'string' ? { answerString: condition.answerString } : {}),
+    ...(coding && typeof coding.code === 'string' ? { answerCoding: { code: coding.code, ...(typeof coding.system === 'string' ? { system: coding.system } : {}) } } : {}),
+    ...(quantity && typeof quantity.value === 'number' ? { answerQuantity: { value: quantity.value, ...(typeof quantity.unit === 'string' ? { unit: quantity.unit } : {}) } } : {}),
+    ...(reference && typeof reference.reference === 'string' ? { answerReference: { reference: reference.reference } } : {}),
+  };
+}
+
+function isEnableWhenOperator(value: unknown): value is EnableWhen['operator'] {
+  return value === 'exists' || value === '=' || value === '!=' || value === '>'
+    || value === '<' || value === '>=' || value === '<=';
+}
+
+function normalizeQuestionnaireExtension(value: unknown): QuestionnaireExtension | undefined {
+  const source = asRecord(value);
+  if (!source) return undefined;
+  const extension: QuestionnaireExtension = {};
+  for (const [key, entry] of Object.entries(source)) {
+    if (key !== 'url') extension[key] = entry;
+  }
+  if (typeof source.url === 'string') extension.url = source.url;
+  return extension;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
 }

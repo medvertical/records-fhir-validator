@@ -30,4 +30,4 @@ export {
     CANONICAL_URL_SANITY_RULES,
     CANONICAL_URL_NORMALIZATIONS,
     normalizeCanonicalUrl,
-} from './builtin-rules.js';
+} from './advisor-rules.js';

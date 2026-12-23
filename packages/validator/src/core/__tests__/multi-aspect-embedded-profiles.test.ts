@@ -1,14 +1,14 @@
-import { describe, expect, it, vi } from 'vitest';
 import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
-import { buildMultiAspectValidateCallback } from '../multi-aspect-validate-callback.js';
-import type { MultiAspectDeps } from '../multi-aspect-dependencies.js';
+import { describe, expect, it, vi } from 'vitest';
 import type { MultiAspectResourceContext } from '../multi-aspect-resource-preparation.js';
-import { validateBundleEntryResources } from '../validator-bundle-entry-validation.js';
-import type { BundleEntryValidationDeps } from '../validator-bundle-entry-validation.js';
-import { validateContainedResourceTree } from '../validator-contained-issues.js';
+import { validateContainedResourceTree } from '../multi-aspect-aspect-execution.js';
+import type { MultiAspectDeps } from '../multi-aspect-bundle-entry-validation.js';
+import { buildMultiAspectValidateCallback } from '../multi-aspect-validate-callback.js';
 import { validateParametersResourceTree } from '../parameters-resource-validation.js';
+import { validateBundleEntryResources, type BundleEntryValidationDeps } from '../validator-initialization.js';
 
-vi.mock('../profile-loader-utils', () => ({
+vi.mock('../profile-loader-utils', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../profile-loader-utils')>()),
   loadProfileOrBase: vi.fn(async (_loader, _generator, profileUrl: string, resourceType: string) => ({
     structureDef: { resourceType: 'StructureDefinition', type: resourceType, url: profileUrl, snapshot: { element: [] } },
     declaredProfileUrl: profileUrl, usedBaseFallback: false,

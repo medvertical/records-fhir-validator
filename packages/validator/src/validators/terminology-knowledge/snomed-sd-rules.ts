@@ -1,29 +1,7 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
-import {
-  SNOMED_SYSTEM,
-  type FhirRelease,
-  type TxKnowledgeLookupClient,
-} from './tx-knowledge-lookup.js';
+import { checkAllergyTag, checkBodySiteTag, checkConditionTag, checkMedicationTag, checkNonLateralizableSite, checkProcedureTag, checkSpecimenTag, extractSnomedCodes, formatSnomedLabel, isPlannedProcedure, lookupSideCode, makeIssue, makeObservationFindingIssue, resolveConceptLaterality, toRecord, type FhirRecord, type ResolvedLaterality } from './snomed-clinical-rules.js';
+import { SNOMED_SYSTEM, type FhirRelease, type TxKnowledgeLookupClient } from './tx-knowledge-lookup.js';
 import type { TerminologyResolutionConfig } from '../valueset-types.js';
-import {
-  SIDE_CODES,
-  checkAllergyTag,
-  checkBodySiteTag,
-  checkConditionTag,
-  checkMedicationTag,
-  checkNonLateralizableSite,
-  checkProcedureTag,
-  checkSpecimenTag,
-  extractSnomedCodes,
-  formatSnomedLabel,
-  isPlannedProcedure,
-  makeIssue,
-  makeObservationFindingIssue,
-  resolveConceptLaterality,
-  toRecord,
-  type FhirRecord,
-  type ResolvedLaterality,
-} from './snomed-rule-helpers.js';
 
 const MEDICATION_STATEMENT_TYPES = new Set([
   'MedicationStatement', 'MedicationRequest', 'MedicationAdministration', 'MedicationDispense',
@@ -208,7 +186,8 @@ function findSdLateralityExtension(
     if (!isLat) continue;
     const valEl = findElement(elements, `${id}.value[x]`) ?? findElement(elements, `${id}.valueCodeableConcept`);
     for (const code of extractCodesFromElement(valEl)) {
-      if (SIDE_CODES[code]) return { sliceId: id, side: SIDE_CODES[code] };
+      const side = lookupSideCode(code);
+      if (side) return { sliceId: id, side };
     }
   }
   return null;

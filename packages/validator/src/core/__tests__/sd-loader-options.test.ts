@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { resolveStructureDefinitionLoaderOptions } from '../sd-loader-options.js';
+import { resolveStructureDefinitionLoaderOptions } from '../sd-loader-runtime.js';
 
 vi.mock('../sd-loader-bundled-path.js', () => ({
   resolveDefaultBundledProfilesPath: () => '/installed/bundled',

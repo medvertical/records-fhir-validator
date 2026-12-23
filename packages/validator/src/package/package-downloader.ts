@@ -1,24 +1,10 @@
-import { PackageRegistryClient } from './package-registry-client.js';
 import { logger } from '../logger.js';
-import {
-  packageErrorMetadata,
-  packageReferenceMetadata,
-} from './package-artifact-policy.js';
-import {
-  getDefaultPackageCachePath,
-  isValidPackageReference,
-  resolvePackageDownloadRequest,
-  resolvePackageInstallationTarget,
-} from './package-download-request-policy.js';
-import type {
-  PackageDownloadOptions,
-  ResolvedPackageDownloadOptions,
-} from './package-download-request-policy.js';
-import { PackageInstallationStore } from './package-installation-store.js';
-import { ForceAwareOperationLocks } from './package-operation-locks.js';
 import { PackageArchiveInstaller } from './package-archive-installer.js';
+import { ForceAwareOperationLocks, getDefaultPackageCachePath, isValidPackageReference, packageErrorMetadata, packageReferenceMetadata, resolvePackageDownloadRequest, resolvePackageInstallationTarget, type PackageDownloadOptions, type ResolvedPackageDownloadOptions } from './package-artifact-policy.js';
+import { PackageInstallationStore } from './package-installation-store.js';
+import { PackageRegistryClient } from './package-registry-client.js';
 
-export type { PackageDownloadOptions } from './package-download-request-policy.js';
+export type { PackageDownloadOptions } from './package-artifact-policy.js';
 
 export interface DownloadResult {
   success: boolean;

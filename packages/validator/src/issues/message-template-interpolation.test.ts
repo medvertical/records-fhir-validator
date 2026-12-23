@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { interpolateMessageTemplate } from './message-template-interpolation';
+import { interpolateMessageTemplate } from './message-templates';
 
 describe('interpolateMessageTemplate', () => {
   it('substitutes supplied parameters', () => {

@@ -1,33 +1,173 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { TerminologySourceContexts, type TerminologySourceSnapshot } from './terminology-source-context.js';
-import { ValueSetPackagePublicationContexts } from './valueset-package-publication-context.js';
-/**
- * Boundary for resolving terminology resources from FHIR package stores: the
- * host's tenant-scoped packages first, then the filesystem stores.
- */
+import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveDefaultBundledProfilesPath } from '../core/sd-loader-bundled-path.js';
 import { logger } from '../logger.js';
-import { findInExampleFolders } from './valueset-package-example-folders.js';
-import { validationFailureMetadata } from '../utils/validation-execution-failure.js';
-import {
-    getProfileSource,
-    getProfileSourcePackageDirectories,
-    type ProfileSourceContext,
-} from '../persistence/index.js';
-import {
-    findResourceByCanonicalScan,
-    findResourceInPackages,
-    isSameMajorFallback,
-    packagesDeclaringCanonical,
-    ValueSetPackageIndexCache,
-} from './valueset-package-search.js';
-import {
-    rankedDeclarationsForCanonical,
-    readDeclaredResource,
-} from './valueset-package-declaration-search.js';
+import { pinnedCanonicalSourceDir } from '../package/canonical-pin-context.js';
+import { exampleFolderDeclarations, readExampleFolderResource } from '../package/package-artifact-policy.js';
+import { getProfileSource, getProfileSourcePackageDirectories, type ProfileSourceContext } from '../persistence/index.js';
+import { validationFailureMetadata } from '../utils/sensitive-logging-metadata.js';
+import { TerminologySourceContexts, type TerminologySourceSnapshot } from './terminology-operation-cache.js';
+import type { CanonicalDeclaration } from './valueset-package-canonical-index.js';
+import { declarationsDeclaringCanonical, findResourceByCanonicalScan, findResourceInPackages, isCanonicalMatch, isSameMajorFallback, packageMatchesMajor, packagesDeclaringCanonical, prepareDecodedCodeSystem, ValueSetPackageIndexCache, ValueSetPackagePublicationContexts, type PackageResourceReadObserver } from './valueset-package-search.js';
+import { comparePackageVersions, isBetterPackageCandidate, isCanonicalAuthorityPackage, type PackageMatchCandidate } from './valueset-types.js';
+
+/**
+ * Resolving a canonical from what the package indexes declare, rather than by
+ * opening files to see what they hold.
+ */
+
+/**
+ * Where the stores say this canonical lives, best candidate first, or null when
+ * no index covers them. Ranking on the index rather than on parsed files is what
+ * lets the caller open one file: `CodeSystem-v3-ActCode.json` was read eight
+ * times, 1.45 MB each, only to compare its `url` and `version`.
+ */
+export async function rankedDeclarationsForCanonical(
+    packageDirectories: string[],
+    resourceType: string,
+    canonical: string,
+    preferredFhirMajor: string | undefined,
+    requestedVersion: string | undefined,
+): Promise<readonly RankedDeclaration[] | null> {
+    const declarations = await declarationsDeclaringCanonical(
+        packageDirectories, resourceType, canonical,
+    );
+    if (!declarations) return null;
+
+    const ranked: RankedDeclaration[] = [];
+    for (const [storeRank, rootDir] of packageDirectories.entries()) {
+        for (const declaration of declarations) {
+            // A version the index records but the request rules out cannot win,
+            // and reading it would only confirm that.
+            if (requestedVersion
+                && declaration.version
+                && declaration.version !== requestedVersion
+                && !isSameMajorFallback(declaration.version, requestedVersion)) continue;
+            const packagePath = await packageRoot(rootDir, declaration.packageName);
+            if (packagePath) ranked.push({ declaration, storeRank, packagePath });
+        }
+    }
+    const pinnedPackage = pinnedCanonicalSourceDir(canonical, requestedVersion);
+    return ranked.sort((left, right) =>
+        compareDeclarations(left, right, canonical, preferredFhirMajor, requestedVersion, pinnedPackage));
+}
+
+export type RankedDeclaration = {
+    declaration: CanonicalDeclaration;
+    storeRank: number;
+    packagePath: string;
+};
+
+function compareDeclarations(
+    left: RankedDeclaration,
+    right: RankedDeclaration,
+    canonical: string,
+    preferredFhirMajor: string | undefined,
+    requestedVersion: string | undefined,
+    pinnedPackage: string | null,
+): number {
+    const exact = Number(right.declaration.version === requestedVersion)
+        - Number(left.declaration.version === requestedVersion);
+    if (requestedVersion && exact !== 0) return exact;
+    // The package a dependency pin took the version from holds the copy the
+    // IG was published against; others may ship stale content under it.
+    const pinned = Number(right.declaration.packageName === pinnedPackage)
+        - Number(left.declaration.packageName === pinnedPackage);
+    if (pinned !== 0) return pinned;
+    return isBetterPackageCandidate(
+        candidateOf(left, canonical, preferredFhirMajor),
+        candidateOf(right, canonical, preferredFhirMajor),
+    ) ? -1 : 1;
+}
+
+function candidateOf(
+    entry: RankedDeclaration,
+    canonical: string,
+    preferredFhirMajor: string | undefined,
+): PackageMatchCandidate {
+    return {
+        packageName: entry.declaration.packageName,
+        isPreferredFhirMajor: packageMatchesMajor(entry.declaration.packageName, preferredFhirMajor),
+        isCanonicalAuthority: isCanonicalAuthorityPackage(entry.declaration.packageName, canonical),
+        storeRank: entry.storeRank,
+        resourceVersion: entry.declaration.version,
+    };
+}
+
+// Both package layouts the index accepts: `<name>/package` and a bare `<name>`.
+async function packageRoot(rootDir: string, packageName: string): Promise<string | null> {
+    const base = path.join(rootDir, packageName);
+    for (const candidate of [path.join(base, 'package'), base]) {
+        try {
+            if ((await fs.stat(candidate)).isDirectory()) return candidate;
+        } catch { /* try the other layout */ }
+    }
+    return null;
+}
+
+/**
+ * Reads the ranked candidates in order and returns the first that proves out.
+ * Normally that is one file: the ranking already used the url and version the
+ * index recorded, and the parse only confirms them.
+ */
+export async function readDeclaredResource<T extends DeclaredResource>(
+    ranked: readonly RankedDeclaration[],
+    canonical: string,
+    requestedVersion?: string,
+    onRead?: PackageResourceReadObserver,
+): Promise<T | null> {
+    let fallback: T | null = null;
+    for (const entry of ranked) {
+        const parsed = await readDeclaration<T>(entry, onRead);
+        if (!parsed || !isCanonicalMatch(parsed, canonical)) continue;
+        if (requestedVersion && parsed.version === requestedVersion) return parsed;
+        if (!isSameMajorFallback(parsed.version, requestedVersion)) continue;
+        if (!requestedVersion) return await newerContentCopy<T>(ranked, entry, parsed, canonical, onRead) ?? parsed;
+        fallback ??= parsed;
+    }
+    return fallback;
+}
+
+type DeclaredResource = { url?: string; version?: string; content?: unknown };
+
+async function readDeclaration<T>(entry: RankedDeclaration, onRead?: PackageResourceReadObserver): Promise<T | null> {
+    try {
+        const sourcePath = path.join(entry.packagePath, entry.declaration.filename);
+        const content = await fs.readFile(sourcePath, 'utf8');
+        const parsed = prepareDecodedCodeSystem(JSON.parse(content)) as T;
+        if (parsed && typeof parsed === 'object') await onRead?.(parsed, sourcePath, content);
+        return parsed;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * A CodeSystem that leaves its content out defers to a newer copy that carries
+ * it, as in the reference validator, which resolves the newest version it has:
+ * THO only names CDC Race & Ethnicity, US Core 3.1.1 ships it complete. The
+ * canonical's own authority keeps the last word — THO withholds licensed v2
+ * tables on purpose, and core's older complete copies must not undo that.
+ */
+async function newerContentCopy<T extends DeclaredResource>(
+    ranked: readonly RankedDeclaration[],
+    chosen: RankedDeclaration,
+    stub: T,
+    canonical: string,
+    onRead?: PackageResourceReadObserver,
+): Promise<T | null> {
+    if (stub.content !== 'not-present') return null;
+    if (isCanonicalAuthorityPackage(chosen.declaration.packageName, canonical)) return null;
+    for (const entry of ranked) {
+        if (entry === chosen || comparePackageVersions(entry.declaration.version, stub.version) <= 0) continue;
+        const copy = await readDeclaration<T>(entry, onRead);
+        if (copy && isCanonicalMatch(copy, canonical) && copy.content === 'complete') return copy;
+    }
+    return null;
+}
 
 interface CanonicalResource {
     url?: string;
@@ -331,4 +471,223 @@ function expandHomePath(pathValue: string): string {
         return pathValue.replace('~', homeDirectory);
     }
     return pathValue;
+}
+
+/**
+ * A CodeSystem or ValueSet that an installed package defines only among its
+ * examples (CPG's `chf-codes`), for a canonical no package root declares.
+ */
+async function findInExampleFolders<T extends { url?: string; version?: string; resourceType?: string }>(
+    directories: string[],
+    resourceType: string,
+    canonical: string,
+    requestedVersion?: string,
+    onUnusableDeclaration?: () => void,
+): Promise<T | null> {
+    const url = canonical.split('|')[0];
+    let fallback: T | null = null;
+    for (const declaration of await exampleFolderDeclarations(directories, resourceType, url)) {
+        const resource = await readExampleFolderResource<T>(declaration.file);
+        if (!resource || resource.url !== url || resource.resourceType !== resourceType) { onUnusableDeclaration?.(); continue; }
+        if (!requestedVersion || resource.version === requestedVersion) return resource;
+        if (isSameMajorFallback(resource.version, requestedVersion)) fallback ??= resource;
+    }
+    return fallback;
+}
+
+// Local expansions for small, spec-fixed required-binding ValueSets so they
+// validate without a terminology server (gap P-3 step a).
+//
+// INVARIANT: only ValueSets whose code set is *identical across R4/R5* may
+// live here — this map is not version-keyed, and the local expansion is
+// authoritative for required bindings, so a version-divergent set (e.g.
+// encounter-status, composition-status, quantity-comparator) would produce
+// false positives on the versions it does not match. Every entry below is
+// stable across R4 and R5.
+export const KNOWN_VALUE_SET_EXPANSIONS: Record<string, string[]> = {
+  'http://hl7.org/fhir/ValueSet/administrative-gender': [
+    'http://hl7.org/fhir/administrative-gender|male',
+    'http://hl7.org/fhir/administrative-gender|female',
+    'http://hl7.org/fhir/administrative-gender|other',
+    'http://hl7.org/fhir/administrative-gender|unknown',
+    'male', 'female', 'other', 'unknown'
+  ],
+
+  'http://hl7.org/fhir/ValueSet/name-use': [
+    'http://hl7.org/fhir/name-use|usual',
+    'http://hl7.org/fhir/name-use|official',
+    'http://hl7.org/fhir/name-use|temp',
+    'http://hl7.org/fhir/name-use|nickname',
+    'http://hl7.org/fhir/name-use|anonymous',
+    'http://hl7.org/fhir/name-use|old',
+    'http://hl7.org/fhir/name-use|maiden',
+    'usual', 'official', 'temp', 'nickname', 'anonymous', 'old', 'maiden'
+  ],
+
+  'http://hl7.org/fhir/ValueSet/identifier-use': [
+    'http://hl7.org/fhir/identifier-use|usual',
+    'http://hl7.org/fhir/identifier-use|official',
+    'http://hl7.org/fhir/identifier-use|temp',
+    'http://hl7.org/fhir/identifier-use|secondary',
+    'http://hl7.org/fhir/identifier-use|old',
+    'usual', 'official', 'temp', 'secondary', 'old'
+  ],
+
+  'http://hl7.org/fhir/ValueSet/contact-point-system': [
+    'http://hl7.org/fhir/contact-point-system|phone',
+    'http://hl7.org/fhir/contact-point-system|fax',
+    'http://hl7.org/fhir/contact-point-system|email',
+    'http://hl7.org/fhir/contact-point-system|pager',
+    'http://hl7.org/fhir/contact-point-system|url',
+    'http://hl7.org/fhir/contact-point-system|sms',
+    'http://hl7.org/fhir/contact-point-system|other',
+    'phone', 'fax', 'email', 'pager', 'url', 'sms', 'other'
+  ],
+
+  'http://hl7.org/fhir/ValueSet/contact-point-use': [
+    'http://hl7.org/fhir/contact-point-use|home',
+    'http://hl7.org/fhir/contact-point-use|work',
+    'http://hl7.org/fhir/contact-point-use|temp',
+    'http://hl7.org/fhir/contact-point-use|old',
+    'http://hl7.org/fhir/contact-point-use|mobile',
+    'home', 'work', 'temp', 'old', 'mobile'
+  ],
+
+  'http://hl7.org/fhir/ValueSet/observation-status': [
+    'http://hl7.org/fhir/observation-status|registered',
+    'http://hl7.org/fhir/observation-status|preliminary',
+    'http://hl7.org/fhir/observation-status|final',
+    'http://hl7.org/fhir/observation-status|amended',
+    'http://hl7.org/fhir/observation-status|corrected',
+    'http://hl7.org/fhir/observation-status|cancelled',
+    'http://hl7.org/fhir/observation-status|entered-in-error',
+    'http://hl7.org/fhir/observation-status|unknown',
+    'registered', 'preliminary', 'final', 'amended', 'corrected',
+    'cancelled', 'entered-in-error', 'unknown'
+  ],
+
+  'http://hl7.org/fhir/ValueSet/address-use': [
+    'http://hl7.org/fhir/address-use|home',
+    'http://hl7.org/fhir/address-use|work',
+    'http://hl7.org/fhir/address-use|temp',
+    'http://hl7.org/fhir/address-use|old',
+    'http://hl7.org/fhir/address-use|billing',
+    'home', 'work', 'temp', 'old', 'billing'
+  ],
+
+  'http://hl7.org/fhir/ValueSet/address-type': [
+    'http://hl7.org/fhir/address-type|postal',
+    'http://hl7.org/fhir/address-type|physical',
+    'http://hl7.org/fhir/address-type|both',
+    'postal', 'physical', 'both'
+  ],
+
+  'http://hl7.org/fhir/ValueSet/publication-status': [
+    'http://hl7.org/fhir/publication-status|draft',
+    'http://hl7.org/fhir/publication-status|active',
+    'http://hl7.org/fhir/publication-status|retired',
+    'http://hl7.org/fhir/publication-status|unknown',
+    'draft', 'active', 'retired', 'unknown'
+  ],
+
+  'http://hl7.org/fhir/ValueSet/request-status': [
+    'http://hl7.org/fhir/request-status|draft',
+    'http://hl7.org/fhir/request-status|active',
+    'http://hl7.org/fhir/request-status|on-hold',
+    'http://hl7.org/fhir/request-status|revoked',
+    'http://hl7.org/fhir/request-status|completed',
+    'http://hl7.org/fhir/request-status|entered-in-error',
+    'http://hl7.org/fhir/request-status|unknown',
+    'draft', 'active', 'on-hold', 'revoked', 'completed', 'entered-in-error', 'unknown'
+  ],
+
+  'http://hl7.org/fhir/ValueSet/request-intent': [
+    'http://hl7.org/fhir/request-intent|proposal',
+    'http://hl7.org/fhir/request-intent|plan',
+    'http://hl7.org/fhir/request-intent|directive',
+    'http://hl7.org/fhir/request-intent|order',
+    'http://hl7.org/fhir/request-intent|original-order',
+    'http://hl7.org/fhir/request-intent|reflex-order',
+    'http://hl7.org/fhir/request-intent|filler-order',
+    'http://hl7.org/fhir/request-intent|instance-order',
+    'http://hl7.org/fhir/request-intent|option',
+    'proposal', 'plan', 'directive', 'order', 'original-order',
+    'reflex-order', 'filler-order', 'instance-order', 'option'
+  ],
+
+  'http://hl7.org/fhir/ValueSet/request-priority': [
+    'http://hl7.org/fhir/request-priority|routine',
+    'http://hl7.org/fhir/request-priority|urgent',
+    'http://hl7.org/fhir/request-priority|asap',
+    'http://hl7.org/fhir/request-priority|stat',
+    'routine', 'urgent', 'asap', 'stat'
+  ],
+
+  'http://hl7.org/fhir/ValueSet/event-status': [
+    'http://hl7.org/fhir/event-status|preparation',
+    'http://hl7.org/fhir/event-status|in-progress',
+    'http://hl7.org/fhir/event-status|not-done',
+    'http://hl7.org/fhir/event-status|on-hold',
+    'http://hl7.org/fhir/event-status|stopped',
+    'http://hl7.org/fhir/event-status|completed',
+    'http://hl7.org/fhir/event-status|entered-in-error',
+    'http://hl7.org/fhir/event-status|unknown',
+    'preparation', 'in-progress', 'not-done', 'on-hold', 'stopped',
+    'completed', 'entered-in-error', 'unknown'
+  ],
+
+  'http://hl7.org/fhir/ValueSet/narrative-status': [
+    'http://hl7.org/fhir/narrative-status|generated',
+    'http://hl7.org/fhir/narrative-status|extensions',
+    'http://hl7.org/fhir/narrative-status|additional',
+    'http://hl7.org/fhir/narrative-status|empty',
+    'generated', 'extensions', 'additional', 'empty'
+  ],
+
+  'http://hl7.org/fhir/ValueSet/link-type': [
+    'http://hl7.org/fhir/link-type|replaced-by',
+    'http://hl7.org/fhir/link-type|replaces',
+    'http://hl7.org/fhir/link-type|refer',
+    'http://hl7.org/fhir/link-type|seealso',
+    'replaced-by', 'replaces', 'refer', 'seealso'
+  ],
+
+  'http://hl7.org/fhir/ValueSet/days-of-week': [
+    'http://hl7.org/fhir/days-of-week|mon',
+    'http://hl7.org/fhir/days-of-week|tue',
+    'http://hl7.org/fhir/days-of-week|wed',
+    'http://hl7.org/fhir/days-of-week|thu',
+    'http://hl7.org/fhir/days-of-week|fri',
+    'http://hl7.org/fhir/days-of-week|sat',
+    'http://hl7.org/fhir/days-of-week|sun',
+    'mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'
+  ],
+
+  'http://hl7.org/fhir/ValueSet/list-status': [
+    'http://hl7.org/fhir/list-status|current',
+    'http://hl7.org/fhir/list-status|retired',
+    'http://hl7.org/fhir/list-status|entered-in-error',
+    'current', 'retired', 'entered-in-error'
+  ],
+
+  'http://hl7.org/fhir/ValueSet/document-reference-status': [
+    'http://hl7.org/fhir/document-reference-status|current',
+    'http://hl7.org/fhir/document-reference-status|superseded',
+    'http://hl7.org/fhir/document-reference-status|entered-in-error',
+    'current', 'superseded', 'entered-in-error'
+  ],
+
+  'http://hl7.org/fhir/ValueSet/allergyintolerance-clinical': [
+    'http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical|active',
+    'http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical|inactive',
+    'http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical|resolved',
+    'active', 'inactive', 'resolved'
+  ]
+};
+
+export function getKnownValueSetExpansion(baseUrl: string, fhirVersion?: string): string[] | undefined {
+  if (fhirVersion === 'R6') return undefined;
+  return Object.hasOwn(KNOWN_VALUE_SET_EXPANSIONS, baseUrl)
+    ? KNOWN_VALUE_SET_EXPANSIONS[baseUrl]
+    : undefined;
 }

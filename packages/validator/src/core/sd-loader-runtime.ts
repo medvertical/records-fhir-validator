@@ -1,34 +1,262 @@
-import { getBoundProfileSourceRevision, getProfileSourceCaptureScope, withProfileSourceSnapshot } from '../persistence/profile-source.js';
-import type { PackageDownloader } from '../package/package-downloader.js';
-import type { PackageRegistryClient } from '../package/package-registry-client.js';
-import { logger } from '../logger.js';
-import { getProfileSourceRevision, type ProfileSourceContext } from '../persistence/index.js';
-import type { EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
-import { sensitiveValueMetadata } from '../utils/sensitive-logging-metadata.js';
-import { AutoDownloadState } from './sd-loader-auto-download.js';
-import {
-  hasRequiredBaseProfiles,
-  initializeStructureDefinitionCache,
-  pruneReloadableProfileCache,
-} from './sd-loader-cache-runtime.js';
-import {
-  loadProfile as loadStructureDefinitionProfile,
-  type LoadProfileContext,
-} from './sd-loader-load.js';
-import {
-  resolveStructureDefinitionLoaderOptions,
-  type StructureDefinitionLoaderOptions,
-} from './sd-loader-options.js';
+import { normalizeProfileSourcesConfig, type ProfileSourcesConfig, type ValidationIssue, type EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
+import { promises as fs } from 'node:fs';
+import { z } from 'zod';
 import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
-import { PackageProfileIndexCache } from './sd-loader-package-profile-index.js';
-import { ProfileMemoryCache } from './sd-loader-profile-memory-cache.js';
-import { clearProfileLookupCaches, invalidateProfilePolicyCaches } from './sd-loader-policy-cache.js';
-import { StructureDefinitionLoaderPolicyState } from './sd-loader-policy-state.js';
-import type { StructureDefinition } from './structure-definition-types.js';
-import { PackageDependencyAliases } from '../package/package-dependency-aliases.js';
-import { isTenantScopedProfileRequest } from './tenant-profile-source-resolution.js';
+import { resolveDefaultBundledProfilesPath } from './sd-loader-bundled-path.js';
+import { parseAllowedPackages, profileMatchesCanonical, warmUpProfilesFromDatabase } from './sd-loader-filesystem.js';
+import { AutoDownloadState, isTenantScopedProfileRequest, loadProfile as loadStructureDefinitionProfile, type LoadProfileContext } from './sd-loader-load.js';
+import { PackageProfileIndexCache, scanCacheDirectory } from './sd-loader-package-scanner.js';
+import { clearProfileLookupCaches, invalidateProfilePolicyCaches, StructureDefinitionLoaderPolicyState } from './sd-loader-policy-state.js';
+import { parseProfileCanonical, type FhirVersionFamily, type StructureDefinition } from './structure-definition-types.js';
+import { createValidationIssue } from '../issues/issue-factory.js';
+import { logger } from '../logger.js';
+import { isPinExemptCanonical, lookupProfilePackageProvenance } from '../package/canonical-pin-context.js';
+import { PackageDependencyAliases, type PackageDependencyAlias } from '../package/canonical-pin-manifest-candidates.js';
+import { PackageDownloader } from '../package/package-downloader.js';
+import { PackageRegistryClient } from '../package/package-registry-client.js';
+import { getProfileSourceRevision, type ProfileSourceContext } from '../persistence/index.js';
+import { getBoundProfileSourceRevision, getProfileSourceCaptureScope, withProfileSourceSnapshot } from '../persistence/profile-source.js';
+import { sensitiveValueMetadata, validationFailureMetadata } from '../utils/sensitive-logging-metadata.js';
 
-export type { StructureDefinitionLoaderOptions } from './sd-loader-options.js';
+export async function scanProfileSources(params: {
+  packageSources: string[];
+  availableProfiles: Set<string>;
+  packageVersionPins: Record<string, string>;
+}): Promise<number> {
+  const { packageSources, availableProfiles, packageVersionPins } = params;
+  let sourcesFound = 0;
+
+  for (const source of packageSources) {
+    try {
+      await fs.access(source);
+      logger.info('[SDLoader] Scanning package source', sensitiveValueMetadata(source));
+      await scanCacheDirectory(source, availableProfiles, { packageVersionPins });
+      sourcesFound++;
+    } catch (error) {
+      logger.debug('[SDLoader] Package source unavailable', {
+        ...sensitiveValueMetadata(source),
+        ...validationFailureMetadata(error),
+      });
+    }
+  }
+
+  if (sourcesFound === 0) {
+    logger.warn('[SDLoader] No package sources found! Validator will have limited functionality.');
+  }
+
+  return sourcesFound;
+}
+
+interface StructureDefinitionCacheInitialization {
+  packageSources: string[];
+  availableProfiles: Set<string>;
+  packageVersionPins: Record<string, string>;
+  prewarmProfileSource: boolean;
+  preloadPackageInventory?: boolean;
+  cache: Map<string, StructureDefinition>;
+  maxCacheEntries: number;
+  externalProfileCacheKeys: Set<string>;
+}
+
+export async function initializeStructureDefinitionCache(
+  input: StructureDefinitionCacheInitialization,
+): Promise<void> {
+  const startTime = Date.now();
+  try {
+    if (input.preloadPackageInventory !== false) {
+      await scanProfileSources({
+        packageSources: input.packageSources,
+        availableProfiles: input.availableProfiles,
+        packageVersionPins: input.packageVersionPins,
+      });
+    }
+    if (input.prewarmProfileSource) {
+      await warmUpProfilesFromDatabase({
+        cache: input.cache,
+        availableProfiles: input.availableProfiles,
+      });
+    }
+    pruneReloadableProfileCache(
+      input.cache,
+      input.maxCacheEntries,
+      input.externalProfileCacheKeys,
+    );
+    const elapsed = Date.now() - startTime;
+    logger.info(`[SDLoader] ✅ Initialization complete in ${elapsed}ms (bundled: ${input.availableProfiles.size}, cached: ${input.cache.size})`);
+  } catch (error) {
+    logger.warn('[SDLoader] Cache initialization failed', validationFailureMetadata(error));
+  }
+}
+
+export function pruneReloadableProfileCache(
+  cache: Map<string, StructureDefinition>,
+  maxCacheEntries: number,
+  externalProfileCacheKeys: Set<string>,
+): void {
+  while (cache.size > maxCacheEntries) {
+    const oldestEvictableKey = [...cache.keys()]
+      .find(cacheKey => !externalProfileCacheKeys.has(cacheKey));
+    if (oldestEvictableKey === undefined) break;
+    cache.delete(oldestEvictableKey);
+  }
+}
+
+export function hasRequiredBaseProfiles(availableProfiles: Set<string>): boolean {
+  return [
+    'http://hl7.org/fhir/StructureDefinition/Patient',
+    'http://hl7.org/fhir/StructureDefinition/Observation',
+  ].some(profileUrl => availableProfiles.has(profileUrl));
+}
+
+const aliasSchema = z.object({
+  requested: z.string(), resolved: z.string(), packageId: z.string().regex(/^[^#\s]+#[^#\s]+$/),
+  fhirVersion: z.enum(['R4', 'R5', 'R6']), reason: z.string().min(1),
+}).strict();
+export type ProfileVersionAlias = z.infer<typeof aliasSchema>;
+
+/** Explicit edition bindings retain the real definition identity and issued package provenance. */
+export class ProfileVersionAliases {
+  private readonly aliases = new Map<string, Readonly<ProfileVersionAlias>>();
+
+  constructor(aliases: readonly ProfileVersionAlias[] = [], pins: Readonly<Record<string, string>> = {}) {
+    for (const alias of z.array(aliasSchema).parse(aliases)) {
+      const requested = parseProfileCanonical(alias.requested), resolved = parseProfileCanonical(alias.resolved);
+      const [name, version] = alias.packageId.split('#');
+      if (!requested?.version || !resolved?.version || requested.canonical !== resolved.canonical
+        || !/^\d+(?:\.\d+)?$/.test(requested.version) || !resolved.version.startsWith(`${requested.version}.`)
+        || isPinExemptCanonical(requested.canonical) || pins[name] !== version) {
+        throw new Error('Profile version alias must name a partial edition, its exact pinned package and the same canonical');
+      }
+      const key = `${alias.fhirVersion}:${alias.requested}`;
+      if (this.aliases.has(key)) throw new Error('Duplicate profile version alias');
+      this.aliases.set(key, Object.freeze(alias));
+    }
+  }
+
+  get enabled(): boolean { return this.aliases.size > 0; }
+
+  binding(url: string, family: FhirVersionFamily, pins: Readonly<Record<string, string>>): Readonly<ProfileVersionAlias> | undefined {
+    const alias = this.aliases.get(`${family}:${url}`);
+    const [name, version] = alias?.packageId.split('#') ?? [];
+    return alias && pins[name] === version ? alias : undefined;
+  }
+
+  resolve(url: string, family: FhirVersionFamily, pins: Readonly<Record<string, string>>): string {
+    return this.binding(url, family, pins)?.resolved ?? url;
+  }
+
+  accepts(profile: StructureDefinition | null, original: string, family: FhirVersionFamily,
+    pins: Readonly<Record<string, string>>): boolean {
+    const alias = this.binding(original, family, pins);
+    if (!profile || !alias || !profileMatchesCanonical(profile, alias.resolved, family)) return false;
+    const origin = lookupProfilePackageProvenance(profile);
+    return origin !== null && `${origin.name}#${origin.version}` === alias.packageId;
+  }
+}
+
+export function profileVersionAliasIssue(profile: StructureDefinition, requested: string,
+  family: FhirVersionFamily, resourceType: string): ValidationIssue | undefined {
+  const canonical = parseProfileCanonical(requested), origin = lookupProfilePackageProvenance(profile);
+  if (family !== 'R4' || !origin || !canonical?.version || canonical.canonical !== profile.url
+    || !profile.version?.startsWith(`${canonical.version}.`)) return undefined;
+  return createValidationIssue({ code: 'profile-version-alias', path: `${resourceType}.meta.profile`,
+    resourceType, profile: requested, severityOverride: 'information', aspectOverride: 'profile',
+    customMessage: 'The declared partial profile edition was evaluated against an explicitly selected package definition',
+    details: { requested, resolved: `${profile.url}|${profile.version}`, packageId: `${origin.name}#${origin.version}` } });
+}
+
+/**
+ * The loader's in-memory profile cache, keyed `canonical[|version]:<release>`.
+ * A reference pinned to its referencing profile's dependency release is cached
+ * under its versioned key only, and the reference-target check asks for such
+ * a profile by its bare canonical for every targetProfile of every validated
+ * resource. The versioned keys are therefore also tracked by canonical, so
+ * that question never walks the whole cache.
+ */
+export class ProfileMemoryCache extends Map<string, StructureDefinition> {
+  private readonly versionedKeys = new Map<string, Set<string>>();
+
+  // Map's constructor would call the overridden set() before the index exists.
+  constructor() {
+    super();
+  }
+
+  override set(key: string, profile: StructureDefinition): this {
+    super.set(key, profile);
+    const canonical = versionedCanonicalOf(key);
+    if (canonical) {
+      const keys = this.versionedKeys.get(canonical) ?? new Set<string>();
+      keys.add(key);
+      this.versionedKeys.set(canonical, keys);
+    }
+    return this;
+  }
+
+  override delete(key: string): boolean {
+    const canonical = versionedCanonicalOf(key);
+    const keys = canonical ? this.versionedKeys.get(canonical) : undefined;
+    if (canonical && keys?.delete(key) && keys.size === 0) this.versionedKeys.delete(canonical);
+    return super.delete(key);
+  }
+
+  override clear(): void {
+    super.clear();
+    this.versionedKeys.clear();
+  }
+
+  /** Profiles cached under a versioned key of `canonicalUrl`. */
+  versionedProfiles(canonicalUrl: string): StructureDefinition[] {
+    const profiles: StructureDefinition[] = [];
+    for (const key of this.versionedKeys.get(canonicalUrl) ?? []) {
+      const profile = this.get(key);
+      if (profile) profiles.push(profile);
+    }
+    return profiles;
+  }
+}
+
+function versionedCanonicalOf(key: string): string | null {
+  const separator = key.indexOf('|');
+  return separator > 0 ? key.slice(0, separator) : null;
+}
+
+export interface StructureDefinitionLoaderOptions {
+  profileDependencyAliases?: readonly PackageDependencyAlias[];
+  profileVersionAliases?: readonly ProfileVersionAlias[];
+  allowScopedProfileVersionAliases?: boolean;
+  autoDownload?: boolean;
+  profileSourcesConfig?: ProfileSourcesConfig;
+  allowedPackages?: string[];
+  packageVersionPins?: Record<string, string>;
+  profileRootPackagePins?: readonly string[];
+  packageDownloader?: PackageDownloader;
+  registryClient?: PackageRegistryClient;
+  maxCacheEntries?: number;
+  prewarmProfileSource?: boolean;
+  preloadPackageInventory?: boolean;
+}
+
+export function resolveStructureDefinitionLoaderOptions(
+  cachePath: string,
+  bundledPath: string | null | undefined,
+  options?: StructureDefinitionLoaderOptions,
+) {
+  const resolvedBundledPath = bundledPath === undefined ? resolveDefaultBundledProfilesPath() : bundledPath;
+  const registryClient = options?.registryClient ?? new PackageRegistryClient();
+  return {
+    bundledPath: resolvedBundledPath,
+    autoDownload: options?.autoDownload ?? process.env.FHIR_AUTO_DOWNLOAD_PACKAGES === 'true',
+    profileSourcesConfig: normalizeProfileSourcesConfig(options?.profileSourcesConfig),
+    allowedPackages: [...(options?.allowedPackages ?? parseAllowedPackages())],
+    packageVersionPins: { ...(options?.packageVersionPins ?? {}) },
+    packageDownloader: options?.packageDownloader ?? new PackageDownloader(cachePath, registryClient),
+    registryClient,
+    maxCacheEntries: Math.max(1, Math.trunc(options?.maxCacheEntries ?? 192)),
+    prewarmProfileSource: options?.prewarmProfileSource !== false,
+    preloadPackageInventory: options?.preloadPackageInventory !== false,
+    packageSources: [...(resolvedBundledPath ? [resolvedBundledPath] : []), cachePath],
+  };
+}
 
 /** Mutable state and lifecycle shared by the StructureDefinitionLoader facade. */
 export class StructureDefinitionLoaderRuntime {
@@ -176,7 +404,8 @@ export class StructureDefinitionLoaderRuntime {
   }
 
   private getPolicySnapshot(policyRevision: number) {
-    if (this.cachedPolicySnapshot?.revision === policyRevision) {
+    const hasOverlay = this.policy.hasScopedOverlay();
+    if (!hasOverlay && this.cachedPolicySnapshot?.revision === policyRevision) {
       return this.cachedPolicySnapshot;
     }
     const snapshot = {
@@ -188,7 +417,7 @@ export class StructureDefinitionLoaderRuntime {
       profileSourcesConfig: Object.freeze(this.policy.getProfileSourcesConfig()),
       resolvePinnedCanonical: this.policy.capturePinnedCanonicalResolver(),
     };
-    this.cachedPolicySnapshot = snapshot;
+    if (!hasOverlay) this.cachedPolicySnapshot = snapshot;
     return snapshot;
   }
 

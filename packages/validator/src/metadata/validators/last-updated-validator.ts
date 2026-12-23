@@ -1,15 +1,9 @@
-/**
- * Last Updated Validator
- *
- * Validates meta.lastUpdated field format and chronology.
- * Refactored to use createValidationIssue factory for consistent issue creation.
- */
-
-import { parseISO, isValid, isAfter, isBefore, isSameSecond, subYears, differenceInYears, differenceInSeconds, getHours, getMinutes, getSeconds } from 'date-fns';
 import type { ValidationIssue } from '@records-fhir/validation-types';
+import { differenceInSeconds, differenceInYears, getHours, getMinutes, getSeconds, isAfter, isBefore, isSameSecond, isValid, parseISO, subYears } from 'date-fns';
 import { createValidationIssue } from '../../issues/index.js';
 import { logger } from '../../logger.js';
-import { validationFailureMetadata } from '../../utils/validation-execution-failure.js';
+import { describeActualValueType } from '../profile-validators.js';
+import { validationFailureMetadata } from '../../utils/sensitive-logging-metadata.js';
 
 const PATH = 'meta.lastUpdated';
 
@@ -25,11 +19,12 @@ export class LastUpdatedValidator {
 
     try {
       if (typeof lastUpdated !== 'string') {
+        const actualType = describeActualValueType(lastUpdated);
         issues.push(createValidationIssue({
           code: 'metadata-last-updated-invalid-type',
           path: PATH, resourceType, profile: profileUrl,
-          messageParams: { value: lastUpdated },
-          details: { actualValue: lastUpdated, expectedType: 'string' },
+          messageParams: { value: actualType },
+          details: { actualType, expectedType: 'string' },
         }));
         return issues;
       }

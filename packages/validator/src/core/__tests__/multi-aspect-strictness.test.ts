@@ -23,7 +23,8 @@ import { buildMultiAspectValidateCallback } from '../multi-aspect-validate-callb
 import type { ValidationIssue } from '@records-fhir/validation-types';
 
 // Mock the profile loader — we don't want real DB/profile-cache lookups.
-vi.mock('../profile-loader-utils', () => ({
+vi.mock('../profile-loader-utils', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../profile-loader-utils')>()),
   loadProfileForValidation: vi.fn().mockResolvedValue({ id: 'stub', resourceType: 'StructureDefinition' }),
   loadProfileOrBase: vi.fn().mockResolvedValue({
     structureDef: { id: 'stub', resourceType: 'StructureDefinition' },

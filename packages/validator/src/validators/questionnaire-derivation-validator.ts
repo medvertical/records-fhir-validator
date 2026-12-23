@@ -1,6 +1,26 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createValidationIssue } from '../issues/index.js';
-import { getScopedQuestionnaireLookup, type QuestionnaireLookup } from './questionnaire-derivation-context.js';
+
+export type QuestionnaireLookup = (canonical: string) => Record<string, unknown> | null | undefined;
+
+const questionnaireLookupStorage = new AsyncLocalStorage<QuestionnaireLookup>();
+
+/**
+ * Bind a Questionnaire lookup for the duration of a validation pass so
+ * `Questionnaire.derivedFrom` checks can resolve registered base
+ * Questionnaires without threading extra parameters through shared executors.
+ */
+export function withQuestionnaireLookup<T>(
+  lookup: QuestionnaireLookup,
+  fn: () => T,
+): T {
+  return questionnaireLookupStorage.run(lookup, fn);
+}
+
+export function getScopedQuestionnaireLookup(): QuestionnaireLookup | undefined {
+  return questionnaireLookupStorage.getStore();
+}
 
 const DERIVATION_TYPE_EXT_URL = 'http://hl7.org/fhir/StructureDefinition/questionnaire-derivationType';
 

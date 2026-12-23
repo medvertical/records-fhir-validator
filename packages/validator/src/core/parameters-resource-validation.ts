@@ -1,8 +1,8 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
-import type { FhirResourceRecord } from '../reference/bundle-reference-types.js';
 import type { ElementDefinition, StructureDefinition } from './structure-definition-types.js';
-import { getDeclaredProfiles, getPrimaryDeclaredProfile } from './declared-profile-utils.js';
-import { awaitAllDrained } from '../utils/await-all-drained.js';
+import { getDeclaredProfiles, getPrimaryDeclaredProfile } from './validation-utils.js';
+import type { FhirResourceRecord } from '../reference/bundle-reference-finder.js';
+import { awaitAllDrained } from '../utils/sensitive-logging-metadata.js';
 
 export interface ParametersEmbeddedResource {
   resource: FhirResourceRecord;
@@ -37,6 +37,8 @@ export function collectParametersEmbeddedResources(
   return collected;
 }
 
+const MAX_PARAMETER_PART_DEPTH = 200;
+
 function collectFromParameterList(
   parameters: unknown[],
   pathPrefix: string,
@@ -44,39 +46,54 @@ function collectFromParameterList(
   parentScopeId: string | undefined,
   elements: readonly ElementDefinition[],
   collected: ParametersEmbeddedResource[],
+  visited = new WeakSet<object>(),
+  depth = 0,
 ): void {
-  parameters.forEach((parameter, index) => {
-    if (!isRecord(parameter)) return;
-    const matchedSliceId = findMatchingParameterSliceId(parameter, elementPath, parentScopeId, elements);
-    const embedded = parameter.resource;
-    if (isRecord(embedded) && typeof embedded.resourceType === 'string') {
-      const declaredPrimary = getPrimaryDeclaredProfile(embedded);
-      const requiredProfileUrl = resolveParameterResourceProfile(
-        embedded.resourceType,
-        elementPath,
-        matchedSliceId,
-        elements,
-      );
-      collected.push({
-        resource: embedded,
-        pathPrefix: `${pathPrefix}[${index}].resource`,
-        profileUrl: declaredPrimary
-          ?? requiredProfileUrl
-          ?? `http://hl7.org/fhir/StructureDefinition/${embedded.resourceType}`,
-        ...(requiredProfileUrl ? { requiredProfileUrl } : {}),
-      });
-    }
-    if (Array.isArray(parameter.part)) {
-      collectFromParameterList(
-        parameter.part,
-        `${pathPrefix}[${index}].part`,
-        `${elementPath}.part`,
-        matchedSliceId,
-        elements,
-        collected,
-      );
-    }
-  });
+  if (depth >= MAX_PARAMETER_PART_DEPTH || visited.has(parameters)) return;
+  visited.add(parameters);
+  try {
+    parameters.forEach((parameter, index) => {
+      if (!isRecord(parameter) || visited.has(parameter)) return;
+      visited.add(parameter);
+      try {
+        const matchedSliceId = findMatchingParameterSliceId(parameter, elementPath, parentScopeId, elements);
+        const embedded = parameter.resource;
+        if (isRecord(embedded) && typeof embedded.resourceType === 'string') {
+          const declaredPrimary = getPrimaryDeclaredProfile(embedded);
+          const requiredProfileUrl = resolveParameterResourceProfile(
+            embedded.resourceType,
+            elementPath,
+            matchedSliceId,
+            elements,
+          );
+          collected.push({
+            resource: embedded,
+            pathPrefix: `${pathPrefix}[${index}].resource`,
+            profileUrl: declaredPrimary
+              ?? requiredProfileUrl
+              ?? `http://hl7.org/fhir/StructureDefinition/${embedded.resourceType}`,
+            ...(requiredProfileUrl ? { requiredProfileUrl } : {}),
+          });
+        }
+        if (Array.isArray(parameter.part)) {
+          collectFromParameterList(
+            parameter.part,
+            `${pathPrefix}[${index}].part`,
+            `${elementPath}.part`,
+            matchedSliceId,
+            elements,
+            collected,
+            visited,
+            depth + 1,
+          );
+        }
+      } finally {
+        visited.delete(parameter);
+      }
+    });
+  } finally {
+    visited.delete(parameters);
+  }
 }
 
 function findMatchingParameterSliceId(

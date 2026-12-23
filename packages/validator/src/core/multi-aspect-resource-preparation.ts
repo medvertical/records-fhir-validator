@@ -1,39 +1,19 @@
-import { selectedProfileIdentity } from './profile-reference-authority.js';
+import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
+import { createValidationSourceContext } from './batch-validator.js';
+import { resolveContextQuestionnaire, withIssuesSchemaVersion } from './context-questionnaire-resolution.js';
+import { BundleReferenceIndexCache, combineReferenceResolvers, createBundleCanonicalResolver, createBundleReferenceResolver, type MultiAspectDeps } from './multi-aspect-bundle-entry-validation.js';
+import { observeLiveConformanceInput } from './profile-conformance-reuse.js';
+import { createProfileFallbackIssue, createProfileResourceTypeMismatchIssue, loadProfileOrBase, type ProfileLoadResult } from './profile-loader-utils.js';
+import { selectedProfileIdentity } from './profile-reference-package-inventory.js';
+import type { StructureDefinition } from './structure-definition-types.js';
+import { createValidationErrorIssue, normalizeIssuesByAspect, type MultiAspectValidateResult } from './validation-utils.js';
+import { getResourceRawFormat } from '../input/fhir-xml-node-converter.js';
 import { applyResourcePinToCanonical, isPinExemptCanonical } from '../package/canonical-pin-context.js';
 import type { ProfileSourceContext } from '../persistence/index.js';
-import type { ReferenceResourceFetcher } from '../reference/reference-fetch-deadline.js';
-import {
-  prefetchSliceReferenceTargets,
-  sliceReferencePrefetchLimits,
-} from '../reference/slice-reference-prefetch.js';
-import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
-import type { ReferenceResolver } from '../validators/slicing-validator.js';
-import { resolveContextQuestionnaire } from './context-questionnaire-resolution.js';
-import { withIssuesSchemaVersion } from './issue-schema-version.js';
+import { prefetchSliceReferenceTargets, sliceReferencePrefetchLimits, type ReferenceResourceFetcher } from '../reference/reference-resource-fetcher.js';
 import { governValidationIssues } from '../strictness/index.js';
-import type { ValidationPackPolicyConfig } from '../validation-pack/validation-pack-policy.js';
-import {
-  BundleReferenceIndexCache,
-  createBundleCanonicalResolver,
-  combineReferenceResolvers,
-  createBundleReferenceResolver,
-} from './multi-aspect-bundle-reference-resolver.js';
-import type { MultiAspectDeps } from './multi-aspect-dependencies.js';
-import type { MultiAspectValidateResult } from './multi-aspect-types.js';
-import {
-  createProfileFallbackIssue,
-  createProfileResourceTypeMismatchIssue,
-  loadProfileOrBase,
-  type ProfileLoadResult,
-} from './profile-loader-utils.js';
-import type { StructureDefinition } from './structure-definition-types.js';
-import { createValidationErrorIssue } from './validation-utils.js';
-import { normalizeIssuesByAspect } from './multi-aspect-issue-normalization.js';
-import { createValidationSourceContext } from './validator-terminology-snapshot-context.js';
-import { observeLiveConformanceInput } from './profile-conformance-reuse.js';
-import { evaluateSupportedProfilePolicy } from '../validation-pack/validation-pack-routing.js';
-import { checkAcceptedEncoding } from '../validation-pack/validation-pack-policy.js';
-import { getResourceRawFormat } from '../input/raw-format.js';
+import { checkAcceptedEncoding, evaluateSupportedProfilePolicy, type ValidationPackPolicyConfig } from '../validation-pack/validation-pack-routing.js';
+import type { ReferenceResolver } from '../validators/slicing-validator.js';
 
 type ResourcePreparationDeps = Pick<
   MultiAspectDeps,
@@ -132,9 +112,6 @@ export class MultiAspectResourcePreparation {
         return this.buildPolicyFailureResult(unsupportedIssue, 'profile', fhirVersion);
       }
     }
-    // Resolution may be redirected to the version the resource's own IG pins;
-    // the prepared context keeps the canonical exactly as declared. Loader
-    // doubles without package sources simply resolve unpinned.
     const stores = this.options.deps.sdLoader.getPackageSources?.() ?? [];
     const hasCanonicalIdentity = typeof resourceRecord.url === 'string' && resourceRecord.url.length > 0
       && typeof resourceRecord.version === 'string' && resourceRecord.version.length > 0;
@@ -196,10 +173,6 @@ export class MultiAspectResourcePreparation {
     };
   }
 
-  /**
-   * Target-dependent slice discriminators are decided by the referenced
-   * resource, so the synchronous matcher needs those payloads before it runs.
-   */
   private async prefetchSliceReferences(
     resource: Record<string, unknown>,
     structureDef: StructureDefinition,
@@ -267,6 +240,7 @@ export class MultiAspectResourcePreparation {
       ? createProfileFallbackIssue(profileUrl, resourceType, this.options.deps.sdLoader)
       : null;
   }
+
   private buildPolicyFailureResult(
     issue: ValidationIssue,
     aspectName: 'structural' | 'profile',

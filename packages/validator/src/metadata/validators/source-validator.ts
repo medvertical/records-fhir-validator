@@ -1,15 +1,8 @@
-/**
- * Source Validator
- * 
- * Validates meta.source field (URI format).
- * Refactored to use createValidationIssue factory for consistent issue creation.
- */
-
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../../issues/index.js';
-import { validateUriFormat } from '../uri-validators.js';
 import { logger } from '../../logger.js';
-import { validationFailureMetadata } from '../../utils/validation-execution-failure.js';
+import { describeActualValueType, validateUriFormat } from '../profile-validators.js';
+import { validationFailureMetadata } from '../../utils/sensitive-logging-metadata.js';
 
 const PATH = 'meta.source';
 
@@ -26,12 +19,13 @@ export class SourceValidator {
     try {
       // Check if source is a string
       if (typeof source !== 'string') {
+        const actualType = describeActualValueType(source);
         issues.push(createValidationIssue({
           code: 'metadata-source-invalid-type',
           path: PATH,
           resourceType,
-          messageParams: { value: source },
-          details: { actualValue: source, expectedType: 'string' },
+          messageParams: { value: actualType },
+          details: { actualType, expectedType: 'string' },
         }));
         return issues;
       }

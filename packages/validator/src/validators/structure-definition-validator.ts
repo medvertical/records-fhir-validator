@@ -1,29 +1,9 @@
-/**
- * StructureDefinition Business Rule Validator
- *
- * Validates StructureDefinition-specific business rules that the Java
- * validator enforces. These are meta-validation rules about SDs
- * themselves — not profile-driven validation of instance resources.
- *
- * Lookup tables live in `sd-wg-mappings.ts` to keep this file under
- * the 400-line lint threshold.
- */
-
 import type { ValidationIssue } from '@records-fhir/validation-types';
+import type { ElementDefinition, StructureDefinition } from '../core/structure-definition-types.js';
 import { createValidationIssue } from '../issues/index.js';
-import {
-  R4_ELEMENT_DEFINITION_ELEMENTS, R4_ELEMENT_DEFINITION_NESTED_CONTEXT_ELEMENTS,
-} from './sd-wg-mappings.js';
-import type {
-  ElementDefinition,
-  StructureDefinition,
-} from '../core/structure-definition-types.js';
-import { validateStructureDefinitionPatterns } from './structure-definition-pattern-rules.js';
-import {
-  validateStructureDefinitionDifferentialPaths,
-  validateStructureDefinitionElementNames,
-} from './structure-definition-element-path-rules.js';
 import { validateStructureDefinitionMetaRules } from './sd-meta-rules.js';
+import { R4_ELEMENT_DEFINITION_ELEMENTS, R4_ELEMENT_DEFINITION_NESTED_CONTEXT_ELEMENTS, validateStructureDefinitionDifferentialPaths, validateStructureDefinitionElementNames } from './structure-definition-element-path-rules.js';
+import { validateStructureDefinitionPatterns } from './structure-definition-pattern-rules.js';
 import { validateSdUniqueElementTypes } from './structure-definition-type-rules.js';
 
 // ============================================================================

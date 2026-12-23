@@ -1,15 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resolveEvaluatedConstraintOutcome, resolveKnownConstraintOutcome } from './constraint-evaluation-engine';
 
 const logs = vi.hoisted(() => ({
   debug: vi.fn(),
 }));
 
 vi.mock('../logger', () => ({ logger: logs }));
-
-import {
-  resolveEvaluatedConstraintOutcome,
-  resolveKnownConstraintOutcome,
-} from './constraint-evaluation-outcome';
 
 const context = {
   constraint: {

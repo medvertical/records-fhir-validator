@@ -1,28 +1,267 @@
-/**
- * IG-dependency-aware canonical version pinning.
- *
- * When an unversioned canonical exists in several package versions at once
- * (e.g. hl7.fhir.uv.sdc 3.0.0 and 4.0.0), resolution must follow the version
- * the referencing IG was published against, not whichever version happens to
- * be newest in the local store. The pin context captures that IG — the
- * package a validated artifact or a resolved profile comes from — and its
- * declared dependency versions. Pins are applied by rewriting the canonical
- * to `url|resourceVersion`, so the existing versioned resolution paths keep
- * full authority: exact match wins, same-major fallback and the cross-major
- * guard stay intact. Terminology bindings additionally carry the selected
- * package source into scoped lookups and cache keys: two packages can ship
- * different content under the same canonical and business version.
- */
-import type { PinnedCanonicalSource } from './canonical-pin-scope.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
-import {
-  CanonicalPinStore,
-  type CanonicalVersionLookupOptions,
-  type InstalledPackageManifest,
-  type PackageRef,
-} from './canonical-pin-store.js';
-import { lookupProfilePackageProvenance } from './canonical-pin-provenance.js';
-import { buildDependencyClosure } from './canonical-pin-dependency-closure.js';
+import { compareVersions } from '../package-resolver/canonical-pinner.js';
+import type { PackageDependencyAliases } from './canonical-pin-manifest-candidates.js';
+import { CanonicalPinStore, parsePackageDirName, type CanonicalVersionLookupOptions, type InstalledPackageManifest, type PackageManifestCandidate, type PackageRef } from './canonical-pin-store.js';
+
+const MAX_CLOSURE_PACKAGES = 64;
+
+/** A literal is exact; only an explicit short version or patch wildcard selects a range. */
+export function selectStandInRelease(installedVersions: readonly string[], declaredVersion: string): string | null {
+  if (installedVersions.includes(declaredVersion)) return declaredVersion;
+  const range = /^(\d+)(?:\.(\d+)(?:\.[xX*])?)?$/.exec(declaredVersion);
+  if (!range) return null;
+  const prefix = range[2] === undefined ? `${Number(range[1])}.` : `${Number(range[1])}.${Number(range[2])}.`;
+  return installedVersions.filter(version => version.startsWith(prefix)
+    && /^\d+\.\d+\.\d+$/.test(version)).sort(compareVersions).at(-1) ?? null;
+}
+
+export type DependencyClosureEntry =
+  | { status: 'available'; manifest: InstalledPackageManifest }
+  | { status: 'unavailable'; ref: PackageRef; cause: 'source-missing' | 'dependency-missing' | 'dependency-alias-ambiguous' | 'closure-limit' | 'manifest-unreadable' | 'manifest-invalid' | 'manifest-identity-mismatch' };
+
+/** Opaque branches retain their BFS position; later content cannot prove an earlier branch absent. */
+export function dependencyClosureEntries(
+  manifests: readonly PackageManifestCandidate[], source: PackageRef,
+  packageVersionPins: Readonly<Record<string, string>>, isExcludedDependency: (name: string) => boolean,
+  dependencyAliases?: PackageDependencyAliases,
+): DependencyClosureEntry[] {
+  const releasesByName = new Map<string, Map<string, PackageManifestCandidate>>();
+  for (const manifest of manifests) {
+    const releases = releasesByName.get(manifest.ref.name) ?? new Map();
+    if (!releases.has(manifest.ref.version)) releases.set(manifest.ref.version, manifest);
+    releasesByName.set(manifest.ref.name, releases);
+  }
+  const first = releasesByName.get(source.name)?.get(source.version);
+  if (!first) return [{ status: 'unavailable', ref: source, cause: 'source-missing' }];
+  if ('unavailableCause' in first) return [{ status: 'unavailable', ref: source, cause: first.unavailableCause }];
+  const entries: DependencyClosureEntry[] = [{ status: 'available', manifest: first }];
+  const visited = new Set([`${source.name}#${source.version}`]);
+  let availableCount = 1;
+  for (let position = 0; position < entries.length; position++) {
+    const entry = entries[position];
+    if (entry.status !== 'available') continue;
+    for (const declared of entry.manifest.dependencies) {
+      const alias = dependencyAliases?.resolve(entry.manifest.ref, declared, packageVersionPins);
+      if (alias && releasesByName.has(declared.name)) {
+        entries.push({ status: 'unavailable', ref: declared, cause: 'dependency-alias-ambiguous' });
+        if (entries.length > MAX_CLOSURE_PACKAGES) return entries;
+        continue;
+      }
+      const dependency = alias ?? declared;
+      if (isExcludedDependency(dependency.name)) continue;
+      const releases = releasesByName.get(dependency.name);
+      const version = Object.hasOwn(packageVersionPins, dependency.name)
+        ? packageVersionPins[dependency.name] : selectStandInRelease([...releases?.keys() ?? []], dependency.version);
+      const ref = { name: dependency.name, version: version ?? dependency.version };
+      const key = `${ref.name}#${ref.version}`;
+      if (visited.has(key)) continue;
+      visited.add(key);
+      const manifest = version ? releases?.get(version) : undefined;
+      if (!manifest) {
+        entries.push({ status: 'unavailable', ref, cause: 'dependency-missing' });
+        if (entries.length > MAX_CLOSURE_PACKAGES) return entries;
+      }
+      else if ('unavailableCause' in manifest) {
+        entries.push({ status: 'unavailable', ref, cause: manifest.unavailableCause });
+        if (entries.length > MAX_CLOSURE_PACKAGES) return entries;
+      }
+      else if (availableCount >= MAX_CLOSURE_PACKAGES || entries.length >= MAX_CLOSURE_PACKAGES) {
+        entries.push({ status: 'unavailable', ref, cause: 'closure-limit' });
+        return entries;
+      }
+      else { availableCount++; entries.push({ status: 'available', manifest }); }
+    }
+  }
+  return entries;
+}
+
+/** Compatibility projection; authority-sensitive callers consume entries including unavailable branches. */
+export function buildDependencyClosure(
+  manifests: readonly InstalledPackageManifest[], source: PackageRef,
+  pins: Readonly<Record<string, string>>, excluded: (name: string) => boolean,
+): PackageRef[] {
+  return dependencyClosureEntries(manifests, source, pins, excluded)
+    .flatMap(entry => entry.status === 'available' ? [entry.manifest.ref] : []);
+}
+
+interface ElementType { code: string; profile?: string[]; targetProfile?: string[] }
+interface ProfileSource { url?: string; version?: string }
+type CopySource = (source: ProfileSource) => ProfileSource;
+interface TypeProfileOrigin { code: string; references: readonly string[]; source: ProfileSource }
+const origins = new WeakMap<ElementType, TypeProfileOrigin>();
+function issuedOrigin(type: ElementType): TypeProfileOrigin | undefined {
+  const origin = origins.get(type);
+  return origin && type.code === origin.code && Array.isArray(type.profile) && type.profile.length === origin.references.length
+    && type.profile.every((reference, index) => reference === origin.references[index]) ? origin : undefined;
+}
+export function recordElementTypeProfileSource(type: ElementType, source: ProfileSource): void {
+  if (typeof type.code !== 'string' || !Array.isArray(type.profile)
+    || !type.profile.every(reference => typeof reference === 'string') || issuedOrigin(type)) return;
+  origins.set(type, { code: type.code, references: [...type.profile], source });
+}
+export function elementTypeProfileSource(type: ElementType): ProfileSource | undefined {
+  return issuedOrigin(type)?.source;
+}
+export function copyElementTypeProfileSource(original: ElementType, copy: ElementType, copySource?: CopySource): void {
+  const origin = issuedOrigin(original);
+  if (!origin) return;
+  origins.set(copy, copySource ? { ...origin, source: copySource(origin.source) } : origin);
+  if (!issuedOrigin(copy)) origins.delete(copy);
+}
+const targetOrigins = new WeakMap<ElementType, TypeProfileOrigin>();
+function issuedTargetOrigin(type: ElementType): TypeProfileOrigin | undefined {
+  const origin = targetOrigins.get(type);
+  return origin && type.code === origin.code && Array.isArray(type.targetProfile) && type.targetProfile.length === origin.references.length
+    && type.targetProfile.every((reference, index) => reference === origin.references[index]) ? origin : undefined;
+}
+export function recordElementTypeTargetProfileSource(type: ElementType, source: ProfileSource): void {
+  if (typeof type.code !== 'string' || !Array.isArray(type.targetProfile)
+    || !type.targetProfile.every(reference => typeof reference === 'string') || issuedTargetOrigin(type)) return;
+  targetOrigins.set(type, { code: type.code, references: [...type.targetProfile], source });
+}
+export function elementTypeTargetProfileSource(type: ElementType): ProfileSource | undefined {
+  return issuedTargetOrigin(type)?.source;
+}
+export function copyElementTypeTargetProfileSource(original: ElementType, copy: ElementType, copySource?: CopySource): void {
+  const origin = issuedTargetOrigin(original);
+  if (!origin) return;
+  targetOrigins.set(copy, copySource ? { ...origin, source: copySource(origin.source) } : origin);
+  if (!issuedTargetOrigin(copy)) targetOrigins.delete(copy);
+}
+function object(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+function elementType(value: unknown): ElementType | undefined {
+  const type = object(value);
+  return type && typeof type.code === 'string' && (type.profile === undefined
+    || Array.isArray(type.profile) && type.profile.every(reference => typeof reference === 'string')) ? type as unknown as ElementType : undefined;
+}
+/** Detached profile copies retain issued element origins without trusting JSON-supplied metadata. */
+export function copyNestedElementProfileSources(original: unknown, copy: unknown, copySource?: CopySource): void {
+  const originalProfile = object(original); const copiedProfile = object(copy);
+  if (!originalProfile || !copiedProfile) return;
+  for (const section of ['snapshot', 'differential']) {
+    const originals = object(originalProfile[section])?.element;
+    const copies = object(copiedProfile[section])?.element;
+    if (!Array.isArray(originals) || !Array.isArray(copies)) continue;
+    for (let index = 0; index < originals.length; index++) {
+      const originalElement = object(originals[index]); const copiedElement = object(copies[index]);
+      if (!originalElement || !copiedElement || originalElement.id !== copiedElement.id || originalElement.path !== copiedElement.path) continue;
+      const originalTypes = originalElement.type; const copiedTypes = copiedElement.type;
+      if (!Array.isArray(originalTypes) || !Array.isArray(copiedTypes)) continue;
+      for (let typeIndex = 0; typeIndex < originalTypes.length; typeIndex++) {
+        const sourceType = elementType(originalTypes[typeIndex]); const targetType = elementType(copiedTypes[typeIndex]);
+        if (sourceType && targetType) {
+          copyElementTypeProfileSource(sourceType, targetType, copySource);
+          copyElementTypeTargetProfileSource(sourceType, targetType, copySource);
+        }
+      }
+    }
+  }
+}
+
+export interface ProfileIdentity {
+  url?: string;
+  version?: string;
+}
+
+interface ProfilePackageOrigin {
+  readonly url: string;
+  readonly version: string | undefined;
+  readonly packageRef: PackageRef;
+  readonly packageDirectory?: string;
+}
+
+// A symbol survives the shallow profile snapshots used by validation callers,
+// while JSON serialization keeps host/DB profiles free of installed provenance.
+const profilePackageOrigin = Symbol('profilePackageOrigin');
+const issuedOrigins = new WeakSet<ProfilePackageOrigin>();
+
+interface ProvenanceCarrier {
+  [profilePackageOrigin]?: unknown;
+}
+
+export function recordProfilePackageProvenance(
+  profile: ProfileIdentity,
+  packageDirName: string,
+  packageDirectory?: string,
+): void {
+  if (!profile.url) return;
+  const packageRef = parsePackageDirName(packageDirName);
+  if (!packageRef) return;
+  const origin: ProfilePackageOrigin = Object.freeze({
+    url: profile.url,
+    version: profile.version,
+    packageRef: Object.freeze(packageRef),
+    ...(packageDirectory ? { packageDirectory } : {}),
+  });
+  issuedOrigins.add(origin);
+  Object.defineProperty(profile, profilePackageOrigin, {
+    value: origin, enumerable: true, configurable: true,
+  });
+}
+
+function issuedProfileOrigin(profile: ProfileIdentity): ProfilePackageOrigin | null {
+  const origin = (profile as ProfileIdentity & ProvenanceCarrier)[profilePackageOrigin];
+  if (typeof origin !== 'object' || origin === null || !issuedOrigins.has(origin as ProfilePackageOrigin)) {
+    return null;
+  }
+  const issued = origin as ProfilePackageOrigin;
+  // A caller can copy a profile then change its identity; the copy must not
+  // assign the original package to a different canonical or business version.
+  return issued.url === profile.url && issued.version === profile.version ? issued : null;
+}
+
+export function lookupProfilePackageProvenance(profile: ProfileIdentity): PackageRef | null {
+  return issuedProfileOrigin(profile)?.packageRef ?? null;
+}
+
+export function lookupProfilePackageDirectory(profile: ProfileIdentity): string | undefined {
+  return issuedProfileOrigin(profile)?.packageDirectory;
+}
+
+/** Detached dependency copies must retain issued authority without inferring it from FHIR content. */
+export function copyProfilePackageProvenance(original: unknown, copy: unknown): void {
+  if (!original || typeof original !== 'object' || Array.isArray(original)
+    || !copy || typeof copy !== 'object' || Array.isArray(copy)) return;
+  copyNestedElementProfileSources(original, copy);
+  const issued = issuedProfileOrigin(original as ProfileIdentity);
+  const identity = copy as ProfileIdentity;
+  if (!issued || issued.url !== identity.url || issued.version !== identity.version) return;
+  Object.defineProperty(copy, profilePackageOrigin, {
+    value: issued, enumerable: true, configurable: true,
+  });
+}
+
+export interface PinnedCanonicalSource {
+  readonly canonical: string;
+  readonly version: string;
+  readonly packageDirName: string;
+}
+
+// Kept on the immutable binding copy, never keyed globally by canonical identity.
+export const bindingPinSource = Symbol('bindingPinSource');
+export type PinnedBinding = { readonly [bindingPinSource]?: PinnedCanonicalSource };
+const activePin = new AsyncLocalStorage<PinnedCanonicalSource | undefined>();
+
+export function currentPinnedCanonicalSource(): PinnedCanonicalSource | undefined { return activePin.getStore(); }
+
+/** Carries the binding's package choice through asynchronous expansion and validation. */
+export function withPinnedCanonicalSource<T>(source: PinnedCanonicalSource | undefined, run: () => T): T {
+  return activePin.run(source ? Object.freeze({ ...source }) : undefined, run);
+}
+
+export function pinnedCanonicalSourceDir(canonical: string, version: string | undefined): string | null {
+  const source = activePin.getStore();
+  return source?.canonical === canonical && source.version === version ? source.packageDirName : null;
+}
+
+/** Derived results and in-flight lookups must have the same scope as their package reads. */
+export function canonicalPinCacheKey(key: string): string {
+  const source = activePin.getStore();
+  return source ? JSON.stringify([source.canonical, source.version, source.packageDirName, key]) : key;
+}
 
 export type { PackageRef } from './canonical-pin-store.js';
 

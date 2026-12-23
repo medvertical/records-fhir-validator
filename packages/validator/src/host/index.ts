@@ -19,14 +19,14 @@ export {
   withTerminologyApiHost,
   captureTerminologyResultAuthority,
   restoreTerminologyResultAuthority,
-} from './terminology.js';
+} from './preparation.js';
 export type {
   TerminologyApiHost,
   TerminologyApiMethod,
   TerminologyApiRequest,
   TerminologyApiResult,
   TerminologyResultAuthority,
-} from './terminology.js';
+} from './preparation.js';
 export {
   getTerminologyHttpTransport,
   setTerminologyHttpTransport,
@@ -63,16 +63,16 @@ export type { FilesystemProfileSourceOptions } from '../persistence/filesystem-p
 export {
   withMarkdownValidationPolicy,
   type MarkdownValidationPolicy,
-} from '../validators/markdown-embedded-html-rules.js';
+} from '../validators/primitive-string-format-validator.js';
 export { createValidationDependencySnapshot } from '../validation-dependency-snapshot.js';
-export { settingsWithPublicRelease } from '../public-release-runtime.js';
-export type { RecordsValidatorRuntimeConfiguration } from '../validator-singleton-types.js';
+export { settingsWithPublicRelease } from '../public-validation-api.js';
+export type { RecordsValidatorRuntimeConfiguration } from '../public-validation-api.js';
 export { getCombinedFHIRPathCacheStats } from '../validator-singleton.js';
 
 export {
   copyProfilePackageProvenance,
   lookupProfilePackageProvenance,
-} from '../package/canonical-pin-provenance.js';
+} from '../package/canonical-pin-context.js';
 export {
   applyNumberSources,
   copyNumberSources,
@@ -80,7 +80,7 @@ export {
   numberSource,
   recordNumberSource,
   type SerializedNumberSource,
-} from '../input/number-source.js';
+} from '../input/fhir-xml-node-converter.js';
 export {
   applyResourceRawFormat,
   copyResourceRawFormat,
@@ -88,5 +88,5 @@ export {
   getResourceRawFormat,
   recordResourceRawFormat,
   type ResourceRawFormat,
-} from '../input/raw-format.js';
-export { parseJsonWithNumberSources } from '../input/fhir-json-input.js';
+} from '../input/fhir-xml-node-converter.js';
+export { parseJsonWithNumberSources } from '../input/issue-source-location.js';

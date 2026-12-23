@@ -1,7 +1,7 @@
 import type { StructureDefinition } from './structure-definition-types.js';
-import { getDeclaredProfiles } from './declared-profile-utils.js';
+import { getDeclaredProfiles } from './validation-utils.js';
+import { matchDiscriminator, sliceHasDiscriminatorEvidence } from '../validators/slice-fhirpath-function.js';
 import { extractSlicingInfo } from '../validators/slice-info-extractor.js';
-import { matchDiscriminator, sliceHasDiscriminatorEvidence } from '../validators/slice-discriminator-matcher.js';
 import { codingMatchesBindingCodes, matchesPattern } from '../validators/slice-utils.js';
 
 interface BundleEntrySliceCandidate {
@@ -172,4 +172,32 @@ function getUnslicedBundleEntryResourceProfiles(
     }
   }
   return [...profiles];
+}
+
+export async function createPinnedBundleEntrySliceResolvers(
+  parentStructureDef: StructureDefinition | undefined,
+  sdLoader: {
+    loadProfile: (url: string, fhirVersion: 'R4' | 'R5' | 'R6') => Promise<StructureDefinition | null>;
+    loadReferencedProfile?: (url: string, referencingSd: StructureDefinition, fhirVersion: 'R4' | 'R5' | 'R6') => Promise<StructureDefinition | null>;
+    referencedProfileUrl?: (url: string, referencingSd: StructureDefinition, fhirVersion: 'R4' | 'R5' | 'R6') => Promise<string>;
+  } | undefined,
+  fhirVersion: 'R4' | 'R5' | 'R6',
+): Promise<{
+  resolveDiscriminatedSliceProfile?: (entry: Record<string, unknown>, resourceType: string) => string | undefined;
+  pinSliceProfile: (url: string | undefined) => Promise<string | undefined>;
+}> {
+  const resolveDiscriminatedSliceProfile = sdLoader && parentStructureDef
+    ? await createBundleEntryDiscriminatedProfileResolver(
+        parentStructureDef,
+        url => (typeof sdLoader.loadReferencedProfile === 'function'
+          ? sdLoader.loadReferencedProfile(url, parentStructureDef, fhirVersion)
+          : sdLoader.loadProfile(url, fhirVersion)),
+      )
+    : undefined;
+  const pinSliceProfile = async (url: string | undefined): Promise<string | undefined> => (
+    !url || !parentStructureDef || !sdLoader || typeof sdLoader.referencedProfileUrl !== 'function'
+      ? url
+      : sdLoader.referencedProfileUrl(url, parentStructureDef, fhirVersion)
+  );
+  return { resolveDiscriminatedSliceProfile, pinSliceProfile };
 }

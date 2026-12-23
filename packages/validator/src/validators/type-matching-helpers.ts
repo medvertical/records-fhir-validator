@@ -9,7 +9,7 @@ export const PRIMITIVE_TYPE_CODES = new Set<string>([
 type FhirObject = Record<string, unknown>;
 
 function isFhirObject(value: unknown): value is FhirObject {
-  return typeof value === 'object' && value !== null;
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 export function matchesPrimitiveType(value: unknown, effectiveType: string): boolean | null {

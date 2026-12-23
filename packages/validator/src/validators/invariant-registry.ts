@@ -1,3 +1,20 @@
+import type { ValidationIssue } from '@records-fhir/validation-types';
+import fhirpath from 'fhirpath';
+import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
+import { findConcreteChoiceProperty } from '../core/fhir-primitive-sidecar.js';
+import { getFhirPathModel } from '../core/fhirpath-context.js';
+import { isRecord } from '../core/profile-loader-utils.js';
+import type { Constraint, StructureDefinition } from '../core/structure-definition-types.js';
+import { createValidationIssue } from '../issues/index.js';
+import { logger } from '../logger.js';
+import { sensitiveValueMetadata, validationFailureMetadata } from '../utils/sensitive-logging-metadata.js';
+import { rewriteCollectionTypeOperators } from './fhirpath-as-operator-rewrite.js';
+import { createBoundaryFunction, htmlChecksFunction } from './fhirpath-custom-functions.js';
+import { classifyConstraintResult, fixKnownInvariantExpression } from './fhirpath-expression-fixer.js';
+import { validateNarrativeDiv, validateXhtmlFragment } from './narrative-xhtml-rules.js';
+import { hasNonWhitespaceNarrativeContent, isNarrativeXhtmlWellformed } from './narrative-xhtml-scanner.js';
+import { convertUcumValue } from './ucum-quantity-conversion.js';
+
 /**
  * Invariant Registry
  * ------------------
@@ -140,7 +157,7 @@ export const InvariantRegistry = {
    */
   isSpecialised(key: string | undefined): boolean {
     if (!key) return false;
-    return key in SPECIALISED_INVARIANT_HANDLERS;
+    return Object.hasOwn(SPECIALISED_INVARIANT_HANDLERS, key);
   },
 
   /**
@@ -149,7 +166,7 @@ export const InvariantRegistry = {
    * dispatch uses `isSpecialised`.
    */
   getHandlerFile(key: string | undefined): string | undefined {
-    if (!key) return undefined;
+    if (!key || !Object.hasOwn(SPECIALISED_INVARIANT_HANDLERS, key)) return undefined;
     return SPECIALISED_INVARIANT_HANDLERS[key];
   },
 
@@ -161,3 +178,605 @@ export const InvariantRegistry = {
     return Object.keys(SPECIALISED_INVARIANT_HANDLERS).sort();
   },
 };
+
+const UCUM_SYSTEM = 'http://unitsofmeasure.org';
+
+/**
+ * `rng-2` and `ratrng-2` ("low SHALL have a lower value than high") are out of
+ * reach of the generic FHIRPath path on every version, in two different ways:
+ * R5+ states them with `lowBoundary()`, which fhirpath.js rejects for Quantity
+ * input, and R4's plain `low <= high` answers `true` for two unit-less
+ * Quantities. An inverted range therefore goes unreported either way, so the
+ * bounds are compared here instead.
+ */
+
+type BoundedPair = { constraintKey: string; low: string; high: string };
+
+const BOUNDED_TYPES: Record<string, BoundedPair> = {
+    Range: { constraintKey: 'rng-2', low: 'low', high: 'high' },
+    RatioRange: { constraintKey: 'ratrng-2', low: 'lowNumerator', high: 'highNumerator' },
+};
+
+/** The keys this module owns; the generic evaluator reads them so the two cannot drift. */
+export const RANGE_BOUND_CONSTRAINT_KEYS = Object.values(BOUNDED_TYPES).map(pair => pair.constraintKey);
+
+export function isRangeBoundType(typeCode: string): boolean {
+    return typeCode in BOUNDED_TYPES;
+}
+
+export function checkRangeBounds(
+    value: unknown,
+    basePath: string,
+    typeCode: string,
+    fhirVersion: 'R4' | 'R5' | 'R6',
+): ValidationIssue | null {
+    const bounds = BOUNDED_TYPES[typeCode];
+    if (!bounds) return null;
+    const range = asRecord(value);
+    if (!range) return null;
+
+    const low = asOrderedQuantity(range[bounds.low]);
+    const high = asOrderedQuantity(range[bounds.high]);
+    if (!low || !high) return null;
+    if (!isBackwards(low, high, fhirVersion)) return null;
+
+    return createValidationIssue({
+        code: 'profile-constraint-violation',
+        path: basePath,
+        resourceType: typeCode,
+        customMessage:
+            `${bounds.constraintKey} violation at ${basePath}: ${typeCode}.${bounds.low} ` +
+            `(${describe(low)}) is greater than ${typeCode}.${bounds.high} (${describe(high)}).`,
+        severityOverride: 'error',
+        details: {
+            constraintKey: bounds.constraintKey,
+            low: low.value,
+            high: high.value,
+            ...unitDetail(low),
+        },
+    });
+}
+
+type OrderedQuantity = {
+    value: number;
+    unit?: string;
+    code?: string;
+    system?: string;
+};
+
+function asOrderedQuantity(value: unknown): OrderedQuantity | null {
+    const quantity = asRecord(value);
+    if (!quantity) return null;
+    // A comparator leaves the bound open-ended, so the pair carries no order.
+    if (quantity.comparator !== undefined) return null;
+    if (typeof quantity.value !== 'number' || !Number.isFinite(quantity.value)) return null;
+    return {
+        value: quantity.value,
+        unit: typeof quantity.unit === 'string' ? quantity.unit : undefined,
+        code: typeof quantity.code === 'string' ? quantity.code : undefined,
+        system: typeof quantity.system === 'string' ? quantity.system : undefined,
+    };
+}
+
+/**
+ * R4 compares the values as written. R5 restated the rule over precision
+ * boundaries, so there `1.5` and `1.4` no longer conflict — their intervals
+ * still touch.
+ */
+function isBackwards(
+    low: OrderedQuantity,
+    high: OrderedQuantity,
+    fhirVersion: 'R4' | 'R5' | 'R6',
+): boolean {
+    const lowBound = fhirVersion === 'R4' ? low.value : low.value - halfUnitInLastPlace(low.value);
+    const highBound = fhirVersion === 'R4' ? high.value : high.value + halfUnitInLastPlace(high.value);
+    const comparableHighBound = onLowScale(highBound, high, low);
+    return comparableHighBound !== null && lowBound > comparableHighBound;
+}
+
+/**
+ * The spec orders the bounds through `comparable()`, which accepts any
+ * UCUM-convertible pair. A pair that carries no UCUM code is only comparable
+ * when the two unit labels are identical — guessing at a free-text unit would
+ * risk turning a valid range into an error.
+ */
+function onLowScale(
+    value: number,
+    from: OrderedQuantity,
+    low: OrderedQuantity,
+): number | null {
+    if (isUcum(from) && isUcum(low)) {
+        return convertUcumValue(value, from.code!, low.code!);
+    }
+    if (from.code !== undefined || low.code !== undefined) {
+        return from.code === low.code && from.system === low.system ? value : null;
+    }
+    return from.unit === low.unit ? value : null;
+}
+
+function isUcum(quantity: OrderedQuantity): boolean {
+    return quantity.system === UCUM_SYSTEM && quantity.code !== undefined;
+}
+
+/**
+ * JSON parsing drops a written trailing zero, so `1.50` is measured as `1.5`
+ * and gets the wider interval. Widening only ever withholds a finding, which
+ * is the safe direction for a rule that has never fired.
+ */
+function halfUnitInLastPlace(value: number): number {
+    const text = Math.abs(value).toString();
+    if (!/^\d+(?:\.\d+)?$/.test(text)) return 0;
+    const point = text.indexOf('.');
+    const decimals = point < 0 ? 0 : text.length - point - 1;
+    return 0.5 * 10 ** -decimals;
+}
+
+function unitDetail(quantity: OrderedQuantity): { unit?: string } {
+    const unit = quantity.unit ?? quantity.code;
+    return unit === undefined ? {} : { unit };
+}
+
+function describe(quantity: OrderedQuantity): string {
+    const unit = quantity.unit ?? quantity.code;
+    return unit ? `${quantity.value} ${unit}` : String(quantity.value);
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+    return value !== null && typeof value === 'object' && !Array.isArray(value)
+        ? value as Record<string, unknown>
+        : undefined;
+}
+
+const PRIMITIVE_CHOICE_TYPES = new Set([
+  'base64Binary', 'boolean', 'canonical', 'code', 'date', 'dateTime', 'decimal',
+  'id', 'instant', 'integer', 'integer64', 'markdown', 'oid', 'positiveInt',
+  'string', 'time', 'unsignedInt', 'uri', 'url', 'uuid', 'xhtml',
+]);
+
+export interface PathSegmentSpec {
+  name: string;
+  isChoice: boolean;
+  choicePrefix?: string;
+  allowedTypes?: string[];
+}
+
+export interface ConstraintTarget {
+  value: unknown;
+  path: string;
+  /** Concrete FHIR base type/path when traversal crossed a `[x]` choice segment. */
+  resolvedBase?: string;
+}
+
+/**
+ * NarrativeValidator already validates top-level `<ResourceType>.text` and
+ * `Composition.section[*].text` (emitting txt-1 / txt-2 with XHTML details).
+ * Skip txt-1 / txt-2 on those paths to avoid double-reporting, while still
+ * evaluating other nested Narratives (e.g. R5 EvidenceReport.section.text).
+ */
+export function isOwnedByNarrativeValidator(constraintKey: string, basePath: string): boolean {
+  if (constraintKey !== 'txt-1' && constraintKey !== 'txt-2') return false;
+  return /^[A-Z][A-Za-z0-9]*\.text$/.test(basePath)
+    || /^Composition(?:\.section(?:\[\d+\])?)+\.text$/.test(basePath);
+}
+
+export function isNarrativeDivHtmlCheckViolated(constraintKey: string, value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  if (constraintKey === 'txt-2') {
+    return isNarrativeXhtmlWellformed(value) && !hasNonWhitespaceNarrativeContent(value);
+  }
+  const issues = validateNarrativeDiv(value, 'Narrative', 'Narrative');
+  if (constraintKey === 'txt-1') {
+    return issues.some(issue => issue.severity === 'error' && issue.code !== 'narrative-txt2-violation');
+  }
+  return issues.some(issue => issue.severity === 'error');
+}
+
+export function buildPathSegmentSpecs(
+  rootPath: string,
+  rawSegments: string[],
+  choiceTypesByPath: Map<string, string[]>,
+): PathSegmentSpec[] {
+  const specs: PathSegmentSpec[] = [];
+  let currentPath = rootPath;
+  for (const segment of rawSegments) {
+    currentPath = `${currentPath}.${segment}`;
+    if (segment.endsWith('[x]')) {
+      specs.push({
+        name: segment,
+        isChoice: true,
+        choicePrefix: segment.slice(0, -3),
+        allowedTypes: choiceTypesByPath.get(currentPath),
+      });
+    } else {
+      specs.push({ name: segment, isChoice: false });
+    }
+  }
+  return specs;
+}
+
+function resolveConcreteChoice(
+  record: Record<string, unknown>,
+  choicePrefix: string,
+  allowedTypes?: string[],
+): { concreteKey: string; typeName: string } | null {
+  if (allowedTypes && allowedTypes.length > 0) {
+    for (const typeCode of allowedTypes) {
+      const candidateKey = `${choicePrefix}${typeCode.charAt(0).toUpperCase()}${typeCode.slice(1)}`;
+      if (candidateKey in record && record[candidateKey] !== undefined && record[candidateKey] !== null) {
+        return { concreteKey: candidateKey, typeName: typeCode };
+      }
+    }
+  }
+  const concreteKey = findConcreteChoiceProperty(record, choicePrefix);
+  if (!concreteKey) return null;
+  const suffix = concreteKey.slice(choicePrefix.length);
+  if (!suffix) return null;
+  const lowerFirst = `${suffix.charAt(0).toLowerCase()}${suffix.slice(1)}`;
+  const typeName = PRIMITIVE_CHOICE_TYPES.has(lowerFirst) ? lowerFirst : suffix;
+  return { concreteKey, typeName };
+}
+
+export function resolveConstraintTargets(
+  value: Record<string, unknown>,
+  basePath: string,
+  segments: PathSegmentSpec[],
+): ConstraintTarget[] {
+  let targets: ConstraintTarget[] = [{ value, path: basePath }];
+  for (const segment of segments) {
+    const next: ConstraintTarget[] = [];
+    for (const target of targets) {
+      if (!isRecord(target.value)) continue;
+      let propertyKey: string;
+      let nextBase: string | undefined;
+      if (segment.isChoice) {
+        const resolved = resolveConcreteChoice(target.value, segment.choicePrefix!, segment.allowedTypes);
+        if (!resolved) continue;
+        propertyKey = resolved.concreteKey;
+        nextBase = resolved.typeName;
+      } else {
+        propertyKey = segment.name;
+        nextBase = target.resolvedBase ? `${target.resolvedBase}.${segment.name}` : undefined;
+      }
+
+      const child = target.value[propertyKey];
+      if (child === undefined || child === null) continue;
+      if (Array.isArray(child)) {
+        child.forEach((item, index) => {
+          if (item !== undefined && item !== null) {
+            next.push({
+              value: item,
+              path: `${target.path}.${propertyKey}[${index}]`,
+              resolvedBase: nextBase,
+            });
+          }
+        });
+      } else {
+        next.push({
+          value: child,
+          path: `${target.path}.${propertyKey}`,
+          resolvedBase: nextBase,
+        });
+      }
+    }
+    targets = next;
+    if (targets.length === 0) break;
+  }
+  return targets;
+}
+
+export function isHtmlChecksExpression(expression: string | undefined): boolean {
+  return /^\s*htmlChecks\(\)\s*$/.test(expression ?? '');
+}
+
+export function evaluateHtmlChecksConstraint(
+  expression: string | undefined,
+  context: unknown,
+  path: string,
+  resourceType: string,
+  profileUrl?: string,
+  ruleId?: string,
+): ValidationIssue[] | null {
+  if (!isHtmlChecksExpression(expression)) return null;
+
+  const divValues = collectStringValues(context);
+  if (divValues.length === 0) return [];
+
+  // Narrative.div carries the full narrative contract (root div, txt-2);
+  // htmlChecks() on any other string element — e.g. the rendering-xhtml
+  // extension's valueString — validates an xhtml fragment instead, whose
+  // findings are that constraint's (xhtml-ext-1).
+  const narrativeContext = pathTargetsNarrativeDiv(path) || contextCarriesNarrativeDiv(context);
+  const basePath = narrativeBasePath(path);
+  return divValues.flatMap(div =>
+    (narrativeContext
+      ? validateNarrativeDiv(div, basePath, resourceType)
+      : validateXhtmlFragment(div, path, resourceType).map(issue => ({ ...issue, ruleId: issue.ruleId ?? ruleId })))
+      .map(issue => ({
+        ...issue,
+        profile: issue.profile ?? profileUrl,
+      })),
+  );
+}
+
+export function appendHtmlChecksConstraintIssues(
+  issues: ValidationIssue[],
+  expression: string | undefined,
+  context: unknown,
+  path: string,
+  resourceType: string,
+  profileUrl?: string,
+  ruleId?: string,
+): boolean {
+  const htmlCheckIssues = evaluateHtmlChecksConstraint(expression, context, path, resourceType, profileUrl, ruleId);
+  if (htmlCheckIssues === null) return false;
+  issues.push(...htmlCheckIssues);
+  return true;
+}
+
+function collectStringValues(value: unknown): string[] {
+  if (typeof value === 'string') return [value];
+  if (Array.isArray(value)) return value.flatMap(collectStringValues);
+  if (value && typeof value === 'object') {
+    const div = (value as { div?: unknown }).div;
+    return typeof div === 'string' ? [div] : [];
+  }
+  return [];
+}
+
+function narrativeBasePath(path: string): string {
+  return path.replace(/\.div(?:\[\d+\])?$/i, '');
+}
+
+function pathTargetsNarrativeDiv(path: string): boolean {
+  return /\.div(?:\[\d+\])?$/i.test(path);
+}
+
+function contextCarriesNarrativeDiv(context: unknown): boolean {
+  if (Array.isArray(context)) return context.some(contextCarriesNarrativeDiv);
+  return typeof context === 'object' && context !== null
+    && typeof (context as { div?: unknown }).div === 'string';
+}
+
+type FhirVersion = 'R4' | 'R5' | 'R6';
+
+/**
+ * Constraint keys that already have a dedicated Records reporter for the
+ * datatype case. Kept local instead of extending `InvariantRegistry`:
+ * that registry also gates the generic SD FHIRPath executor, and
+ * registering these keys there would suppress existing findings from
+ * profile snapshots that inline datatype rows.
+ */
+const DATATYPE_CONSTRAINT_OWNERS: Record<string, string> = {
+  // attachment-validator emits `attachment-att1-violation` with MIME-level
+  // diagnostics; a second generic report would double-fire the same defect.
+  'att-1': 'attachment-validator.ts',
+  // complex-type-invariants.checkPeriodPer1 compares by instant with
+  // precision ranges (DST-safe, partial dates) and emits the established
+  // `business-invalid-period-end` code; the raw `start <= end` FHIRPath
+  // would both double-report and false-positive on precision overlaps.
+  'per-1': 'complex-type-invariants.ts',
+  // range-bound-invariants.checkRangeBounds compares the numeric bounds: the
+  // R5+ expressions use lowBoundary(), which fhirpath.js rejects for Quantity,
+  // and R4's `low <= high` answers true for two unit-less Quantities, so the
+  // generic path reports an inverted range on neither version.
+  ...Object.fromEntries(
+    RANGE_BOUND_CONSTRAINT_KEYS.map(key => [key, 'range-bound-invariants.ts'] as const),
+  ),
+};
+
+interface DatatypeConstraintPlanEntry {
+  /** Snapshot element path the constraint is declared on, e.g. `Timing.repeat`. */
+  elementPath: string;
+  /** Path segments below the datatype root; empty for root constraints. */
+  relativeSegments: PathSegmentSpec[];
+  constraint: Constraint;
+}
+
+interface DatatypeInvariantInput {
+  value: Record<string, unknown>;
+  structureDef: StructureDefinition;
+  basePath: string;
+  profileUrl: string;
+  fhirVersion: FhirVersion;
+}
+
+type CompiledExpression = (
+  context: unknown,
+  envVars: Record<string, unknown>,
+  options: Record<string, unknown>,
+) => unknown;
+
+type DatatypeInvocationTable = NonNullable<
+  NonNullable<Parameters<typeof fhirpath.compile>[2]>['userInvocationTable']
+>;
+
+const MAX_COMPILED_EXPRESSIONS = 256;
+
+const INVOCATION_TABLES: Record<FhirVersion, DatatypeInvocationTable> = {
+  R4: buildDatatypeInvocationTable('R4'),
+  R5: buildDatatypeInvocationTable('R5'),
+  R6: buildDatatypeInvocationTable('R6'),
+};
+
+function buildDatatypeInvocationTable(fhirVersion: FhirVersion): DatatypeInvocationTable {
+  return {
+    htmlChecks: htmlChecksFunction,
+    lowBoundary: createBoundaryFunction('lowBoundary', fhirVersion),
+    highBoundary: createBoundaryFunction('highBoundary', fhirVersion),
+  };
+}
+
+export class DatatypeInvariantEvaluator {
+  private readonly planCache = new WeakMap<StructureDefinition, DatatypeConstraintPlanEntry[]>();
+  // null marks a failed compile so broken expressions are not retried per element.
+  private readonly compiledExpressions = new BoundedLruCache<string, CompiledExpression | null>(
+    MAX_COMPILED_EXPRESSIONS,
+  );
+
+  evaluate(input: DatatypeInvariantInput): ValidationIssue[] {
+    const plan = this.getPlan(input.structureDef);
+    if (plan.length === 0) return [];
+
+    const issues: ValidationIssue[] = [];
+    for (const entry of plan) {
+      if (isOwnedByNarrativeValidator(entry.constraint.key, input.basePath)) continue;
+      for (const target of resolveConstraintTargets(input.value, input.basePath, entry.relativeSegments)) {
+        if (this.isViolated(entry, target, input.fhirVersion)) {
+          issues.push(buildDatatypeInvariantIssue(entry.constraint, target.path, input));
+        }
+      }
+    }
+    return issues;
+  }
+
+  private getPlan(structureDef: StructureDefinition): DatatypeConstraintPlanEntry[] {
+    const cached = this.planCache.get(structureDef);
+    if (cached) return cached;
+    const plan = collectEvaluableConstraints(structureDef);
+    this.planCache.set(structureDef, plan);
+    return plan;
+  }
+
+  private isViolated(
+    entry: DatatypeConstraintPlanEntry,
+    target: ConstraintTarget,
+    fhirVersion: FhirVersion,
+  ): boolean {
+    if (isHtmlChecksExpression(entry.constraint.expression) && entry.elementPath === 'Narrative.div') {
+      return isNarrativeDivHtmlCheckViolated(entry.constraint.key, target.value);
+    }
+
+    const effectiveBase = target.resolvedBase ?? entry.elementPath;
+    const compiled = this.getCompiled(entry, effectiveBase, fhirVersion);
+    if (!compiled) return false;
+    try {
+      const result = compiled(target.value, {}, {
+        traceFn: () => {},
+        userInvocationTable: INVOCATION_TABLES[fhirVersion],
+      });
+      // Non-boolean results mean the expression did not evaluate as an
+      // invariant; treat as unevaluated rather than emitting per-element noise.
+      return classifyConstraintResult(result).status === 'failed';
+    } catch (error) {
+      logger.debug(
+        '[DatatypeInvariant] Evaluation failed',
+        {
+          ...validationFailureMetadata(error),
+          ...sensitiveValueMetadata(entry.constraint.key, effectiveBase),
+        },
+      );
+      return false;
+    }
+  }
+
+  private getCompiled(
+    entry: DatatypeConstraintPlanEntry,
+    effectiveBase: string,
+    fhirVersion: FhirVersion,
+  ): CompiledExpression | null {
+    const expression = entry.constraint.expression ?? '';
+    const key = `${fhirVersion}|${effectiveBase}|${entry.constraint.key}|${expression}`;
+    const cached = this.compiledExpressions.get(key);
+    if (cached !== undefined) return cached;
+
+    let compiled: CompiledExpression | null = null;
+    try {
+      const fixed = fixKnownInvariantExpression(expression, entry.constraint.key, fhirVersion);
+      const rewritten = rewriteCollectionTypeOperators(fixed);
+      const compileInput = effectiveBase.includes('[x]')
+        ? rewritten
+        : { base: effectiveBase, expression: rewritten };
+      // `base` types the context (e.g. Range.low as Quantity) so operators
+      // like `low <= high` use FHIR Quantity semantics instead of raw JS.
+      compiled = fhirpath.compile(
+        compileInput,
+        getFhirPathModel(fhirVersion),
+        {
+          async: false,
+          preciseMath: true,
+          userInvocationTable: INVOCATION_TABLES[fhirVersion],
+        },
+      ) as CompiledExpression;
+    } catch (error) {
+      logger.debug(
+        '[DatatypeInvariant] Compile failed',
+        {
+          ...validationFailureMetadata(error),
+          ...sensitiveValueMetadata(entry.constraint.key, effectiveBase),
+        },
+      );
+    }
+    this.compiledExpressions.set(key, compiled);
+    return compiled;
+  }
+}
+
+function collectEvaluableConstraints(structureDef: StructureDefinition): DatatypeConstraintPlanEntry[] {
+  const elements = structureDef.snapshot?.element ?? [];
+  const rootPath = elements[0]?.path;
+  if (!rootPath || rootPath.includes('.')) return [];
+
+  const choiceTypesByPath = new Map<string, string[]>();
+  for (const element of elements) {
+    if (!element.path?.endsWith('[x]')) continue;
+    const types = (element.type ?? [])
+      .map(typeEntry => typeEntry.code)
+      .filter((code): code is string => typeof code === 'string' && code.length > 0);
+    if (types.length > 0) {
+      choiceTypesByPath.set(element.path, types);
+    }
+  }
+
+  const plan: DatatypeConstraintPlanEntry[] = [];
+  for (const element of elements) {
+    if (!element.constraint?.length) continue;
+    if (element.path !== rootPath && !element.path.startsWith(`${rootPath}.`)) continue;
+    const rawSegments = element.path === rootPath
+      ? []
+      : element.path.slice(rootPath.length + 1).split('.');
+    const relativeSegments = buildPathSegmentSpecs(rootPath, rawSegments, choiceTypesByPath);
+
+    for (const constraint of element.constraint) {
+      if (isEvaluableConstraint(constraint)) {
+        plan.push({ elementPath: element.path, relativeSegments, constraint });
+      }
+    }
+  }
+  return plan;
+}
+
+function isEvaluableConstraint(constraint: Constraint): boolean {
+  if (!constraint.expression) return false;
+  // Warning rows stay out of scope, matching the generic executor's stance.
+  if (constraint.severity !== 'error') return false;
+  if (DATATYPE_CONSTRAINT_OWNERS[constraint.key]) return false;
+  // Covers ele-1 / ext-1 / ref-1 — each has a dedicated JS reporter.
+  if (InvariantRegistry.isSpecialised(constraint.key)) return false;
+  return true;
+}
+
+function buildDatatypeInvariantIssue(
+  constraint: Constraint,
+  path: string,
+  input: DatatypeInvariantInput,
+): ValidationIssue {
+  return createValidationIssue({
+    code: 'profile-constraint-violation',
+    path,
+    resourceType: rootResourceTypeFromPath(input.basePath, input.structureDef.type ?? 'Element'),
+    profile: input.profileUrl || undefined,
+    customMessage: `Constraint '${constraint.key}' failed: ${constraint.human}`,
+    severityOverride: 'error',
+    ruleId: constraint.key,
+    details: {
+      expression: constraint.expression,
+      constraintKey: constraint.key,
+      originalSeverity: constraint.severity,
+    },
+  });
+}
+
+function rootResourceTypeFromPath(basePath: string, fallback: string): string {
+  const rootSegment = basePath.split('.')[0]?.replace(/\[\d+\]$/, '');
+  return rootSegment && /^[A-Z]/.test(rootSegment) ? rootSegment : fallback;
+}

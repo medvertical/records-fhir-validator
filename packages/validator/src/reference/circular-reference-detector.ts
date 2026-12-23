@@ -74,21 +74,21 @@ export class CircularReferenceDetector {
     let maxDepth = 0;
 
     for (const rootNode of graph.rootNodes) {
-      const chains = this.findCircularChainsFromNode(rootNode, graph);
-      circularChains.push(...chains);
+      if (!this.visitedNodes.has(rootNode)) {
+        const chains = this.findCircularChainsFromNode(rootNode, graph);
+        circularChains.push(...chains);
+      }
 
       // Track max depth
       const nodeDepth = graph.nodes.get(rootNode)?.depth || 0;
       maxDepth = Math.max(maxDepth, nodeDepth);
     }
 
-    // If no root nodes, check all nodes (might all be in cycles)
-    if (graph.rootNodes.size === 0 && graph.nodes.size > 0) {
-      for (const [nodeId] of graph.nodes) {
-        if (!this.visitedNodes.has(nodeId)) {
-          const chains = this.findCircularChainsFromNode(nodeId, graph);
-          circularChains.push(...chains);
-        }
+    // Also traverse disconnected components (e.g. pure cycles unreachable from root nodes)
+    for (const [nodeId] of graph.nodes) {
+      if (!this.visitedNodes.has(nodeId)) {
+        const chains = this.findCircularChainsFromNode(nodeId, graph);
+        circularChains.push(...chains);
       }
     }
 
@@ -122,7 +122,6 @@ export class CircularReferenceDetector {
   ): string[][] {
     const circularChains: string[][] = [];
     this.currentPath = [];
-    this.visitedNodes.clear();
 
     this.dfsDetectCycle(nodeId, graph, circularChains);
 

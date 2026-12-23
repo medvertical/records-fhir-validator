@@ -1,24 +1,16 @@
-import {
-  clearUnresolvedQuestionnaireValueSets,
-  prewarmQuestionnaireAnswerValueSets,
-} from '../questionnaire-valueset-prewarm.js';
-import type { FhirResourceRecord } from '../reference/bundle-reference-types.js';
-import type { EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
-import {
-  AnomalyDetector,
-  type AnomalyDetectorConfig,
-  type AnomalyFinding,
-} from '../validators/anomaly-detector.js';
-import { combineFHIRPathCacheStats } from '../validators/fhirpath-cache-diagnostics.js';
-import type { TerminologyResolutionConfig } from '../validators/valueset-validator.js';
-import type { TerminologyProvider, TerminologyResolutionWithProviderConfig } from '../terminology/terminology-provider.js';
-import type { ProfileWarmupCoordinator } from './profile-warmup-coordinator.js';
+import { normalizeProfileSourcesConfig, type EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
+import type { ProfileWarmupCoordinator } from './profile-loader-utils.js';
+import type { LoaderRequestPolicyOverlay } from './sd-loader-policy-state.js';
 import type { StructureDefinitionLoader } from './structure-definition-loader.js';
 import type { RecordsValidatorComponents } from './validator-engine-components.js';
-import {
-  applyProfileLoadingSettings,
-  buildTerminologyResolutionConfig,
-} from './validator-runtime-settings.js';
+import { applyProfileLoadingSettings, buildTerminologyResolutionConfig } from './validator-runtime-settings.js';
+import type { ProfileSourceContext } from '../persistence/index.js';
+import { clearUnresolvedQuestionnaireValueSets, prewarmQuestionnaireAnswerValueSets } from '../questionnaire-valueset-prewarm.js';
+import type { FhirResourceRecord } from '../reference/bundle-reference-finder.js';
+import type { TerminologyProvider, TerminologyResolutionWithProviderConfig } from '../terminology/terminology-provider.js';
+import { AnomalyDetector, type AnomalyDetectorConfig, type AnomalyFinding } from '../validators/anomaly-cohort-detectors.js';
+import { combineFHIRPathCacheStats } from '../validators/fhirpath-memberof-precheck.js';
+import type { TerminologyResolutionConfig } from '../validators/valueset-validator.js';
 
 type FhirVersion = 'R4' | 'R5' | 'R6';
 
@@ -41,6 +33,24 @@ export class ValidatorRuntimeControls {
   applySettings(settings?: ValidationSettings): void {
     if (!settings) return;
     applyProfileLoadingSettings(this.components.sdLoader, settings, this.basePackageVersionPins);
+    this.components.terminologyAdministration.configure(this.buildScopedTerminologyConfig(settings));
+  }
+
+  withRequestSettings<T>(
+    settings: ValidationSettings | undefined,
+    run: () => T,
+    profileContext?: ProfileSourceContext,
+  ): T {
+    const policyOverlay = this.buildProfilePolicyOverlay(settings, profileContext);
+    const txConfig = settings ? this.buildScopedTerminologyConfig(settings) : undefined;
+    return this.components.sdLoader.withRequestPolicyScope(policyOverlay, () =>
+      this.components.valuesetValidator.withResolutionConfig(txConfig, run),
+    );
+  }
+
+  private buildScopedTerminologyConfig(
+    settings: ValidationSettings,
+  ): Partial<TerminologyResolutionWithProviderConfig> {
     const txConfig: Partial<TerminologyResolutionWithProviderConfig> = buildTerminologyResolutionConfig(settings);
     if (this.configuredProvider && !('provider' in txConfig)) {
       txConfig.provider = this.configuredProvider;
@@ -48,7 +58,41 @@ export class ValidatorRuntimeControls {
         txConfig.strategy = this.configuredStrategy ?? 'local-first';
       }
     }
-    this.components.terminologyAdministration.configure(txConfig);
+    return txConfig;
+  }
+
+  private buildProfilePolicyOverlay(
+    settings: ValidationSettings | undefined,
+    profileContext?: ProfileSourceContext,
+  ): LoaderRequestPolicyOverlay {
+    const overlay: LoaderRequestPolicyOverlay = {};
+    if (profileContext !== undefined) {
+      overlay.hasContext = true;
+      overlay.profileSourceContext = {
+        ...profileContext,
+        terminologySnapshotSha256:
+          settings?.terminologyResolution?.snapshot?.sha256 ?? profileContext.terminologySnapshotSha256,
+      };
+    }
+    if (settings !== undefined) {
+      overlay.hasSettings = true;
+      overlay.profileResolutionSettings = settings;
+      if (typeof settings.packageDownload?.autoDownload === 'boolean') {
+        overlay.autoDownload = settings.packageDownload.autoDownload;
+      }
+      if (settings.profileSources) {
+        overlay.profileSourcesConfig = normalizeProfileSourcesConfig(settings.profileSources);
+      }
+      if (settings.packageDownload?.approvedPackages) {
+        overlay.allowedPackages = [...settings.packageDownload.approvedPackages];
+      }
+      if (settings.packageDownload?.pinnedVersions) {
+        overlay.packageVersionPins = this.basePackageVersionPins
+          ? { ...this.basePackageVersionPins, ...settings.packageDownload.pinnedVersions }
+          : { ...settings.packageDownload.pinnedVersions };
+      }
+    }
+    return overlay;
   }
 
   isProfileSupported(profileUrl: string, fhirVersion: FhirVersion): Promise<boolean> {

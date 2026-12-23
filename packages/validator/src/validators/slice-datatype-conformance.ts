@@ -1,13 +1,31 @@
-import { sliceInstanceEvidence } from './slice-instance-evidence.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { isConcreteChoiceProperty } from '../core/fhir-primitive-sidecar.js';
 import type { ElementDefinition, SlicingDefinition, StructureDefinition } from '../core/structure-definition-types.js';
-import { isConcreteChoiceProperty } from '../core/fhir-choice-property.js';
-import { extractFixedEntry, extractPatternEntry } from './slice-constraint-values.js';
-import { valueMatchesFixedConstraint } from './slice-fixed-value-matching.js';
-import { matchesPattern } from './slice-pattern-matching.js';
-import { getValueAtPath } from './slice-path-resolution.js';
+import { matchesPattern } from './complies-with-slicing.js';
+import { satisfiesProfileInvariants, type SliceProfileConformanceContext } from './fhirpath-expression-fixer.js';
+import { extractFixedEntry, extractPatternEntry, type SliceDefinition } from './slice-preparation-scope.js';
 import { getTypeSpecsForDiscriminator, typeCodeMatchesValue } from './slice-type-discriminator.js';
-import type { SliceDefinition } from './slice-types.js';
-import { satisfiesProfileInvariants, type SliceProfileConformanceContext } from './slice-datatype-invariants.js';
+import { getValueAtPath } from './slice-type-shapes.js';
+import { valueMatchesFixedConstraint } from './slice-utils.js';
+
+interface SliceInstanceEvidence {
+  ancestry: WeakMap<object, ReadonlySet<string>>;
+  conformingSlices: WeakMap<object, ReadonlySet<string>>;
+  typedSlice: WeakMap<object, string>;
+  partialProfileMembership: WeakMap<object, ReadonlyMap<string, boolean | undefined>>;
+}
+const scopes = new AsyncLocalStorage<SliceInstanceEvidence>();
+const standalone = createEvidence();
+function createEvidence(): SliceInstanceEvidence {
+  return { ancestry: new WeakMap(), conformingSlices: new WeakMap(), typedSlice: new WeakMap(), partialProfileMembership: new WeakMap() };
+}
+/** A shared instance object may be validated concurrently under different selected definitions. */
+export function withSliceInstanceEvidence<T>(run: () => T): T {
+  return scopes.run(createEvidence(), run);
+}
+export function sliceInstanceEvidence(): SliceInstanceEvidence {
+  return scopes.getStore() ?? standalone;
+}
 
 type ResolvedProfile = Pick<StructureDefinition, 'type' | 'snapshot'>;
 type ProfileResolverFn = (profileUrl: string) => Promise<ResolvedProfile | null>;

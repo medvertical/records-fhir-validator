@@ -1,33 +1,17 @@
-/**
- * SDLoader Persistent Index
- * 
- * Caches the results of package scanning to disk so that subsequent
- * startups don't need to rescan all packages (saves 2-4 seconds).
- * 
- * The index is invalidated when:
- * - Any package manifest changes
- * - The index file is missing
- * - The index file version doesn't match
- *
- * Package directory mtimes are deliberately not used here. Container image
- * COPY operations may rewrite them even though the immutable package content
- * is unchanged, which would make a build-time index unusable at runtime.
- */
-
 import { createHash, randomUUID } from 'node:crypto';
-import { promises as fs } from 'fs';
-import * as path from 'path';
+import { promises as fs } from 'node:fs';
+import * as path from 'node:path';
+import { readProfileFileResult, scanUnindexedDirectoryCanonicals, selectPackageVersions } from './sd-loader-package-profile-reader.js';
+import type { StructureDefinition } from './structure-definition-types.js';
 import { logger } from '../logger.js';
-import { SD_LOADER_INDEX_FILENAME } from '../package/package-profile-index-metadata.js';
-import {
-    packageErrorMetadata,
-    packageTargetMetadata,
-} from '../package/package-artifact-policy.js';
+import { packageErrorMetadata, packageTargetMetadata } from '../package/package-artifact-policy.js';
+import { readStablePackageFile, SD_LOADER_INDEX_FILENAME } from '../package/package-profile-patterns.js';
+import { sensitiveValueMetadata, validationFailureMetadata } from '../utils/sensitive-logging-metadata.js';
 
 export const PERSISTENT_INDEX_VERSION = 8; // Bumped: v8 keeps canonicals of every older release discoverable
 const MAX_INDEX_BYTES = 64 * 1024 * 1024;
 const MAX_INDEX_PROFILES = 1_000_000;
-const MANIFEST_READ_CONCURRENCY = 4;
+const MANIFEST_READ_CONCURRENCY = 16;
 
 interface PackageIndexEntry {
     name: string;
@@ -103,7 +87,10 @@ async function getPackageManifestHashes(sourcePath: string): Promise<Map<string,
             const batch = entries.slice(offset, offset + MANIFEST_READ_CONCURRENCY);
             const hashes = await Promise.all(batch.map(({ name }) => readManifestHash(sourcePath, name)));
             for (const [index, entry] of batch.entries()) {
-                manifestHashes.set(entry.name, hashes[index]);
+                const hash = hashes[index];
+                if (hash !== undefined) {
+                    manifestHashes.set(entry.name, hash);
+                }
             }
         }
     } catch (error: unknown) {
@@ -113,12 +100,22 @@ async function getPackageManifestHashes(sourcePath: string): Promise<Map<string,
     return manifestHashes;
 }
 
-async function readManifestHash(sourcePath: string, name: string): Promise<string | null> {
+async function readManifestHash(sourcePath: string, name: string): Promise<string | null | undefined> {
+    const packageDir = path.join(sourcePath, name, 'package');
     try {
-        const manifest = await fs.readFile(path.join(sourcePath, name, 'package', 'package.json'));
+        const manifest = await fs.readFile(path.join(packageDir, 'package.json'));
         return createHash('sha256').update(manifest).digest('hex');
     } catch {
-        return null;
+        // Only directories with a `package/` subdir are scanned by walkPackageSource;
+        // omit nested-version parent dirs (e.g. `de.basisprofil.r4/1.5.4`) while
+        // keeping `null` for incomplete packages that do have `package/` without a manifest.
+        try {
+            const stats = await fs.stat(packageDir);
+            return stats.isDirectory() ? null : undefined;
+        } catch (error: unknown) {
+            const code = (error as NodeJS.ErrnoException)?.code;
+            return code === 'ENOENT' || code === 'ENOTDIR' ? undefined : null;
+        }
     }
 }
 
@@ -223,6 +220,28 @@ export async function saveToPersistentIndex(
     packageDetails: Array<{ name: string; profileCount: number }>,
     options: PersistentIndexOptions = {}
 ): Promise<void> {
+    await writePersistentIndex(sourcePath, profileUrls, packageDetails, options, false);
+}
+
+/**
+ * Best-effort runtime index persistence; tolerates read-only package stores.
+ */
+export async function saveToPersistentIndexBestEffort(
+    sourcePath: string,
+    profileUrls: Set<string>,
+    packageDetails: Array<{ name: string; profileCount: number }>,
+    options: PersistentIndexOptions = {}
+): Promise<void> {
+    await writePersistentIndex(sourcePath, profileUrls, packageDetails, options, true);
+}
+
+async function writePersistentIndex(
+    sourcePath: string,
+    profileUrls: Set<string>,
+    packageDetails: Array<{ name: string; profileCount: number }>,
+    options: PersistentIndexOptions,
+    bestEffort: boolean,
+): Promise<void> {
     const indexPath = getIndexPath(sourcePath);
     const temporaryPath = path.join(
         sourcePath,
@@ -263,8 +282,13 @@ export async function saveToPersistentIndex(
 
     } catch (error: unknown) {
         await fs.unlink(temporaryPath).catch(() => undefined);
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (bestEffort && (code === 'EACCES' || code === 'EROFS' || code === 'EPERM')) {
+            logger.debug('[SDLoaderIndex] Skipping persistent index write on read-only package source', packageErrorMetadata(error));
+            return;
+        }
         logger.warn('[SDLoaderIndex] Could not save index', packageErrorMetadata(error));
-        throw error;
+        if (!bestEffort) throw error;
     }
 }
 
@@ -343,4 +367,225 @@ export async function clearPersistentIndex(sourcePath: string): Promise<void> {
             logger.warn('[SDLoaderIndex] Could not clear index', packageErrorMetadata(error));
         }
     }
+}
+
+const MAX_PACKAGE_INDEX_BYTES = 8 * 1024 * 1024;
+const STARTUP_SCAN_CONCURRENCY = 4;
+
+export interface PackageSourceWalkOptions {
+  packageVersionPins: Record<string, string>;
+  deduplicateEnabled: boolean;
+  forceRescan?: boolean;
+}
+
+export interface PackageSourceWalkResult {
+  scannedCount: number;
+  sourceProfiles: Set<string>;
+  packageDetails: Array<{ name: string; profileCount: number }>;
+  skippedPackageCount: number;
+}
+
+function parsePackageJson(content: string): unknown {
+  return JSON.parse(content.replace(/^\uFEFF/, ''));
+}
+
+/** Parse `packageId#version`, using 0.0.0 for legacy unversioned folders. */
+export function parsePackageName(packageName: string): { baseName: string; version: string } | null {
+  const parts = packageName.split('#');
+  if (parts.length === 2) {
+    return parts[0] && parts[1] ? { baseName: parts[0], version: parts[1] } : null;
+  }
+  if (parts.length !== 1 || !packageName) return null;
+  return { baseName: packageName, version: '0.0.0' };
+}
+
+export async function scanPackageDirectory(
+  packagePath: string,
+  availableProfiles: Set<string>,
+  onProfile?: (profile: StructureDefinition) => void,
+  forceRescan = false,
+): Promise<void> {
+  try {
+    const files = (await fs.readdir(packagePath, { withFileTypes: true }))
+      .filter(file => file.isFile() && file.name.endsWith('.json'))
+      .sort((left, right) => left.name.localeCompare(right.name));
+
+    // Inventory needs canonical identities only. Profile loading still reads
+    // and validates the actual StructureDefinition when it is requested.
+    const indexed = !onProfile && await readIndexedProfiles(packagePath, files.map(file => file.name));
+    if (indexed) {
+      for (const canonical of indexed) availableProfiles.add(canonical);
+      return;
+    }
+
+    if (!onProfile) {
+      const scanned = await scanUnindexedDirectoryCanonicals(packagePath, forceRescan);
+      if (scanned) {
+        for (const canonical of scanned.urls.keys()) availableProfiles.add(canonical);
+        return;
+      }
+    }
+
+    for (const file of files) {
+      try {
+        const read = await readProfileFileResult(packagePath, file.name);
+        if (read.status === 'unavailable') {
+          logger.debug('[SDLoader] Package profile file is unavailable', { cause: read.cause });
+          continue;
+        }
+        if (read.status !== 'read') continue;
+        const sd = read.profile;
+
+        if (sd?.resourceType === 'StructureDefinition' && sd.url) {
+          availableProfiles.add(sd.url);
+          if (typeof sd.version === 'string' && sd.version.length > 0) {
+            availableProfiles.add(`${sd.url}|${sd.version}`);
+          }
+          onProfile?.(sd);
+        }
+      } catch (error) {
+        logger.debug(
+          '[SDLoader] Package profile file could not be read',
+          validationFailureMetadata(error),
+        );
+      }
+    }
+  } catch (error) {
+    logger.debug(
+      '[SDLoader] Package directory could not be scanned',
+      validationFailureMetadata(error),
+    );
+  }
+}
+
+async function readIndexedProfiles(packagePath: string, files: string[]): Promise<Set<string> | null> {
+  try {
+    const read = await readStablePackageFile(packagePath, '.index.json', MAX_PACKAGE_INDEX_BYTES);
+    if (read.status !== 'read') return null;
+    const index = parsePackageJson(read.bytes.toString('utf8'));
+    if (!index || typeof index !== 'object' || !('files' in index) || !Array.isArray(index.files)) return null;
+
+    const indexedFiles = new Set<string>();
+    const actualFiles = new Set(files);
+    const profiles = new Set<string>();
+    for (const entry of index.files as unknown[]) {
+      if (!entry || typeof entry !== 'object' || !('filename' in entry)
+        || typeof entry.filename !== 'string' || !('resourceType' in entry)
+        || typeof entry.resourceType !== 'string') return null;
+      indexedFiles.add(entry.filename);
+      if (entry.resourceType !== 'StructureDefinition') continue;
+      if (!('url' in entry) || typeof entry.url !== 'string' || !entry.url) return null;
+      // Stale entries must not make a removed profile appear available.
+      if (!actualFiles.has(entry.filename)) return null;
+      profiles.add(entry.url);
+      if ('version' in entry && typeof entry.version === 'string' && entry.version) {
+        profiles.add(`${entry.url}|${entry.version}`);
+      }
+    }
+    // Third-party packages may ship partial indexes; keep those discoverable.
+    if (files.some(file => file !== 'package.json' && file !== '.index.json' && !indexedFiles.has(file))) return null;
+    return profiles;
+  } catch {
+    return null;
+  }
+}
+
+export async function walkPackageSource(
+  sourcePath: string,
+  availableProfiles: Set<string>,
+  options: PackageSourceWalkOptions,
+): Promise<PackageSourceWalkResult> {
+  const entries = (await fs.readdir(sourcePath, { withFileTypes: true }))
+    .sort((left, right) => left.name.localeCompare(right.name));
+  logger.debug('[SDLoader] Scanning package-source entries', {
+    entryCount: entries.length,
+    ...sensitiveValueMetadata(sourcePath),
+  });
+
+  const packageVersions = new Map<string, Array<{ name: string; version: string }>>();
+  for (const entry of entries) {
+    if (!(entry.isDirectory() || entry.isSymbolicLink()) || entry.name === 'sdloader-profile-index.json') continue;
+    const parsed = parsePackageName(entry.name);
+    if (!parsed) continue;
+    if (entry.isSymbolicLink() && !(await fs.stat(path.join(sourcePath, entry.name)).catch(() => null))?.isDirectory()) continue;
+    const installedVersions = packageVersions.get(parsed.baseName) ?? [];
+    installedVersions.push({ name: entry.name, version: parsed.version });
+    packageVersions.set(parsed.baseName, installedVersions);
+  }
+
+  const { packagesToScan, skippedPackages } = await selectPackageVersions({
+    sourcePath,
+    packageVersions,
+    packageVersionPins: options.packageVersionPins,
+    deduplicateEnabled: options.deduplicateEnabled,
+  });
+  if (skippedPackages.length > 0) {
+    logger.info(
+      `[SDLoader] Skipped ${skippedPackages.length} duplicate package version(s) (deduplication enabled)`,
+    );
+  }
+
+  const sourceProfiles = new Set<string>();
+  const packageDetails: Array<{ name: string; profileCount: number }> = [];
+  const totalPackages = packagesToScan.length;
+  const showProgress = totalPackages > 10;
+  let scannedCount = 0;
+
+  if (showProgress) {
+    logger.info(`[SDLoader] Scanning ${totalPackages} packages...`);
+  }
+
+  // Older unpinned releases can contain canonicals retired by a newer release.
+  // Keep them after the selected releases, in the same order as the serial scan.
+  const olderPackages = skippedPackages.filter(name => {
+    const baseName = parsePackageName(name)?.baseName;
+    return baseName && !Object.hasOwn(options.packageVersionPins, baseName);
+  });
+  const discoverablePackages = [...packagesToScan, ...olderPackages];
+  for (let offset = 0; offset < discoverablePackages.length; offset += STARTUP_SCAN_CONCURRENCY) {
+    const names = discoverablePackages.slice(offset, offset + STARTUP_SCAN_CONCURRENCY);
+    const inventories = await Promise.all(names.map(name => scanPackageInventory(sourcePath, name, options.forceRescan)));
+    for (const [index, profiles] of inventories.entries()) {
+      if (!profiles) continue;
+      for (const canonical of profiles) {
+        sourceProfiles.add(canonical);
+        availableProfiles.add(canonical);
+      }
+      if (offset + index >= totalPackages) continue;
+      const packageName = names[index];
+      packageDetails.push({ name: packageName, profileCount: profiles.size });
+      logger.debug('[SDLoader] Scanned package', {
+        profileCount: profiles.size,
+        ...packageTargetMetadata(packageName),
+      });
+      scannedCount++;
+
+      if (showProgress && (
+        scannedCount % Math.ceil(totalPackages / 10) === 0
+        || scannedCount === totalPackages
+      )) {
+        const percentage = Math.round((scannedCount / totalPackages) * 100);
+        logger.info(`[SDLoader] Progress: ${scannedCount}/${totalPackages} packages (${percentage}%)`);
+      }
+    }
+  }
+
+  return {
+    scannedCount,
+    sourceProfiles,
+    packageDetails,
+    skippedPackageCount: skippedPackages.length,
+  };
+}
+
+async function scanPackageInventory(sourcePath: string, packageName: string, forceRescan = false): Promise<Set<string> | undefined> {
+  const packagePath = path.join(sourcePath, packageName, 'package');
+  try {
+    await fs.access(packagePath);
+  } catch {
+    return undefined;
+  }
+  const profiles = new Set<string>();
+  await scanPackageDirectory(packagePath, profiles, undefined, forceRescan);
+  return profiles;
 }

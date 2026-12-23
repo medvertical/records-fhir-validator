@@ -16,7 +16,7 @@ export type {
     BundleEntry,
     BundleReferenceResolutionResult,
     BundleValidationResult,
-} from './bundle-reference-types.js';
+} from './bundle-reference-finder.js';
 
 // Lower-level validators / helpers for callers that compose the
 // reference subsystem at a finer grain than `ReferenceValidator`.
@@ -38,7 +38,7 @@ export {
     VersionSpecificReferenceValidator,
     getVersionSpecificReferenceValidator,
     resetVersionSpecificReferenceValidator,
-} from './version-specific-reference-validator.js';
+} from './reference-type-constraint-validator.js';
 export { CircularReferenceDetector, getCircularReferenceDetector, resetCircularReferenceDetector } from './circular-reference-detector.js';
 export {
     ReferenceTypeExtractor,
@@ -47,6 +47,6 @@ export {
     isValidReference,
     getKnownResourceTypes,
 } from './reference-type-extractor.js';
-export { validateReferenceFormat, extractReferences } from './reference-format-validator.js';
+export { validateReferenceFormat, extractReferences } from './reference-contained-validation.js';
 export { initializeReferenceFields, getReferenceFields } from './reference-field-definitions.js';
-export { createReferenceValidationIssue, getFieldValue } from './reference-utils.js';
+export { createReferenceValidationIssue, getFieldValue } from './reference-type-constraint-validator.js';

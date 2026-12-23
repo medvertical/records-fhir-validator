@@ -22,13 +22,13 @@ export {
     CircuitBreakerManager,
     getCircuitBreakerManager,
     resetCircuitBreakerManager,
-} from './circuit-breaker.js';
+} from './fhir-type-mapper.js';
 export type {
     CircuitState,
     CircuitBreakerConfig,
     CircuitBreakerState,
     CircuitBreakerStats,
-} from './circuit-breaker.js';
+} from './fhir-type-mapper.js';
 
 export {
     isFhirPrimitive,

@@ -1,12 +1,214 @@
-import type { SlicingDiscriminator } from '../core/structure-definition-types.js';
-import type { SliceDefinition } from './slice-types.js';
-import {
-  candidateChildConstraintPaths, normalizeChildConstraintPath, normalizeDiscriminatorPath,
-  resourceOfTypeFilterAllowsSlice, splitResolveDiscriminatorPath,
-} from './slice-discriminator-path.js';
-import { resolvedCodeDiscriminatorHasEvidence } from './slice-resolved-code-discriminator.js';
-import { getValueAtPath, valuesMatch } from './slice-utils.js';
+import { snapshotTargetProfileSource, type ProfileReferenceSource } from '../core/profile-reference-package-inventory.js';
+import type { ElementDefinition, SlicingDefinition, SlicingDiscriminator, StructureDefinition } from '../core/structure-definition-types.js';
+import { logger } from '../logger.js';
+import { validationFailureMetadata } from '../utils/sensitive-logging-metadata.js';
+import { datatypeConformingSlices, prepareDatatypeProfileConformance, prepareResourceProfileConformance, sliceInstanceEvidence, type SliceProfileConformanceContext } from './slice-datatype-conformance.js';
+import { declaredProfileAncestryContains, type TypeProfileResolverFn } from './slice-info-inheritance.js';
+import { getNonEmptyString, getProfileElements } from './slice-info-input.js';
+import type { ReferenceResolver, ResolvedCodeDiscriminatorEvidence, SliceDefinition } from './slice-preparation-scope.js';
 import { getTypeSpecsForDiscriminator, stripCanonicalVersion } from './slice-type-discriminator.js';
+import { candidateChildConstraintPaths, normalizeChildConstraintPath, normalizeDiscriminatorPath, resourceOfTypeFilterAllowsSlice, splitResolveDiscriminatorPath } from './slice-type-shapes.js';
+import { extractFixedFromElement, extractPatternFromElement, getValueAtPath, valuesMatch } from './slice-utils.js';
+
+export type ResolvedCodeDefinitionResolver = (url: string, source: ProfileReferenceSource) => Promise<StructureDefinition | null>;
+
+/** Target resource assertions must never become Reference child constraints. */
+export async function loadResolvedCodeDiscriminatorEvidence(
+  slice: SliceDefinition,
+  resolver: TypeProfileResolverFn,
+  element?: ElementDefinition,
+  profileDefinition?: StructureDefinition,
+  resolveOwnedDefinition?: ResolvedCodeDefinitionResolver,
+): Promise<void> {
+  const evidence = new Map<string, ResolvedCodeDiscriminatorEvidence>();
+  for (const discriminator of slice.discriminator ?? []) {
+    if (discriminator.type !== 'value' && discriminator.type !== 'pattern') continue;
+    const step = splitResolveDiscriminatorPath(discriminator.path);
+    if (!step || !isSupportedCodePath(step.remainder) || evidence.has(evidenceKey(step.referencePath, step.remainder))) continue;
+    const profiles = getTypeSpecsForDiscriminator(slice, step.referencePath)
+      .flatMap(type => type.targetProfile ?? []);
+    const entry: ResolvedCodeDiscriminatorEvidence = {
+      fixedValues: [], patterns: [], complete: profiles.length > 0 && (resolver !== null || resolveOwnedDefinition !== undefined),
+    };
+    for (const profile of profiles) {
+      if (!resolver && !resolveOwnedDefinition) break;
+      try {
+        const declaration = element && (step.referencePath === '$this' ? element
+          : profileDefinition?.snapshot?.element.find(child => child.id === `${element.id}.${step.referencePath}`));
+        const issuedType = declaration?.type?.find(type => type.targetProfile?.includes(profile));
+        const source = issuedType && profileDefinition
+          ? snapshotTargetProfileSource(issuedType, profileDefinition) : profileDefinition;
+        const definition = resolveOwnedDefinition && source
+          ? await resolveOwnedDefinition(profile, source) : await resolver?.(profile);
+        const [canonical, requestedVersion] = profile.split('|');
+        if (!definition || definition.url !== canonical
+          || (requestedVersion !== undefined && definition.version !== requestedVersion)) {
+          entry.complete = false;
+          continue;
+        }
+        const root = getNonEmptyString(definition.type);
+        if (step.remainder === 'code.coding') {
+          const patterns = root && requiredCodingPatterns(definition, root);
+          if (patterns) entry.patterns.push(patterns);
+          else entry.complete = false;
+          continue;
+        }
+        const code = definition && root
+          ? getProfileElements(definition).find(element => element.path === `${root}.code`)
+          : undefined;
+        const fixed = code && extractFixedFromElement(code);
+        const pattern = code && extractPatternFromElement(code);
+        if (fixed !== undefined) entry.fixedValues.push(fixed);
+        else if (pattern !== undefined) entry.patterns.push(pattern);
+        else entry.complete = false;
+      } catch {
+        entry.complete = false;
+      }
+    }
+    evidence.set(evidenceKey(step.referencePath, step.remainder), entry);
+  }
+  if (evidence.size > 0) slice.resolvedCodeDiscriminators = evidence;
+}
+
+export function resolvedCodeDiscriminatorHasEvidence(
+  slice: SliceDefinition,
+  path: string,
+): boolean | undefined {
+  const step = splitResolveDiscriminatorPath(path);
+  if (!step || !isSupportedCodePath(step.remainder)) return undefined;
+  const evidence = slice.resolvedCodeDiscriminators?.get(evidenceKey(step.referencePath, step.remainder));
+  return evidence?.complete === true
+    && (evidence.fixedValues.length > 0 || evidence.patterns.length > 0);
+}
+
+export function matchResolvedCodeDiscriminator(
+  resolved: unknown,
+  slice: SliceDefinition,
+  referencePath: string,
+  discriminatorType: string,
+  matchesPattern: (value: unknown, pattern: unknown) => boolean,
+  codePath = 'code',
+): boolean {
+  const evidence = slice.resolvedCodeDiscriminators?.get(evidenceKey(referencePath, codePath));
+  if (!evidence?.complete) return false;
+  const code = getValueAtPath(resolved, codePath);
+  return evidence.patterns.some(pattern => matchesPattern(code, pattern))
+    || evidence.fixedValues.some(fixed => discriminatorType === 'pattern'
+      ? matchesPattern(code, fixed)
+      : valuesMatch(code, fixed));
+}
+
+/**
+ * Missing target evidence cannot erase an independently known violation of
+ * every allowed slice's required literal Reference child. This is a profile
+ * rejection; logical and display-only References remain valid base shapes.
+ */
+export function requiredReferencePrecludesSlice(element: unknown, slice: SliceDefinition): boolean {
+  return (slice.discriminator ?? []).some(discriminator => {
+      if (discriminator.type !== 'value' && discriminator.type !== 'pattern') return false;
+      const step = splitResolveDiscriminatorPath(discriminator.path);
+      if (!step || !isSupportedCodePath(step.remainder)) return false;
+      const childPath = step.referencePath === '$this'
+        ? 'reference' : `${step.referencePath}.reference`;
+      if ((slice.childMin?.get(childPath) ?? 0) < 1) return false;
+      return hasKnownMissingLiteralChild(getValueAtPath(element, step.referencePath));
+    });
+}
+
+export type ResolvedCodeMatchEvidence = 'matched' | 'nonmember' | 'unknown';
+
+export function usesResolvedCodeDiscrimination(discriminators: SlicingDiscriminator[]): boolean {
+  return discriminators.some(discriminator => (discriminator.type === 'value' || discriminator.type === 'pattern')
+    && isSupportedCodePath(splitResolveDiscriminatorPath(discriminator.path)?.remainder));
+}
+
+/** Missing metadata or a target cannot prove nonmembership. A read target's missing code can. */
+export function assessResolvedCodeDiscriminator(
+  element: unknown,
+  slice: SliceDefinition,
+  discriminator: SlicingDiscriminator,
+  resolver: ReferenceResolver | null,
+  matchesPattern: (value: unknown, pattern: unknown) => boolean,
+): ResolvedCodeMatchEvidence | null {
+  const step = splitResolveDiscriminatorPath(discriminator.path);
+  if ((discriminator.type !== 'value' && discriminator.type !== 'pattern') || !step || !isSupportedCodePath(step.remainder)) return null;
+  if (!resolvedCodeDiscriminatorHasEvidence(slice, discriminator.path)) return 'unknown';
+  const candidates = referenceCandidates(element, step.referencePath);
+  let unknown = candidates.length === 0;
+  for (const candidate of candidates) {
+    const target = readTarget(candidate, resolver);
+    if (target === null) unknown = true;
+    else if (matchResolvedCodeDiscriminator(target, slice, step.referencePath, discriminator.type, matchesPattern, step.remainder)) return 'matched';
+  }
+  return unknown ? 'unknown' : 'nonmember';
+}
+
+export function resolvedCodeTargetIsUnavailable(
+  element: unknown,
+  discriminator: SlicingDiscriminator,
+  resolver: ReferenceResolver | null,
+): boolean {
+  const step = splitResolveDiscriminatorPath(discriminator.path);
+  if ((discriminator.type !== 'value' && discriminator.type !== 'pattern') || !step || !isSupportedCodePath(step.remainder)) return false;
+  const candidates = referenceCandidates(element, step.referencePath);
+  return candidates.length === 0 || candidates.some(candidate => readTarget(candidate, resolver) === null);
+}
+
+function referenceCandidates(element: unknown, referencePath: string): unknown[] {
+  const value = referencePath === '$this' ? element : getValueAtPath(element, referencePath);
+  return Array.isArray(value) ? value : [value];
+}
+
+function readTarget(referenceValue: unknown, resolver: ReferenceResolver | null): unknown | null {
+  const reference = typeof referenceValue === 'string' ? referenceValue
+    : typeof referenceValue === 'object' && referenceValue !== null && !Array.isArray(referenceValue)
+      ? (referenceValue as Record<string, unknown>).reference : undefined;
+  if (typeof reference !== 'string' || !reference || !resolver) return null;
+  try { return resolver(reference) ?? null; } catch { return null; }
+}
+
+function hasKnownMissingLiteralChild(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (prototype !== null && prototype !== Object.prototype) return false;
+  // A primitive sidecar can supply an element without its literal value.
+  // Neither that shape nor accessor/inherited fields proves child absence.
+  if ('reference' in value || '_reference' in value) return false;
+  return true;
+}
+
+function isSupportedCodePath(path: string | undefined): boolean {
+  return path === 'code' || path === 'code.coding';
+}
+
+function evidenceKey(referencePath: string, codePath: string): string {
+  return codePath === 'code' ? referencePath : `${referencePath}.${codePath}`;
+}
+
+/** Only required own snapshot assertions can identify a target's Coding collection. */
+function requiredCodingPatterns(definition: StructureDefinition, root: string): unknown[] | null {
+  const elements = definition.snapshot?.element;
+  if (!elements?.length) return null;
+  const path = `${root}.code.coding`;
+  const bases = elements.filter(element => element.path === path && !element.sliceName);
+  if (bases.length !== 1) return null;
+  const base = bases[0];
+  const rootCodes = elements.filter(element => element.path === `${root}.code` && !element.sliceName);
+  if (rootCodes.length !== 1 || (rootCodes[0].min ?? 0) < 1) return null;
+  const rootCode = rootCodes[0];
+  if (!base.id || elements.filter(element => element.id === base.id).length !== 1
+    || (rootCode.id && elements.filter(element => element.id === rootCode.id).length !== 1)) return null;
+  const rootPattern = rootCode && (extractPatternFromElement(rootCode) ?? extractFixedFromElement(rootCode));
+  const projected = rootPattern && getValueAtPath(rootPattern, 'coding');
+  if (Array.isArray(projected) && projected.length) return projected;
+  const direct = extractPatternFromElement(base) ?? extractFixedFromElement(base);
+  if (direct !== undefined && (base.min ?? 0) >= 1) return [direct];
+  const required = elements.filter(element => element.path === path && element.sliceName
+    && element.id === `${base.id}:${element.sliceName}` && (element.min ?? 0) >= 1);
+  if (!required.length || required.some(element => elements.filter(candidate => candidate.id === element.id).length !== 1)) return null;
+  const patterns = required.map(element => extractPatternFromElement(element) ?? extractFixedFromElement(element));
+  return patterns.every(pattern => pattern !== undefined) ? patterns : null;
+}
 
 export function sliceHasDiscriminatorEvidence(
   slice: SliceDefinition,
@@ -344,4 +546,330 @@ function hasMeaningfulValue(value: unknown): boolean {
 
 function stripSliceLabels(path: string): string {
   return path.split('.').map(segment => segment.split(':')[0]).join('.');
+}
+
+type ProfileResolverFn = (profileUrl: string) => Promise<Pick<StructureDefinition, 'type' | 'snapshot'> | null>;
+
+/**
+ * A slice typed only `Resource` names its type through its profile
+ * (`Bundle.entry:Composition.resource` → ch-core-composition → Composition),
+ * and the reference validator places an entry by conformance to that profile,
+ * whether or not the entry declares it. This pre-pass resolves the type every
+ * slice admits and parks, per instance value, the one slice whose type the
+ * value has, so the synchronous matcher can place an entry that declares no
+ * profile; the entry is then held to that profile's rules like any other.
+ * A type two slices share decides nothing. The owning slicing invocation
+ * isolates this evidence from concurrent checks.
+ */
+
+const GENERIC_TYPES = new Set(['Resource', 'DomainResource']);
+
+export async function prepareSliceProfileTypes(
+  elements: unknown[],
+  slices: SliceDefinition[],
+  slicing: SlicingDefinition,
+  resolveProfile: ProfileResolverFn | null,
+  context: SliceProfileConformanceContext = {},
+): Promise<void> {
+  if (!resolveProfile) return;
+  await prepareDatatypeProfileConformance(elements, slices, slicing, resolveProfile, context);
+  const paths = (slicing.discriminator ?? [])
+    .filter(discriminator => discriminator.type === 'profile')
+    .map(discriminator => normalizeDiscriminatorPath(discriminator.path || '$this'))
+    .filter(path => !path.includes('resolve()'));
+
+  for (const path of paths) {
+    await prepareResourceProfileConformance(elements, slices, path, resolveProfile, context);
+    const slicesByType = new Map<string, Set<string>>();
+    let resolvedAny = false;
+    let unresolved = false;
+    for (const slice of slices) {
+      const admitted = await admittedTypes(slice, path, resolveProfile);
+      resolvedAny ||= admitted.fromProfile;
+      unresolved ||= admitted.unresolved;
+      for (const type of admitted.types) slicesByType.set(type, (slicesByType.get(type) ?? new Set()).add(slice.sliceName));
+    }
+    // A slice whose profile could not be read may admit the type as well.
+    if (!resolvedAny || unresolved) continue;
+    for (const element of elements) {
+      const value = !path || path === '$this' ? element : getValueAtPath(element, path);
+      for (const candidate of Array.isArray(value) ? value : [value]) {
+        if (!isRecord(candidate) || typeof candidate.resourceType !== 'string') continue;
+        const owners = slicesByType.get(candidate.resourceType);
+        if (owners?.size === 1) sliceInstanceEvidence().typedSlice.set(candidate, [...owners][0]);
+      }
+    }
+  }
+}
+
+/** The slice whose admitted type only this value's resource type matches. */
+export function sliceTypedByProfile(value: unknown): string | undefined {
+  return typeof value === 'object' && value !== null ? sliceInstanceEvidence().typedSlice.get(value) : undefined;
+}
+
+async function admittedTypes(
+  slice: SliceDefinition,
+  path: string,
+  resolveProfile: ProfileResolverFn,
+): Promise<{ types: Set<string>; fromProfile: boolean; unresolved: boolean }> {
+  const types = new Set<string>();
+  let fromProfile = false;
+  let unresolved = false;
+  for (const spec of getTypeSpecsForDiscriminator(slice, path)) {
+    if (spec.code && !GENERIC_TYPES.has(spec.code)) {
+      types.add(spec.code);
+      continue;
+    }
+    for (const profile of spec.profile ?? []) {
+      let type: unknown;
+      try {
+        type = (await resolveProfile(profile))?.type;
+      } catch {
+        type = undefined;
+      }
+      if (typeof type === 'string' && !GENERIC_TYPES.has(type)) {
+        types.add(type);
+        fromProfile = true;
+      } else if (typeof type !== 'string') {
+        unresolved = true;
+      }
+    }
+  }
+  return { types, fromProfile, unresolved };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export type ReferenceResolverFn = ((ref: string) => unknown | null) | null;
+type PatternMatcherFn = ((value: unknown, pattern: unknown) => boolean) | null;
+
+export function matchProfileDiscriminator(
+  element: unknown,
+  slice: SliceDefinition,
+  path: string,
+  referenceResolver: ReferenceResolverFn,
+  allSlices?: SliceDefinition[],
+  matchesPattern?: PatternMatcherFn,
+  // After `item.resolve()` the value is read on the resolved target while the
+  // identifying type constraint still sits on `item` in the slice definition.
+  typeSpecPath: string = path,
+): boolean {
+  const typeSpecs = getTypeSpecsForDiscriminator(slice, typeSpecPath);
+  if (typeSpecs.length === 0) return false;
+
+  const value = getValueAtPath(element, path);
+  const values = Array.isArray(value) ? value : [value];
+  // A profile discriminator on a primitive below the slice (e.g. a profiled
+  // primitive child or eu.imaging's `system` discriminator) checks direct
+  // constraints at `path` first and otherwise falls back to sibling slice
+  // constraints on the owning datatype.
+  if (path !== '$this' && matchesPattern && values.every(isPrimitiveValue)) {
+    const fixedAtPath = slice.childFixed?.get(path);
+    const patternAtPath = slice.childPatterns?.get(path);
+    if (fixedAtPath !== undefined || patternAtPath !== undefined) {
+      return values.some(candidate =>
+        (fixedAtPath === undefined || matchesPattern(candidate, fixedAtPath))
+        && (patternAtPath === undefined || matchesPattern(candidate, patternAtPath)));
+    }
+    const conforms = matchWholeElementChildConstraints(element, slice, matchesPattern);
+    if (conforms !== null) return conforms;
+  }
+
+  const requiredProfiles: string[] = [];
+  const allowedTypeCodes: string[] = [];
+  for (const typeSpec of typeSpecs) {
+    if (typeSpec.code) allowedTypeCodes.push(typeSpec.code);
+    if (typeSpec.profile && typeSpec.profile.length > 0) requiredProfiles.push(...typeSpec.profile);
+    if (typeSpec.targetProfile && typeSpec.targetProfile.length > 0) requiredProfiles.push(...typeSpec.targetProfile);
+  }
+
+  return values.some(candidate => matchProfileValue(
+    candidate,
+    requiredProfiles,
+    allowedTypeCodes,
+    slice,
+    typeSpecPath,
+    path,
+    referenceResolver,
+    allSlices,
+    matchesPattern ?? null,
+  ));
+}
+
+function matchProfileValue(
+  value: unknown,
+  requiredProfiles: string[],
+  allowedTypeCodes: string[],
+  slice: SliceDefinition,
+  typeSpecPath: string,
+  discriminatorPath: string,
+  referenceResolver: ReferenceResolverFn,
+  allSlices?: SliceDefinition[],
+  matchesPattern: PatternMatcherFn = null,
+): boolean {
+  if (!isObjectRecord(value)) return false;
+  // Validation against the slice's profiles decides where it could, as in the reference validator.
+  const validated = slice.validatedProfileConformance?.(value, requiredProfiles);
+  if (validated !== undefined) return validated;
+  const conforming = datatypeConformingSlices(value);
+  if (conforming) return conforming.has(slice.sliceName);
+
+  const meta = isObjectRecord(value.meta) ? value.meta : null;
+  if (meta && requiredProfiles.length > 0) {
+    const profiles = toProfileArray(meta.profile);
+    if (profiles.some(profile => profileListContains(requiredProfiles, profile))) return true;
+    // A declared profile DERIVED from the required one still conforms to it
+    // (e.g. MHD Comprehensive.Folder vs the slice's Minimal.Folder).
+    if (declaredProfileAncestryContains(value, requiredProfiles)) return true;
+  }
+
+  if (namesBaseDefinitionOf(requiredProfiles, value.resourceType)) return true;
+  if (typeof value.reference === 'string' && referenceResolver && requiredProfiles.length > 0) {
+    try {
+      const referenced = referenceResolver(value.reference);
+      if (isObjectRecord(referenced) && namesBaseDefinitionOf(requiredProfiles, referenced.resourceType)) return true;
+      const referencedMeta = isObjectRecord(referenced) && isObjectRecord(referenced.meta)
+        ? referenced.meta
+        : null;
+      if (referencedMeta) {
+        const profiles = toProfileArray(referencedMeta.profile);
+        if (profiles.some(profile => profileListContains(requiredProfiles, profile))) return true;
+        if (declaredProfileAncestryContains(referenced, requiredProfiles)) return true;
+      }
+    } catch (error: unknown) {
+      logger.debug(
+        '[SlicingValidator] Reference resolver threw',
+        validationFailureMetadata(error),
+      );
+    }
+  }
+
+  if (typeof value.resourceType === 'string' && allowedTypeCodes.length > 0) {
+    if (allowedTypeCodes.includes(value.resourceType) &&
+        typeCodesAreDistinguishing(slice, typeSpecPath, allSlices)) {
+      return true;
+    }
+  }
+  if (sliceTypedByProfile(value) === slice.sliceName) return true;
+
+  // Datatype values (e.g. UsageContext) carry no meta.profile, so membership
+  // in a datatype profile is decided by the profile's own pattern/fixed
+  // constraints, merged into the slice's child maps at extraction time.
+  if (matchesPattern && typeof value.resourceType !== 'string') {
+    const childMatch = matchScopedChildConstraints(value, slice, discriminatorPath, matchesPattern);
+    if (childMatch !== null) return childMatch;
+  }
+
+  return false;
+}
+
+/**
+ * Evaluate child constraints scoped to `discriminatorPath`. When a slice
+ * carries constraints under both `coding.*` and `text`, matching `coding` must
+ * check constraints relative to `coding` rather than treating `coding` as the
+ * whole slice root.
+ */
+function matchScopedChildConstraints(
+  value: Record<string, unknown>,
+  slice: SliceDefinition,
+  discriminatorPath: string,
+  matchesPatternFn: (value: unknown, pattern: unknown) => boolean,
+): boolean | null {
+  if (!discriminatorPath || discriminatorPath === '$this') {
+    return matchWholeElementChildConstraints(value, slice, matchesPatternFn);
+  }
+  const prefix = `${discriminatorPath}.`;
+  const scopedEntries: Array<{ key: string; subPath: string; expected: unknown }> = [];
+  for (const [childPath, childPattern] of slice.childPatterns ?? []) {
+    if (!childPath.startsWith(prefix)) continue;
+    const subPath = childPath.slice(prefix.length);
+    if (!isWholeElementChildConstraintKey(subPath)) continue;
+    scopedEntries.push({ key: childPath, subPath, expected: childPattern });
+  }
+  for (const [childPath, childFixed] of slice.childFixed ?? []) {
+    if (!childPath.startsWith(prefix)) continue;
+    const subPath = childPath.slice(prefix.length);
+    if (!isWholeElementChildConstraintKey(subPath)) continue;
+    scopedEntries.push({ key: childPath, subPath, expected: childFixed });
+  }
+  if (scopedEntries.length === 0) return null;
+
+  const hasRequired = scopedEntries.some(entry => (slice.childMin?.get(entry.key) ?? 0) >= 1);
+  for (const entry of scopedEntries) {
+    const actual = getValueAtPath(value, entry.subPath);
+    if (hasRequired && (slice.childMin?.get(entry.key) ?? 0) < 1 && (actual === undefined || actual === null)) {
+      continue;
+    }
+    if (!matchesPatternFn(actual, entry.expected)) return false;
+  }
+  return true;
+}
+
+const BASE_DEFINITION = /^http:\/\/hl7\.org\/fhir\/StructureDefinition\/([A-Z][A-Za-z]+)$/;
+
+/** Every resource conforms to its own base definition, declared or not (CH eMed author:device). */
+function namesBaseDefinitionOf(requiredProfiles: string[], resourceType: unknown): boolean {
+  return typeof resourceType === 'string'
+    && requiredProfiles.some(profile => profile.split('|')[0].match(BASE_DEFINITION)?.[1] === resourceType);
+}
+
+function typeCodesAreDistinguishing(
+  currentSlice: SliceDefinition,
+  path: string,
+  allSlices?: SliceDefinition[],
+): boolean {
+  if (!allSlices || allSlices.length <= 1) return false;
+
+  const currentCodes = collectTypeCodes(currentSlice, path);
+  if (currentCodes.size === 0) return false;
+
+  for (const otherSlice of allSlices) {
+    if (otherSlice.sliceName === currentSlice.sliceName) continue;
+    const otherCodes = collectTypeCodes(otherSlice, path);
+    if (otherCodes.size === 0) continue;
+
+    for (const code of currentCodes) {
+      if (otherCodes.has(code)) return false;
+    }
+  }
+
+  return true;
+}
+
+function collectTypeCodes(slice: SliceDefinition, path: string): Set<string> {
+  const codes = new Set<string>();
+  for (const t of getTypeSpecsForDiscriminator(slice, path)) {
+    if (t.code) codes.add(t.code);
+  }
+  return codes;
+}
+
+export function toProfileArray(profile: unknown): string[] {
+  if (Array.isArray(profile)) return profile.filter((p): p is string => typeof p === 'string');
+  if (typeof profile === 'string') return [profile];
+  return [];
+}
+
+export function profileListContains(profiles: string[], requestedProfile: string): boolean {
+  return profiles.some(profile => profilesMatch(profile, requestedProfile));
+}
+
+function profilesMatch(left: string, right: string): boolean {
+  if (left === right) return true;
+  const leftPipe = left.indexOf('|');
+  const rightPipe = right.indexOf('|');
+  if (leftPipe !== -1 && rightPipe !== -1) {
+    return false;
+  }
+  return stripCanonicalVersion(left) === stripCanonicalVersion(right);
+}
+
+function isPrimitiveValue(value: unknown): boolean {
+  return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
+}
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

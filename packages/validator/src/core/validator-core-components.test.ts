@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { setProfileSource } from '../persistence/index.js';
-import { createValidatorCoreRuntime } from './validator-core-components.js';
+import { createValidatorCoreRuntime } from './validator-engine-components.js';
 import { resolveRecordsValidatorConfig } from './validator-engine-config.js';
-import { versionedCacheKey } from '../validators/valueset-package-utils.js';
+import { setProfileSource } from '../persistence/index.js';
+import { versionedCacheKey } from '../validators/valueset-types.js';
 
 const TENANT_VS = 'https://example.org/ValueSet/tenant-slicing-codes';
 const TENANT_CS = 'https://example.org/CodeSystem/tenant-slicing-codes';

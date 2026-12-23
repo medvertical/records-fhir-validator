@@ -1,9 +1,9 @@
-import { describe, expect, it } from 'vitest';
 import type { ValidationIssue } from '@records-fhir/validation-types';
-import { dedupeIssuesWithTrace } from '../validation-issue-dedupe';
-import { validationIssue } from './validation-issue-test-builders';
-import { normalizeIssuesByAspect } from '../multi-aspect-issue-normalization';
+import { describe, expect, it } from 'vitest';
 import { applyAdvisorRules } from '../../advisor/advisor-rules';
+import { validationIssue } from './validation-issue-test-builders';
+import { dedupeIssuesWithTrace } from '../validation-issue-dedupe';
+import { normalizeIssuesByAspect } from '../validation-utils';
 
 function pair(): [ValidationIssue, ValidationIssue] {
   const details = {

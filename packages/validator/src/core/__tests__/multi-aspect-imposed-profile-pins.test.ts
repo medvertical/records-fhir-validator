@@ -2,11 +2,10 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { clearCanonicalPinCaches } from '../../package/canonical-pin-context';
-import { recordProfilePackageProvenance } from '../../package/canonical-pin-provenance';
+import { appendMandatedProfileValidationResults } from '../multi-aspect-validation-session';
+import type { MultiAspectValidateResult } from '../validation-utils';
+import { clearCanonicalPinCaches, recordProfilePackageProvenance } from '../../package/canonical-pin-context';
 import { resolveValueSetPackageDirectories } from '../../validators/valueset-package-resource-access';
-import { appendMandatedProfileValidationResults } from '../multi-aspect-mandated-profile';
-import type { MultiAspectValidateResult } from '../multi-aspect-types';
 
 vi.mock('../../validators/valueset-package-resource-access', async importOriginal => ({
   ...await importOriginal<typeof import('../../validators/valueset-package-resource-access')>(),

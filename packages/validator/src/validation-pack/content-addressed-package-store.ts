@@ -160,7 +160,7 @@ export async function materializePackPackageView(params: {
   includeBundledCorePackage?: boolean;
 }): Promise<MaterializedPackView> {
   const { storeRoot, packId, packages, fhirVersion = 'R4', includeBundledCorePackage = true } = params;
-  if (!/^[a-z0-9][a-z0-9._-]*$/i.test(packId)) {
+  if (!/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(packId)) {
     throw new Error(`Unsafe packId '${packId}'`);
   }
   const normalized = [...packages]
@@ -172,7 +172,11 @@ export async function materializePackPackageView(params: {
     .sort((left, right) => left.id.localeCompare(right.id) || left.version.localeCompare(right.version));
 
   const viewKey = createHash('sha256')
-    .update(JSON.stringify(normalized.map(pkg => `${pkg.id}#${pkg.version}@${pkg.sha256}`)))
+    .update(JSON.stringify({
+      fhirVersion,
+      includeBundledCorePackage,
+      packages: normalized.map(pkg => `${pkg.id}#${pkg.version}@${pkg.sha256}`),
+    }))
     .digest('hex');
   const viewsRoot = path.join(storeRoot, 'views');
   const viewDir = path.join(viewsRoot, `${packId}-${viewKey.slice(0, 16)}`);

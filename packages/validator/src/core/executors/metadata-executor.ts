@@ -1,23 +1,9 @@
-/**
- * Metadata Executor
- * 
- * Validates resource metadata:
- * - Provenance validation
- * - Timestamps (lastUpdated)
- * - Identifiers (versionId)
- * - Meta field structure
- * 
- * Delegates to specialized validators in the package metadata module.
- */
-
 import type { ValidationIssue } from '@records-fhir/validation-types';
-import { logger } from '../../logger.js';
-import { validateRequiredMetadata } from '../../metadata/completeness-checker.js';
-import { validateMetaField } from '../../metadata/meta-field-validator.js';
-import { isObjectRecord } from '../../metadata/metadata-boundary-utils.js';
-import { MetadataFieldRuleSet } from '../../metadata/metadata-field-rule-set.js';
-import { validationFailureMetadata } from '../../utils/validation-execution-failure.js';
 import { observeLiveConformanceInput } from '../profile-conformance-reuse.js';
+import { logger } from '../../logger.js';
+import { MetadataFieldRuleSet, validateMetaField, validateRequiredMetadata } from '../../metadata/metadata-local-rules.js';
+import { isObjectRecord } from '../../metadata/profile-validators.js';
+import { validationFailureMetadata } from '../../utils/sensitive-logging-metadata.js';
 
 // ============================================================================
 // Types

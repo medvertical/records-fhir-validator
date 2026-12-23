@@ -21,8 +21,11 @@ function toAspectLookupKey(aspect: string): string {
   return aspect.toLowerCase().replace(/[-\s]/g, '');
 }
 
+const UNSAFE_ASPECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export function normalizeValidationAspect(aspect: string): ValidationAspect | string {
-  return ASPECT_ALIASES[toAspectLookupKey(aspect)] ?? aspect;
+  const key = toAspectLookupKey(aspect);
+  return Object.hasOwn(ASPECT_ALIASES, key) ? ASPECT_ALIASES[key] : aspect;
 }
 
 export function normalizeValidationAspects<T>(aspects: T): T {
@@ -32,10 +35,11 @@ export function normalizeValidationAspects<T>(aspects: T): T {
 
   const normalized: Record<string, unknown> = { ...aspects };
   for (const [key, value] of Object.entries(aspects)) {
+    if (UNSAFE_ASPECT_KEYS.has(key)) continue;
     const normalizedKey = normalizeValidationAspect(key);
-    if (normalizedKey === key) continue;
+    if (normalizedKey === key || UNSAFE_ASPECT_KEYS.has(normalizedKey)) continue;
 
-    if (normalized[normalizedKey] === undefined) {
+    if (!Object.hasOwn(normalized, normalizedKey) || normalized[normalizedKey] === undefined) {
       normalized[normalizedKey] = value;
     }
     delete normalized[key];

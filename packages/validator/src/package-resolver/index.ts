@@ -1,12 +1,12 @@
 export { pinCanonicals } from './canonical-pinner.js';
-export { treeShake, extractOutgoingRefs, type CanonicalGraph } from './tree-shaker.js';
-export { generateLockFile, lockFileHash } from './lock-file.js';
-export { detectVersionAlgorithm, compareVersions, selectHighestVersion } from './version-comparator.js';
+export { treeShake, extractOutgoingRefs, type CanonicalGraph } from './canonical-pinner.js';
+export { generateLockFile, lockFileHash } from './canonical-pinner.js';
+export { detectVersionAlgorithm, compareVersions, selectHighestVersion } from './canonical-pinner.js';
 export {
   collectCanonicalCandidates,
   type CollectorOptions,
   type CollectorResult,
-} from './candidate-collector.js';
+} from './canonical-pinner.js';
 export type {
   PinnedCanonical,
   CanonicalCandidate,
@@ -14,4 +14,4 @@ export type {
   PinOverride,
   PinOverrideAction,
   VersionAlgorithm,
-} from './types.js';
+} from './canonical-pinner.js';

@@ -1,17 +1,104 @@
+import type { ValidationIssue } from '@records-fhir/validation-types';
+import type { ProfileVersionAlias } from './sd-loader-runtime.js';
+import type { ValidationCanonicalAliases } from './structure-definition-types.js';
+import { validatorInstanceDiStorage } from './validator-instance-di-store.js';
 import { expandHomePath } from './validator-runtime-settings.js';
-import type { ProfileDatePolicy } from '../validators/profile-date-policy.js';
-import type { ProfileVersionAlias } from './profile-version-aliases.js';
-import type { PackageDependencyAlias } from '../package/package-dependency-aliases.js';
-import type { ProfileSupplement } from './profile-supplement.js';
-import type { ValidationCanonicalAliases } from './validation-canonical-alias-context.js';
-import type { ValidationPackPolicyConfig } from '../validation-pack/validation-pack-policy.js';
+import type { EngineLogger } from '../logger.js';
+import type { PackageDependencyAlias } from '../package/canonical-pin-manifest-candidates.js';
+import type { CustomRulesSource } from '../persistence/custom-rules-source.js';
+import type { ProfileSource } from '../persistence/profile-source.js';
 import type { TerminologyProvider, TerminologyResolutionWithProviderConfig } from '../terminology/terminology-provider.js';
-import type { ValidatorInstanceDiOptions } from './validator-instance-di.js';
-export {
-  createValidatorInstanceDiContext,
-  runWithValidatorInstanceDi,
-  type ValidatorInstanceDiContext,
-} from './validator-instance-di.js';
+import type { ValidationPackPolicyConfig } from '../validation-pack/validation-pack-routing.js';
+import type { ProfileDatePolicy } from '../validators/fhirpath-sandbox.js';
+import type { TerminologyHttpTransport } from '../validators/terminology-http-transport.js';
+import type { TerminologyBrokerObserver } from '../validators/terminology-subsumes-request.js';
+
+/** Optional per-instance dependency overrides accepted by `RecordsValidatorConfig`. */
+export interface ValidatorInstanceDiOptions {
+  /** Instance-scoped profile source; overrides module-global `setProfileSource()`. */
+  profileSource?: ProfileSource;
+  /** Instance-scoped custom rules source; overrides module-global `setCustomRulesSource()`. */
+  customRulesSource?: CustomRulesSource;
+  /** Instance-scoped engine logger; overrides module-global `setEngineLogger()`. */
+  logger?: EngineLogger;
+  /** Instance-scoped HTTP transport for terminology calls; overrides `setTerminologyHttpTransport()`. */
+  terminologyHttpTransport?: TerminologyHttpTransport;
+  /** Instance-scoped terminology broker observer; overrides `setTerminologyBrokerObserver()`. */
+  terminologyBrokerObserver?: TerminologyBrokerObserver;
+}
+
+/** Immutable ALS payload bound for the lifetime of a `RecordsValidator` instance call. */
+export interface ValidatorInstanceDiContext extends ValidatorInstanceDiOptions {
+  readonly profileSourceCaptureScope?: object;
+  readonly profileSourceRevision?: number;
+}
+
+let nextInstanceProfileSourceRevisionId = -1;
+
+/** Build an instance DI scope when at least one override is configured; otherwise `undefined`. */
+export function createValidatorInstanceDiContext(
+  options: ValidatorInstanceDiOptions,
+): ValidatorInstanceDiContext | undefined {
+  const {
+    profileSource,
+    customRulesSource,
+    logger,
+    terminologyHttpTransport,
+    terminologyBrokerObserver,
+  } = options;
+
+  if (
+    profileSource === undefined
+    && customRulesSource === undefined
+    && logger === undefined
+    && terminologyHttpTransport === undefined
+    && terminologyBrokerObserver === undefined
+  ) {
+    return undefined;
+  }
+
+  return {
+    ...(profileSource !== undefined
+      ? {
+          profileSource,
+          profileSourceCaptureScope: {},
+          profileSourceRevision: nextInstanceProfileSourceRevisionId--,
+        }
+      : {}),
+    ...(customRulesSource !== undefined ? { customRulesSource } : {}),
+    ...(logger !== undefined ? { logger } : {}),
+    ...(terminologyHttpTransport !== undefined ? { terminologyHttpTransport } : {}),
+    ...(terminologyBrokerObserver !== undefined ? { terminologyBrokerObserver } : {}),
+  };
+}
+
+/** Return the active instance-scoped DI context, or `undefined` when using module-global defaults. */
+export function getActiveValidatorInstanceDi(): ValidatorInstanceDiContext | undefined {
+  return validatorInstanceDiStorage.getStore() as ValidatorInstanceDiContext | undefined;
+}
+
+/**
+ * Execute `operation` inside the validator instance's DI scope.
+ *
+ * When `context` is `undefined` and no outer instance scope is active, runs directly
+ * with zero AsyncLocalStorage overhead. When an outer scope IS active, binds `undefined`
+ * so an unconfigured instance still resolves module-global defaults cleanly.
+ */
+export function runWithValidatorInstanceDi<T>(
+  context: ValidatorInstanceDiContext | undefined,
+  operation: () => T,
+): T {
+  if (context === undefined && validatorInstanceDiStorage.getStore() === undefined) {
+    return operation();
+  }
+  return validatorInstanceDiStorage.run(context, operation);
+}
+
+/** Trusted host-supplied rules; module selection is not executable user input. */
+export interface ProfileSupplement {
+  id: string;
+  validate(resource: unknown, profileUrl: string): ValidationIssue[];
+}
 
 export interface RecordsValidatorConfig extends ValidatorInstanceDiOptions {
   packageCachePath?: string;

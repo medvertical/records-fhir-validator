@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { setProfileSource } from '../../persistence/profile-source.js';
 import { resolveDefaultBundledProfilesPath } from '../../core/sd-loader-bundled-path.js';
-import { TerminologySourceContexts } from '../terminology-source-context.js';
+import { setProfileSource } from '../../persistence/profile-source.js';
+import { TerminologySourceContexts } from '../terminology-operation-cache.js';
 import { ValueSetPackageResourceAccess } from '../valueset-package-resource-access.js';
 
 vi.mock('../../core/sd-loader-bundled-path.js', async importOriginal => {

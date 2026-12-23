@@ -1,37 +1,259 @@
-import { RecordsValidator } from './core/validator-engine.js';
-import type { FhirClientLike } from './core/profile-loader-utils.js';
-import { fingerprintPinnedCanonicals } from './core/sd-loader-pinned-canonical.js';
 import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
-import { resolveFhirReleaseContext, validateAllResources, type PublicFhirVersion } from './public-validation-api.js';
-import { logger } from './logger.js';
-import { ValidatorRuntimeRegistry } from './validator-runtime-registry.js';
-import {
-  configurePublicReleaseRuntime,
-  settingsWithPublicRelease,
-} from './public-release-runtime.js';
-import type {
-  RecordsValidationRequest,
-  RecordsValidatorRuntimeConfiguration,
-  RecordsValidatorRuntimeLease,
-  RecordsValidatorSingleton,
-} from './validator-singleton-types.js';
-import * as singletonDefaults from './validator-singleton-defaults.js';
-export { resolveScopedProfileCacheMaxEntries } from './validator-singleton-defaults.js';
-import { mergeConstraintDiagnostics } from './validator-constraint-diagnostics.js';
-import { mergeFHIRPathCacheStats } from './validator-fhirpath-cache-stats.js';
-import { snapshotTerminologyConfig } from './validators/terminology-config-snapshot.js';
-import { DEFAULT_RESOLUTION_CONFIG } from './validators/valueset-types.js';
-import type { TerminologyResolutionWithProviderConfig } from './terminology/terminology-provider.js';
-import { prepareConfiguredRecordsRuntime, resolveConfiguredRecordsBatchRuntime, resolveConfiguredRecordsRuntime } from './validator-configured-runtime.js';
+import type { FhirClientLike } from './core/profile-loader-utils.js';
+import { parseAllowedPackages } from './core/sd-loader-filesystem.js';
+import { fingerprintPinnedCanonicals } from './core/sd-loader-policy-state.js';
 import type { RecordsValidatorConfig } from './core/validator-engine-config.js';
-import { parseAllowedPackages } from './core/sd-loader-package-config.js';
+import { RecordsValidator } from './core/validator-engine.js';
+import { logger } from './logger.js';
+import * as singletonDefaults from './public-validation-api.js';
+import { configurePublicReleaseRuntime, preparePublicReleaseRuntime, resolveFhirReleaseContext, settingsWithPublicRelease, validateAllResources, type PublicFhirVersion, type RecordsBatchValidationOptions, type RecordsValidationRequest, type RecordsValidatorRuntimeConfiguration, type RecordsValidatorRuntimeLease, type RecordsValidatorSingleton } from './public-validation-api.js';
+import type { TerminologyResolutionWithProviderConfig } from './terminology/terminology-provider.js';
+import { combineFHIRPathCacheStats, emptyFHIRPathCacheStats, type FHIRPathExpressionCacheStats } from './validators/fhirpath-memberof-precheck.js';
+import { snapshotTerminologyConfig } from './validators/terminology-api-client-runtime.js';
+import { DEFAULT_RESOLUTION_CONFIG } from './validators/valueset-types.js';
+
+export interface RuntimeLease<T> {
+  promise: Promise<T>;
+  release(): void;
+}
+
+interface RuntimeEntry<T> {
+  promise: Promise<T>;
+  instance?: T;
+  leases: number;
+}
+
+/** Retryable global/scoped runtime registry with leased LRU eviction. */
+export class ValidatorRuntimeRegistry<T, Configuration = never> {
+  private defaultInstance: T | null = null;
+  private defaultPromise: Promise<T> | null = null;
+  private readonly scopedEntries = new Map<string, RuntimeEntry<T>>();
+
+  constructor(
+    private readonly factory: (scoped: boolean, configuration?: Configuration) => Promise<T>,
+    private readonly maxScopedEntries: number,
+  ) {}
+
+  get(runtimeScopeKey?: string, configuration?: Configuration): Promise<T> {
+    return runtimeScopeKey
+      ? this.getScopedEntry(runtimeScopeKey, configuration).promise
+      : this.getDefault();
+  }
+
+  acquire(runtimeScopeKey?: string, configuration?: Configuration): RuntimeLease<T> {
+    if (!runtimeScopeKey) {
+      return { promise: this.getDefault(), release: () => undefined };
+    }
+
+    const entry = this.getScopedEntry(runtimeScopeKey, configuration);
+    entry.leases++;
+    let released = false;
+    return {
+      promise: entry.promise,
+      release: () => {
+        if (released) return;
+        released = true;
+        entry.leases = Math.max(0, entry.leases - 1);
+        this.trimScopedEntries();
+      },
+    };
+  }
+
+  peekDefault(): T | null {
+    return this.defaultInstance;
+  }
+
+  currentPromises(): Promise<T>[] {
+    const promises = [...this.scopedEntries.values()].map(entry => entry.promise);
+    if (this.defaultPromise) promises.unshift(this.defaultPromise);
+    return promises;
+  }
+
+  retireScopes(prefix: string): void {
+    for (const key of this.scopedEntries.keys()) {
+      if (key.startsWith(prefix)) this.scopedEntries.delete(key);
+    }
+    // Active leases keep their old instance until release; future acquisitions
+    // cannot observe a late write to that retired generation.
+  }
+
+  currentInstances(): T[] {
+    const instances = [...this.scopedEntries.values()]
+      .flatMap(entry => entry.instance ? [entry.instance] : []);
+    return this.defaultInstance ? [this.defaultInstance, ...instances] : instances;
+  }
+
+  currentScopedEntries(): ReadonlyArray<{ instance?: T; promise: Promise<T> }> {
+    return [...this.scopedEntries.values()];
+  }
+
+  private getDefault(): Promise<T> {
+    if (this.defaultPromise) return this.defaultPromise;
+
+    const pending = this.factory(false).then(
+      instance => {
+        if (this.defaultPromise === pending) this.defaultInstance = instance;
+        return instance;
+      },
+      error => {
+        if (this.defaultPromise === pending) this.defaultPromise = null;
+        throw error;
+      },
+    );
+    this.defaultPromise = pending;
+    return pending;
+  }
+
+  private getScopedEntry(runtimeScopeKey: string, configuration?: Configuration): RuntimeEntry<T> {
+    const existing = this.scopedEntries.get(runtimeScopeKey);
+    if (existing) {
+      this.scopedEntries.delete(runtimeScopeKey);
+      this.scopedEntries.set(runtimeScopeKey, existing);
+      return existing;
+    }
+
+    const entry = { leases: 0 } as RuntimeEntry<T>;
+    entry.promise = (configuration === undefined ? this.factory(true) : this.factory(true, configuration)).then(
+      instance => {
+        if (this.scopedEntries.get(runtimeScopeKey) === entry) entry.instance = instance;
+        return instance;
+      },
+      error => {
+        if (this.scopedEntries.get(runtimeScopeKey) === entry) {
+          this.scopedEntries.delete(runtimeScopeKey);
+        }
+        throw error;
+      },
+    );
+    this.scopedEntries.set(runtimeScopeKey, entry);
+    this.trimScopedEntries();
+    return entry;
+  }
+
+  private trimScopedEntries(): void {
+    while (this.scopedEntries.size > this.maxScopedEntries) {
+      const oldestUnleased = [...this.scopedEntries.entries()]
+        .find(([, entry]) => entry.leases === 0);
+      if (!oldestUnleased) return;
+      this.scopedEntries.delete(oldestUnleased[0]);
+    }
+  }
+}
+
+type RuntimeResolver = (key?: string, config?: RecordsValidatorConfig) => Promise<RecordsValidator>;
+
+export function prepareConfiguredRecordsRuntime(
+  fhirVersion: PublicFhirVersion,
+  runtimeScopeKey?: string,
+  runtime?: RecordsValidatorRuntimeConfiguration,
+) {
+  if (runtime?.fhirVersion && runtime.fhirVersion !== fhirVersion) {
+    throw new Error(`Validator runtime configuration requires FHIR ${runtime.fhirVersion}`);
+  }
+  const key = runtime ? `${runtimeScopeKey ?? 'standalone'}:config:${runtime.key}` : runtimeScopeKey;
+  return preparePublicReleaseRuntime(fhirVersion, key);
+}
+
+export async function resolveConfiguredRecordsRuntime(
+  resolveRuntime: RuntimeResolver, fhirVersion: PublicFhirVersion = 'R4',
+  runtimeScopeKey?: string, runtime?: RecordsValidatorRuntimeConfiguration,
+) {
+  const prepared = prepareConfiguredRecordsRuntime(fhirVersion, runtimeScopeKey, runtime);
+  const instance = await resolveRuntime(prepared.runtimeScopeKey, runtime?.config);
+  configurePublicReleaseRuntime(instance, prepared.context);
+  return { ...prepared, instance };
+}
+
+export async function resolveConfiguredRecordsBatchRuntime(
+  resolveRuntime: RuntimeResolver, options: RecordsBatchValidationOptions,
+  runtime?: RecordsValidatorRuntimeConfiguration,
+) {
+  const { instance, context, runtimeScopeKey } = await resolveConfiguredRecordsRuntime(
+    resolveRuntime, options.fhirVersion, options.runtimeScopeKey, runtime);
+  return {
+    instance,
+    options: {
+      ...options,
+      fhirVersion: context.engineVersion,
+      selectedRelease: options.selectedRelease === undefined ? context.publicVersion : options.selectedRelease,
+      runtimeScopeKey,
+      settings: settingsWithPublicRelease(options.settings, context),
+    },
+  };
+}
+
+type ConstraintDiagnostics = ReturnType<RecordsValidator['getConstraintDiagnostics']>;
+const MAX_AGGREGATED_SAMPLES = 25;
+
+export function mergeConstraintDiagnostics(
+  reports: ConstraintDiagnostics[],
+): ConstraintDiagnostics {
+  const first = reports[0];
+  if (!first) throw new Error('At least one validator runtime is required');
+  const merged: ConstraintDiagnostics = {
+    skippedConstraints: {
+      total: first.skippedConstraints.total,
+      byReason: { ...first.skippedConstraints.byReason },
+      byConstraintKey: { ...first.skippedConstraints.byConstraintKey },
+      byProfile: { ...first.skippedConstraints.byProfile },
+      samples: [...first.skippedConstraints.samples],
+    },
+  };
+  for (const report of reports.slice(1)) {
+    merged.skippedConstraints.total += report.skippedConstraints.total;
+    addCounts(merged.skippedConstraints.byReason, report.skippedConstraints.byReason);
+    addCounts(merged.skippedConstraints.byConstraintKey, report.skippedConstraints.byConstraintKey);
+    addCounts(merged.skippedConstraints.byProfile, report.skippedConstraints.byProfile);
+    merged.skippedConstraints.samples.push(...report.skippedConstraints.samples);
+  }
+  merged.skippedConstraints.samples = merged.skippedConstraints.samples
+    .slice(0, MAX_AGGREGATED_SAMPLES);
+  return merged;
+}
+
+function addCounts<Key extends string>(
+  target: Record<Key, number>,
+  source: Readonly<Record<Key, number>>,
+): void {
+  for (const [key, value] of Object.entries(source) as Array<[Key, number]>) {
+    target[key] = (target[key] ?? 0) + value;
+  }
+}
+
+type CombinedStats = ReturnType<RecordsValidator['getFHIRPathCacheStats']>;
+
+export function mergeFHIRPathCacheStats(reports: CombinedStats[]): CombinedStats {
+  if (reports.length === 0) return emptyFHIRPathCacheStats();
+  return combineFHIRPathCacheStats(
+    mergeExpressionStats(reports.map(report => report.constraint)),
+    mergeExpressionStats(reports.map(report => report.sdExecutor)),
+  );
+}
+
+function mergeExpressionStats(
+  reports: FHIRPathExpressionCacheStats[],
+): FHIRPathExpressionCacheStats {
+  const totals = reports.reduce((merged, report) => ({
+    hits: merged.hits + report.hits,
+    misses: merged.misses + report.misses,
+    compileErrors: merged.compileErrors + report.compileErrors,
+    size: merged.size + report.size,
+  }), { hits: 0, misses: 0, compileErrors: 0, size: 0 });
+  const requests = totals.hits + totals.misses;
+  return {
+    ...totals,
+    hitRate: requests > 0 ? `${((totals.hits / requests) * 100).toFixed(1)}%` : '0%',
+  };
+}
+
+export { resolveScopedProfileCacheMaxEntries } from './public-validation-api.js';
 export type {
   RecordsValidationRequest,
   RecordsValidatorAdministration,
   RecordsValidatorInspection,
   RecordsValidatorRuntimeConfiguration, RecordsValidatorRuntimeLease, RecordsValidatorSingleton,
   RecordsValidatorValidation,
-} from './validator-singleton-types.js';
+} from './public-validation-api.js';
 
 let globalTerminologyResolutionConfig: TerminologyResolutionWithProviderConfig | undefined;
 let globalPinnedCanonicals: Map<string, string> | undefined;

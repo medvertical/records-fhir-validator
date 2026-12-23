@@ -1,4 +1,10 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
+import { logger } from '../logger.js';
+import { getMetadataEngine, getStringField, isObjectRecord } from './profile-validators.js';
+import { validationFailureMetadata } from '../utils/sensitive-logging-metadata.js';
+import { createMetadataIssue, LocalMetadataRulePipeline } from './metadata-local-rules.js';
+export * from './metadata-local-rules.js';
+
 /**
  * Structural shape of the host's HAPI validation coordinator. The
  * full implementation lives server-side and depends on the HAPI
@@ -14,15 +20,6 @@ interface RecordsMetadataValidator {
   isAvailable(): boolean;
   validateMetadata(resource: unknown): Promise<ValidationIssue[]>;
 }
-import { logger } from '../logger.js';
-import {
-  getMetadataEngine,
-  getStringField,
-  isObjectRecord,
-} from './metadata-boundary-utils.js';
-import { createMetadataIssue } from './metadata-issue.js';
-import { validationFailureMetadata } from '../utils/validation-execution-failure.js';
-import { LocalMetadataRulePipeline } from './metadata-local-rule-pipeline.js';
 
 function buildInvalidResourceIssue(
   resource: unknown,

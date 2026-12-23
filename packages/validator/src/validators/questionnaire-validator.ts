@@ -1,29 +1,14 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/index.js';
 import { logger } from '../logger.js';
-import { buildQuestionnaireAnswerMap } from './questionnaire-enable-when.js';
-import { validateEnableWhenTargets } from './questionnaire-enable-when-targets.js';
+import { validateQuestionnaireDerivation, type QuestionnaireLookup } from './questionnaire-derivation-validator.js';
+import { buildQuestionnaireAnswerMap, validateEnableWhenTargets } from './questionnaire-enable-when.js';
 import { validateQuestionnaireItems } from './questionnaire-item-validator.js';
-import { validateQuestionnaireDerivation } from './questionnaire-derivation-validator.js';
-import type { QuestionnaireLookup } from './questionnaire-derivation-context.js';
-import {
-    validateQuestionnaireItemCodingsAndControls,
-    validateQuestionnaireResponseCodingSystems,
-} from './questionnaire-coding-hygiene.js';
-import { validateAuthoredWithinEffectivePeriod } from './questionnaire-response-period.js';
-import { validateResponseItemPlacement } from './questionnaire-response-placement.js';
-import { validateQuestionnaireSdcConstraints } from './questionnaire-sdc-validator.js';
+import { buildQuestionnaireItemMap, validateQuestionnaireResponseItems, validateQuestionnaireResponseItemsBasic, validateRequiredQuestionnaireItems } from './questionnaire-response-structure-validator.js';
 import { validateQuestionnaireSdcExpressions, type LaunchContextMap } from './questionnaire-sdc-expressions.js';
-import { ValueSetCache } from './valueset-cache.js';
-import type {
-    QuestionnaireResponseAnswer,
-} from './questionnaire-types.js';
-import {
-    buildQuestionnaireItemMap,
-    validateQuestionnaireResponseItems,
-    validateQuestionnaireResponseItemsBasic,
-    validateRequiredQuestionnaireItems,
-} from './questionnaire-response-structure-validator.js';
+import { validateAuthoredWithinEffectivePeriod, validateQuestionnaireSdcConstraints } from './questionnaire-sdc-validator.js';
+import { validateResponseItemPlacement, type QuestionnaireResponseAnswer } from './terminology-api-client.js';
+import { validateQuestionnaireItemCodingsAndControls, validateQuestionnaireResponseCodingSystems, ValueSetCache } from './valueset-cache.js';
 
 export type {
     AnswerOption,
@@ -31,7 +16,7 @@ export type {
     QuestionnaireItem,
     QuestionnaireResponseAnswer,
     QuestionnaireResponseItem,
-} from './questionnaire-types.js';
+} from './terminology-api-client.js';
 
 export interface QuestionnaireValidationOptions {
     warnOnUnresolvedQuestionnaireReference?: boolean;

@@ -1,28 +1,54 @@
-import { ProfileReferenceUnavailableError, profileReferenceUnavailableIssue } from '../core/profile-reference-authority.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
+import { getValidationTargets } from '../business-rules/element-validation-targets.js';
+import { isRecord, resourceTypeOf } from '../core/profile-loader-utils.js';
+import { ProfileReferenceUnavailableError, profileReferenceUnavailableIssue } from '../core/profile-reference-package-inventory.js';
+import type { ElementDefinition, StructureDefinition } from '../core/structure-definition-types.js';
 import { createValidationIssue } from '../issues/index.js';
-import { isRecord, resourceTypeOf } from '../core/fhir-resource.js';
-import type { ExtensionUsageSite, ExtensionVersionRestriction, NormalizedExtensionContext } from './extension-context-matching.js';
-import { validateExtensionContextUsage } from './extension-context-usage.js';
-import {
-  createExtensionModifierMismatchIssue,
-  createUnavailableExtensionDefinitionIssue,
-  expectedHl7ExtensionPackPackage,
-  isAbsoluteExtensionUrl,
-  isKnownHl7ExtensionPackUrl,
-  shouldReportUnresolvableExtensionUrl,
-  validateExtensionStructure,
-  validateKnownHl7ExtensionValueType,
-} from './extension-structure-rules.js';
-import { validateExampleUrl } from './example-url-rule.js';
-import type { ExtensionValidationContext } from './extension-types.js';
-import {
-  expectedCrossVersionPackage,
-  isKnownCrossVersionExtensionUrl,
-  isKnownCrossVersionModifierExtensionUrl,
-  unsupportedCrossVersionRelease,
-} from './extension-xver-urls.js';
+import { createSliceDefinitionMatcher } from './constraint-slice-targets.js';
+import { expectedCrossVersionPackage, isKnownCrossVersionExtensionUrl, isKnownCrossVersionModifierExtensionUrl, unsupportedCrossVersionRelease, validateExtensionContextUsage, type ExtensionUsageSite, type ExtensionVersionRestriction, type NormalizedExtensionContext } from './extension-context-matching.js';
+import { createExtensionModifierMismatchIssue, createUnavailableExtensionDefinitionIssue, expectedHl7ExtensionPackPackage, isAbsoluteExtensionUrl, isKnownHl7ExtensionPackUrl, shouldReportUnresolvableExtensionUrl, validateExtensionStructure, validateKnownHl7ExtensionValueType } from './extension-structure-rules.js';
+import type { ProfileConformanceCheck } from './fhirpath-as-operator-rewrite.js';
+import type { ReferenceResolver } from './slice-preparation-scope.js';
+import { validateExampleUrl } from './type-validator.js';
 import type { FhirReleaseFamily } from './version-specific-use.js';
+
+export interface ExtensionValidationContext {
+  resource: unknown;
+  rootResource?: unknown;
+  profileSD: StructureDefinition;
+  strictMode: boolean;
+  fhirVersion: 'R4' | 'R5' | 'R6';
+  selectedRelease?: FhirReleaseFamily;
+  profileUrl: string;
+  getValueAtPath: (resource: unknown, path: string) => unknown;
+  referenceResolver?: ReferenceResolver | null;
+  profileConformance?: ProfileConformanceCheck;
+}
+
+export interface ExtensionDefinition {
+  url: string;
+  path: string;
+  elementId?: string;
+  min: number;
+  max: string;
+  typeCodes?: string[];
+  isModifier?: boolean;
+  profileUrl?: string;
+  /**
+   * The value[x] rule declared inline below a complex-extension slice.
+   * Complex extensions such as US Core ethnicity do not give each nested
+   * slice its own StructureDefinition; their type, cardinality, and binding
+   * live on `Extension.extension:slice.value[x]` in the parent profile.
+   */
+  inlineValueElement?: ElementDefinition;
+  /**
+   * The extension definition that declares this nested slice. It names the
+   * slice's own profile, so its package decides that profile's release.
+   */
+  ownerProfileUrl?: string;
+  ownerProfileVersion?: string;
+  sliceName?: string;
+}
 
 interface ValidateUniversalExtensionRulesParams {
   extension: unknown;
@@ -334,4 +360,47 @@ async function retainUnavailableExtensionIssues(run: () => Promise<ValidationIss
     if (!(error instanceof ProfileReferenceUnavailableError)) throw error;
     return [profileReferenceUnavailableIssue(error, path)];
   }
+}
+
+export function selectDefinitionsForResourceContext(
+  candidatesByUrl: Map<string, ExtensionDefinition[]>,
+  elements: ElementDefinition[],
+  resource: unknown,
+): Map<string, ExtensionDefinition> {
+  const selected = new Map<string, ExtensionDefinition>();
+  const sliceCandidates = elements.filter(candidate =>
+    Boolean(candidate.sliceName) && typeof candidate.id === 'string');
+  const matchesSlice = sliceCandidates.length > 0 ? createSliceDefinitionMatcher(elements) : null;
+
+  for (const [url, candidates] of candidatesByUrl.entries()) {
+    const matching = matchesSlice
+      ? candidates.filter(candidate => definitionMatchesResourceContext(candidate, sliceCandidates, matchesSlice, resource))
+      : candidates;
+    const chosen = matching[matching.length - 1];
+    if (chosen) selected.set(url, chosen);
+  }
+
+  return selected;
+}
+
+function definitionMatchesResourceContext(
+  definition: ExtensionDefinition,
+  sliceCandidates: ElementDefinition[],
+  matchesSlice: ReturnType<typeof createSliceDefinitionMatcher>,
+  resource: unknown,
+): boolean {
+  if (!definition.elementId) return true;
+
+  const sliceAncestors = sliceCandidates.filter(candidate =>
+    candidate.id !== definition.elementId &&
+    definition.elementId!.startsWith(`${candidate.id}.`),
+  );
+  if (sliceAncestors.length === 0) return true;
+
+  return sliceAncestors.every(slice => {
+    const targets = getValidationTargets(resource, slice.path);
+    return targets.some(target =>
+      matchesSlice(target.value, slice, { resource, target }),
+    );
+  });
 }

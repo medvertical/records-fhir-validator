@@ -1,15 +1,9 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
-import type { TerminologyValidationPort } from '../../core/executors/terminology-validation-port.js';
-import {
-  txKnowledgeLookupClient,
-  type FhirRelease,
-  type TxKnowledgeLookupClient,
-} from './tx-knowledge-lookup.js';
-import { validateLoincObservationInstance } from './loinc-clinical-rules.js';
-import { validateLoincStructureDefinition } from './loinc-sd-rules.js';
+import type { TerminologyValidationPort } from '../../core/executors/terminology-translation-rules.js';
+import { validateLoincObservationInstance, validateLoincStructureDefinition } from './loinc-clinical-rules.js';
 import { validateSnomedInstance } from './snomed-clinical-rules.js';
 import { validateSnomedStructureDefinition } from './snomed-sd-rules.js';
-import { validateNegationClinicalRules } from './negation-clinical-rules.js';
+import { txKnowledgeLookupClient, validateNegationClinicalRules, type FhirRelease, type TxKnowledgeLookupClient } from './tx-knowledge-lookup.js';
 
 type FhirRecord = Record<string, unknown>;
 

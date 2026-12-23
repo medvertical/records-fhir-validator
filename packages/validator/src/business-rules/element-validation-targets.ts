@@ -1,12 +1,7 @@
-/**
- * Array-aware validation target resolution for FHIR element paths.
- */
-
-import { getPrimitiveSidecar, resolveFhirSegmentValue } from '../core/fhir-primitive-sidecar.js';
-import {
-  findChoiceSidecarProperty,
-  findConcreteChoiceProperty,
-} from '../core/fhir-choice-property.js';
+import type { ValidationIssue } from '@records-fhir/validation-types';
+import { validateConditionOnsetDate, validateConditionStatusDateConsistency, validateEncounterPeriod, validateEncounterStatusPeriodConsistency, validateObservationEffectiveDate, validateObservationStatusValueConsistency, validateObservationValueRange, validatePatientAge } from './validators/observation-validators.js';
+import { findChoiceSidecarProperty, findConcreteChoiceProperty, getPrimitiveSidecar, resolveFhirSegmentValue } from '../core/fhir-primitive-sidecar.js';
+import { logger } from '../logger.js';
 
 /**
  * Validation target for a specific path in a resource.
@@ -228,4 +223,149 @@ function wasVisitedAtIndex(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// ============================================================================
+// Business Rule Definition
+// ============================================================================
+
+export interface BusinessRule {
+  name: string;
+  description: string;
+  validator: (resource: unknown, resourceType: string) => Promise<ValidationIssue[]>;
+}
+
+export type BusinessRuleMap = Map<string, BusinessRule[]>;
+
+// ============================================================================
+// Performance Metrics
+// ============================================================================
+
+export interface RulePerformanceMetrics {
+  ruleId: string;
+  ruleName: string;
+  executionCount: number;
+  totalExecutionTimeMs: number;
+  averageExecutionTimeMs: number;
+  minExecutionTimeMs: number;
+  maxExecutionTimeMs: number;
+  failureCount: number;
+  errorCount: number;
+  lastExecutedAt: Date;
+}
+
+// ============================================================================
+// Custom Rules (from DB)
+// ============================================================================
+
+export interface CustomBusinessRule {
+  id: number;
+  ruleId: string;
+  name: string;
+  description?: string;
+  expression: string; // FHIRPath expression
+  severity: 'error' | 'warning' | 'info';
+  resourceTypes: string[];
+  fhirVersions: string[];
+  enabled: boolean;
+  validationMessage?: string;
+  suggestions?: string[];
+}
+
+// ============================================================================
+// Rule Execution Result
+// ============================================================================
+
+export interface RuleExecutionResult {
+  ruleId: string;
+  ruleName: string;
+  passed: boolean;
+  executionTimeMs: number;
+  issues: ValidationIssue[];
+  error?: string;
+}
+
+export class RuleRegistry {
+  private businessRules: BusinessRuleMap = new Map();
+
+  constructor() {
+    this.initializeBusinessRules();
+  }
+
+  /**
+   * Initialize business rules for different resource types
+   */
+  private initializeBusinessRules(): void {
+    // Patient business rules
+    this.businessRules.set('Patient', [
+      {
+        name: 'patient-age-validation',
+        description: 'Validate patient age is reasonable (birth date validation)',
+        validator: validatePatientAge
+      }
+    ]);
+
+    // Observation business rules
+    this.businessRules.set('Observation', [
+      {
+        name: 'observation-value-range-validation',
+        description: 'Validate observation values are within reasonable ranges',
+        validator: validateObservationValueRange
+      },
+      {
+        name: 'observation-effective-date-validation',
+        description: 'Validate observation effective date is reasonable',
+        validator: validateObservationEffectiveDate
+      },
+      {
+        name: 'observation-status-value-consistency',
+        description: 'Validate observation status and value consistency',
+        validator: validateObservationStatusValueConsistency
+      }
+    ]);
+
+    // Condition business rules
+    this.businessRules.set('Condition', [
+      {
+        name: 'condition-onset-date-validation',
+        description: 'Validate condition onset date is reasonable',
+        validator: validateConditionOnsetDate
+      },
+      {
+        name: 'condition-status-date-consistency',
+        description: 'Validate condition status and date consistency',
+        validator: validateConditionStatusDateConsistency
+      }
+    ]);
+
+    // Encounter business rules
+    this.businessRules.set('Encounter', [
+      {
+        name: 'encounter-period-validation',
+        description: 'Validate encounter period is reasonable',
+        validator: validateEncounterPeriod
+      },
+      {
+        name: 'encounter-status-period-consistency',
+        description: 'Validate encounter status and period consistency',
+        validator: validateEncounterStatusPeriodConsistency
+      }
+    ]);
+
+    logger.info(`[RuleRegistry] Initialized business rules for ${this.businessRules.size} FHIR R4 resource types`);
+  }
+
+  /**
+   * Get business rules for a resource type
+   */
+  getRulesForResourceType(resourceType: string): BusinessRule[] {
+    return this.businessRules.get(resourceType) || [];
+  }
+
+  /**
+   * Get all registered resource types
+   */
+  getRegisteredResourceTypes(): string[] {
+    return Array.from(this.businessRules.keys());
+  }
 }

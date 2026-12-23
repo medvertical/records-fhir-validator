@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { handleSDFHIRPathEvaluationFailure } from './sd-fhirpath-executor';
 
 const logs = vi.hoisted(() => ({
   debug: vi.fn(),
@@ -6,8 +7,6 @@ const logs = vi.hoisted(() => ({
 }));
 
 vi.mock('../logger', () => ({ logger: logs }));
-
-import { handleSDFHIRPathEvaluationFailure } from './sd-fhirpath-evaluation-failure';
 
 const constraint = {
   key: 'demo-1',

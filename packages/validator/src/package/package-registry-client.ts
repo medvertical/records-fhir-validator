@@ -1,28 +1,9 @@
-/**
- * FHIR Package Registry API Client
- * 
- * Communicates with packages.fhir.org to fetch package metadata and download tarballs.
- * 
- * API Endpoints:
- * - List versions: GET https://packages.fhir.org/<packageId>
- * - Download: GET https://packages.fhir.org/<packageId>/<version>
- * - Search by canonical: GET https://packages.fhir.org?canonical=<url>
- */
-
 import { logger } from '../logger.js';
+import { isSafePackageId, isSafePackageVersion, packageErrorMetadata, PackageManifestCache, packageReferenceMetadata, resolvePackageManifestVersion, resolvePackageSizeLimit, type PackageInfo, type PackageManifest } from './package-artifact-policy.js';
 import { detectPackageForProfile } from './package-profile-detector.js';
-import {
-  packageErrorMetadata,
-  packageReferenceMetadata,
-  isSafePackageId,
-  isSafePackageVersion,
-  resolvePackageSizeLimit,
-} from './package-artifact-policy.js';
-import type { PackageInfo, PackageManifest } from './package-registry-types.js';
-import { PackageManifestCache } from './package-manifest-cache.js';
-import { resolvePackageManifestVersion } from './package-manifest-version.js';
 import { downloadPackageArtifact, fetchManifestFromRegistry } from './package-registry-http.js';
-export type { PackageInfo, PackageManifest, PackageVersion } from './package-registry-types.js';
+
+export type { PackageInfo, PackageManifest, PackageVersion } from './package-artifact-policy.js';
 
 // ============================================================================
 // Types

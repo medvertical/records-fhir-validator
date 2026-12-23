@@ -1,10 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ValidationIssue } from "../../types";
-import { logger } from "../../logger";
-import {
-  createBundleEntryValidationFailureIssue,
-  mapBundleEntryIssues,
-} from "../bundle-entry-validation-output";
+import type { ValidationIssue } from '../../types';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createBundleEntryValidationFailureIssue, mapBundleEntryIssues } from '../multi-aspect-bundle-entry-validation';
+import { logger } from '../../logger';
 
 vi.mock("../../logger", () => ({
   logger: {

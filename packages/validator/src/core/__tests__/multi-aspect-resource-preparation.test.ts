@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MultiAspectDeps } from '../multi-aspect-dependencies';
-import { MultiAspectResourcePreparation } from '../multi-aspect-resource-preparation';
 import { resolveContextQuestionnaire } from '../context-questionnaire-resolution';
+import { MultiAspectResourcePreparation } from '../multi-aspect-resource-preparation';
+import type { MultiAspectDeps } from '../multi-aspect-bundle-entry-validation';
 import { loadProfileOrBase } from '../profile-loader-utils';
 
-vi.mock('../context-questionnaire-resolution', () => ({
+vi.mock('../context-questionnaire-resolution', async importOriginal => ({
+  ...(await importOriginal<typeof import('../context-questionnaire-resolution')>()),
   resolveContextQuestionnaire: vi.fn(),
 }));
 vi.mock('../profile-loader-utils', async importOriginal => {

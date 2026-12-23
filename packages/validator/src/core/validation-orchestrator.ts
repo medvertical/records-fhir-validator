@@ -1,38 +1,88 @@
-/**
- * Validation Orchestrator
- * 
- * Orchestrates validation across all aspect executors.
- * Extracted from validator-engine.ts to comply with global.mdc guidelines.
- */
-
-import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
-import { createValidationSourceContext } from './validator-terminology-snapshot-context.js';
-import { computeValidationIssueId } from '@records-fhir/validation-types';
+import { computeValidationIssueId, type ValidationIssue, type EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
+import { createValidationSourceContext } from './batch-validator.js';
+import { CustomRuleExecutor, InvariantExecutor, MetadataExecutor, ProfileExecutor, ReferenceExecutor, StructuralExecutor, TerminologyExecutor } from './executors/index.js';
+import type { TerminologyDisplayReconciler } from './executors/terminology-translation-rules.js';
+import type { MultiAspectDeps } from './multi-aspect-bundle-entry-validation.js';
+import { loadExtensionTargetDefinition, targetProfileResolver, validateReferenceTargetProfileConformance } from './multi-aspect-target-profile-conformance.js';
+import { MultiAspectValidationSession, shouldRunCustomRules } from './multi-aspect-validation-session.js';
+import type { FhirClientLike, FhirResource } from './profile-loader-utils.js';
 import type { StructureDefinition } from './structure-definition-types.js';
-import {
-  StructuralExecutor,
-  ProfileExecutor,
-  TerminologyExecutor,
-  ReferenceExecutor,
-  InvariantExecutor,
-  CustomRuleExecutor,
-  MetadataExecutor
-} from './executors/index.js';
+import { carryPatientNarrativeOrigins, recordPatientNarrativeOrigins } from './validation-issue-dedupe-rule-predicates.js';
 import { getValueAtPath } from './validation-utils.js';
-import type { ReferenceResolver } from '../validators/slicing-validator.js';
-import { TerminologyResourceValidator } from '../validators/terminology-resource-validator.js';
-import { loadConceptMapCodeSystems } from '../validators/conceptmap-resource-validator.js';
-import { loadValueSetFilterCodeSystems } from '../validators/valueset-compose-filter-validator.js';
-import { validateValueSetIncludeSystemOids } from '../validators/valueset-include-oid-rule.js';
-import type { FhirResource } from './fhir-resource.js';
-import { recordPatientNarrativeOrigins, carryPatientNarrativeOrigins } from './patient-narrative-issue-reconciliation.js';
-import { shouldRunCustomRules } from './validation-settings-predicates.js';
-import type { SingleResourceProfileConformance } from './single-resource-profile-conformance.js';
 import type { CustomRuleSelectedRelease } from '../custom-rules/applicability.js';
-import type { TerminologyDisplayReconciler } from './executors/terminology-validation-evidence-port.js';
+import type { ReferenceResourceFetcher } from '../reference/reference-resource-fetcher.js';
+import { TerminologyResourceValidator } from '../validators/codesystem-resource-validator.js';
+import { loadConceptMapCodeSystems } from '../validators/conceptmap-resource-validator.js';
+import type { ProfileConformanceCheck } from '../validators/fhirpath-as-operator-rewrite.js';
+import { validateValueSetIncludeSystemOids } from '../validators/hl7-registrar-packages.js';
 import type { LaunchContextMap } from '../validators/questionnaire-sdc-expressions.js';
-import type { FhirClientLike } from './profile-loader-utils.js';
-import type { ReferenceResourceFetcher } from '../reference/reference-fetch-deadline.js';
+import { ReferenceTargetValidator } from '../validators/reference-target-validator.js';
+import type { ReferenceResolver } from '../validators/slicing-validator.js';
+import { loadValueSetFilterCodeSystems } from '../validators/valueset-compose-filter-validator.js';
+
+export interface SingleResourceConformanceInput {
+  resource: FhirResource;
+  structureDef: StructureDefinition;
+  fhirVersion: 'R4' | 'R5' | 'R6';
+  settings?: ValidationSettings;
+  organizationId?: number;
+  serverId?: number;
+  referenceResolver?: ReferenceResolver | null;
+  localReferenceResolver?: ReferenceResolver | null;
+  enclosingBundle?: Record<string, unknown>;
+  containingResource?: Record<string, unknown>;
+}
+
+export interface SingleResourceProfileConformance {
+  profileConformance?: ProfileConformanceCheck;
+  validateReferenceTargets(): Promise<ValidationIssue[]>;
+  takeIncompleteIssues(): ValidationIssue[];
+}
+
+/** Recursive conformance needs raw and governed receipts from the same session policy as batch validation. */
+export type SingleResourceConformanceFactory = (
+  input: SingleResourceConformanceInput, recursionDepth: number,
+) => SingleResourceProfileConformance;
+
+export function createSingleResourceConformanceSession(
+  deps: MultiAspectDeps,
+  input: Pick<SingleResourceConformanceInput, 'settings' | 'organizationId' | 'serverId' | 'referenceResolver'>,
+): SingleResourceConformanceFactory {
+  const aspects = (['structural', 'profile', 'terminology', 'invariant', 'reference', 'custom_rule', 'metadata'] as const)
+    .filter(aspect => input.settings?.aspects?.[aspect]?.enabled !== false);
+  const session = new MultiAspectValidationSession({
+    deps, aspects, settings: input.settings, organizationId: input.organizationId,
+    serverId: input.serverId, externalReferenceResolver: input.referenceResolver ?? undefined,
+  });
+  const referenceTargetValidator = new ReferenceTargetValidator();
+  return (scope, recursionDepth) => {
+    const incompleteIssues: ValidationIssue[] = [];
+    const profileConformance = session.createProfileConformanceCheck({
+      referencingProfile: scope.structureDef, fhirVersion: scope.fhirVersion, recursionDepth,
+      enclosingBundle: scope.enclosingBundle, containingResource: scope.containingResource ?? scope.resource,
+      onIncomplete: issue => incompleteIssues.push(issue),
+    });
+    return {
+      profileConformance,
+      takeIncompleteIssues: () => incompleteIssues.splice(0),
+      validateReferenceTargets: () => session.withActiveConformanceCheck(
+        scope.resource,
+        scope.structureDef.url,
+        () => validateReferenceTargetProfileConformance({
+          resource: scope.resource, structureDef: scope.structureDef, referenceTargetValidator,
+          resolveReference: targetProfileResolver(input.settings, {
+            local: scope.localReferenceResolver, all: scope.referenceResolver,
+          }),
+          conformsTo: profileConformance,
+          onIncomplete: issue => incompleteIssues.push(issue),
+          loadReferenceTargetDefinition: (url, source) => deps.sdLoader.loadReferencedProfile(url, source, scope.fhirVersion),
+          loadExtensionDefinition: (url, parent) => loadExtensionTargetDefinition(deps.sdLoader, deps.snapshotGenerator, url, parent ?? scope.structureDef, scope.fhirVersion),
+          pinExtensionProfile: (url, definition) => deps.sdLoader.referencedProfileUrl(url, definition, scope.fhirVersion),
+        }),
+      ),
+    };
+  };
+}
 
 export interface ValidationOrchestratorContext {
   resource: FhirResource;

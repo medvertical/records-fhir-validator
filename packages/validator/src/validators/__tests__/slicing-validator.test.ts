@@ -100,14 +100,12 @@ describe("SlicingValidator", () => {
             code: "8867-4",
             version: "2.77",
           }),
-          actualValue: expect.objectContaining({
-            system: "http://loinc.org",
-            code: "8867-4",
-            version: "2.81",
-          }),
+          actualValueType: "object",
         }),
       }),
     );
+    const slicePatternIssue = issues.find(i => i.code === "profile-slice-pattern-mismatch");
+    expect(slicePatternIssue?.details?.actualValue).toBeUndefined();
   });
 
   it("reports matched slice content issues at the original repeating element index", async () => {

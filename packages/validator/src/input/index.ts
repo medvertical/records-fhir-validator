@@ -1,6 +1,6 @@
-export { parseFhirNdjson } from './fhir-ndjson-input.js';
-export { parseFhirXml } from './fhir-xml-input.js';
-export { parseFhirJson } from './fhir-json-input.js';
+export { parseFhirNdjson } from './issue-source-location.js';
+export { parseFhirXml } from './fhir-xml-node-converter.js';
+export { parseFhirJson } from './issue-source-location.js';
 export {
   applyResourceRawFormat,
   copyResourceRawFormat,
@@ -8,7 +8,7 @@ export {
   getResourceRawFormat,
   recordResourceRawFormat,
   type ResourceRawFormat,
-} from './raw-format.js';
+} from './fhir-xml-node-converter.js';
 export { buildJsonSourceMap, JsonSourceMap } from '../core/json-source-map.js';
 export {
   attachSourceLocationsToIssues,
@@ -21,4 +21,4 @@ export type {
   FhirInputLimits,
   FhirInputLocation,
   ParsedFhirInput,
-} from './fhir-input-types.js';
+} from './fhir-xml-schema-cursor.js';

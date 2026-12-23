@@ -4,13 +4,18 @@ import { custom, settings } from './custom-rule-applicability-fixtures.js';
 import { RecordsValidator } from '../validator-engine.js';
 import { recordsValidator } from '../../validator-singleton.js';
 
-vi.mock('../validator-engine-components.js', async () => {
+vi.mock('../validator-engine-components.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../validator-engine-components.js')>();
   const { fixture } = await import('./custom-rule-applicability-fixtures.js');
-  return { createRecordsValidatorComponents: () => fixture() };
+  return { ...actual, createRecordsValidatorComponents: () => fixture() };
 });
-vi.mock('../validator-initialization.js', () => ({ checkRecordsValidatorAvailability: async () => true }));
-vi.mock('../validator-runtime-controls.js', () => {
-  return { ValidatorRuntimeControls: class {
+vi.mock('../validator-initialization.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../validator-initialization.js')>()),
+  checkRecordsValidatorAvailability: async () => true,
+}));
+vi.mock('../validator-runtime-controls.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../validator-runtime-controls.js')>();
+  return { ...actual, ValidatorRuntimeControls: class {
     constructor(private readonly components: ReturnType<typeof import('./custom-rule-applicability-fixtures.js').fixture>) {}
     applySettings() {}
     getSdLoader() { return this.components.sdLoader; }

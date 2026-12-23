@@ -1,21 +1,570 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
-import { hasContradictorySliceCardinality } from '../../validators/slice-cardinality-authority.js';
-import { createValidationIssue } from '../../issues/index.js';
-import type { ElementDefinition, StructureDefinition } from '../structure-definition-types.js';
 import { getValidationTargets } from '../../business-rules/index.js';
+import { isConcreteChoiceProperty, isResolvedPrimitiveSidecarValue } from '../fhir-primitive-sidecar.js';
+import type { ElementDefinition, StructureDefinition } from '../structure-definition-types.js';
+import { createValidationIssue } from '../../issues/index.js';
+import { createTerminologyIssue } from '../../terminology/terminology-provider.js';
 import { matchesPattern } from '../../validators/slice-utils.js';
-import { UCUM_BEARING_TYPES } from './terminology-ucum-rules.js';
-import { isResolvedPrimitiveSidecarValue } from '../fhir-primitive-sidecar.js';
-import {
-  codingMatchesPattern,
-  codeableConceptMatchesPattern,
-  elementMatchesOwnPattern,
-  elementMatchesSliceChildConstraints,
-  getPatternOrFixedValue,
-  getValueAtRelativePath,
-} from './terminology-binding-pattern-matching.js';
-import { valuesWithinEnclosingSlices } from './terminology-nested-slice-scope.js';
-import type { TerminologySlicePlanCache } from './terminology-slice-plan-cache.js';
+import { hasContradictorySliceCardinality } from '../../validators/slicing-content-rules.js';
+import { getDefaultUcumCodeValidator, quantityUsesUcum, UCUM_SYSTEM_URL, ucumCodeHasAnnotation, type UcumCodeValidator, type UcumValidationResult } from '../../validators/ucum-validator.js';
+
+export const UCUM_BEARING_TYPES = new Set<string>([
+  'Quantity', 'SimpleQuantity', 'MoneyQuantity',
+  'Age', 'Distance', 'Duration', 'Count',
+]);
+
+export function validateUcumAtPath(
+  resource: unknown,
+  elementDef: unknown,
+  path: string,
+  ucumValidator: UcumCodeValidator = getDefaultUcumCodeValidator(),
+  codeSystemVersion?: string,
+): ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+  const definition = asRecord(elementDef);
+  const elementTypes = Array.isArray(definition?.type)
+    ? definition.type
+      .map(type => asRecord(type)?.code)
+      .filter((code): code is string => typeof code === 'string')
+    : [];
+  const isPolymorphic = path.endsWith('[x]');
+
+  const segments = path.split('.');
+  const leafSeg = segments.at(-1);
+  if (!leafSeg) return issues;
+  const parentSegments = segments.slice(1, -1);
+
+  interface ContainerHit { value: unknown; path: string; }
+  const resourceRecord = asRecord(resource);
+  let containers: ContainerHit[] = [{
+    value: resource,
+    path: segments[0]
+      || (typeof resourceRecord?.resourceType === 'string' ? resourceRecord.resourceType : 'Resource'),
+  }];
+  for (const seg of parentSegments) {
+    const next: ContainerHit[] = [];
+    for (const c of containers) {
+      const container = asRecord(c.value);
+      if (!container) continue;
+      const v = container[seg];
+      if (Array.isArray(v)) {
+        v.forEach((item, index) => {
+          if (item !== null && item !== undefined) {
+            next.push({ value: item, path: `${c.path}.${seg}[${index}]` });
+          }
+        });
+      } else if (v !== undefined && v !== null) {
+        next.push({ value: v, path: `${c.path}.${seg}` });
+      }
+    }
+    containers = next;
+  }
+
+  interface LeafHit { value: unknown; leafName: string; basePath: string; }
+  const leaves: LeafHit[] = [];
+  for (const c of containers) {
+    const container = asRecord(c.value);
+    if (!container) continue;
+    if (isPolymorphic) {
+      const stem = leafSeg.replace('[x]', '');
+      for (const t of elementTypes) {
+        if (!UCUM_BEARING_TYPES.has(t)) continue;
+        const key = stem + t.charAt(0).toUpperCase() + t.slice(1);
+        const v = container[key];
+        if (v !== undefined && v !== null) leaves.push({ value: v, leafName: key, basePath: c.path });
+      }
+    } else {
+      const v = container[leafSeg];
+      if (v !== undefined && v !== null) leaves.push({ value: v, leafName: leafSeg, basePath: c.path });
+    }
+  }
+
+  for (const hit of leaves) {
+    const items = Array.isArray(hit.value) ? hit.value : [hit.value];
+    for (let idx = 0; idx < items.length; idx++) {
+      const q = items[idx];
+      if (!quantityUsesUcum(q)) continue;
+      const result = ucumValidator.validate(q.code, codeSystemVersion);
+      const arrayPart = Array.isArray(hit.value) ? `[${idx}]` : '';
+      const finalPath = `${hit.basePath}.${hit.leafName}${arrayPart}.code`;
+      const unchecked = buildUnverifiedUcumIssue(q.code, finalPath, result);
+      if (unchecked) { issues.push(unchecked); continue; }
+
+      if (result.valid) {
+        if (ucumCodeHasAnnotation(q.code)) {
+          issues.push(createUcumAnnotationIssue(q.code, finalPath));
+        }
+        continue;
+      }
+
+      issues.push(createTerminologyIssue({
+        severity: 'error',
+        code: 'terminology-code-invalid',
+        message: buildInvalidUcumMessage(q.code, finalPath, result.message, result.suggestion),
+        path: finalPath,
+        details: buildInvalidUcumIssueDetails(q.code, finalPath, result.message, result.suggestion),
+      }));
+    }
+  }
+
+  return issues;
+}
+
+export function buildUnverifiedUcumIssue(
+  code: string, path: string, result: UcumValidationResult,
+): ValidationIssue | undefined {
+  if (result.validationComplete !== false) return undefined;
+  return createTerminologyIssue({
+    severity: 'information', code: 'terminology-ucum-unverified',
+    message: result.message ?? 'UCUM code could not be verified by the unit parser.', path,
+    details: { code, system: UCUM_SYSTEM_URL, reason: result.reason,
+      ...(result.requestedVersion !== undefined ? { codeSystemVersion: result.requestedVersion } : {}),
+      validationComplete: false, validationStatus: 'incomplete' },
+  });
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+const COMMON_UCUM_CORRECTIONS: Record<string, { code: string; display?: string }> = {
+  pH: { code: '[pH]', display: 'pH' },
+  'mm Hg': { code: 'mm[Hg]', display: 'millimeter of mercury' },
+  day: { code: 'd', display: 'day' },
+  days: { code: 'd', display: 'day' },
+  mcg: { code: 'ug', display: 'microgram' },
+  '\u00b5g': { code: 'ug', display: 'microgram' },
+  '\u03bcg': { code: 'ug', display: 'microgram' },
+  '\u00b5mol/L': { code: 'umol/L', display: 'micromole per liter' },
+  '\u03bcmol/L': { code: 'umol/L', display: 'micromole per liter' },
+  Celcius: { code: 'Cel', display: 'degree Celsius' },
+  Celsius: { code: 'Cel', display: 'degree Celsius' },
+  cel: { code: 'Cel', display: 'degree Celsius' },
+};
+
+function getUcumSuggestion(
+  code: string,
+  parserSuggestion?: { code: string; display?: string },
+): { code: string; display?: string } | undefined {
+  // Prefer ucum-lhc's own suggestion engine; the static table is a curated
+  // fallback for the handful of corrections it does not propose (gap P-5).
+  return parserSuggestion
+    ?? (Object.hasOwn(COMMON_UCUM_CORRECTIONS, code) ? COMMON_UCUM_CORRECTIONS[code] : undefined)
+    ?? getDefaultUcumCodeValidator().validate(code).suggestion;
+}
+
+export function buildInvalidUcumIssueDetails(
+  code: string,
+  fieldPath: string,
+  _message: string | undefined,
+  parserSuggestion?: { code: string; display?: string },
+): Record<string, unknown> {
+  const suggestion = getUcumSuggestion(code, parserSuggestion);
+  return {
+    system: UCUM_SYSTEM_URL,
+    code,
+    fieldPath,
+    ...(suggestion ? { suggestedCode: suggestion.code } : {}),
+    ...(suggestion?.display ? { suggestedDisplay: suggestion.display } : {}),
+    fixHint: suggestion
+      ? `Replace UCUM code '${code}' with '${suggestion.code}'. Keep the human-readable unit label separate from Quantity.code if needed.`
+      : `Replace UCUM code '${code}' with a valid UCUM expression for ${UCUM_SYSTEM_URL}.`,
+  };
+}
+
+export function createUcumAnnotationIssue(code: string, path: string): ValidationIssue {
+  return createTerminologyIssue({
+    severity: 'information',
+    code: 'terminology-ucum-annotation',
+    message: `UCUM code '${code}' at ${path} contains a human-readable annotation. UCUM annotations are ignored semantically, so validation should not depend on them`,
+    path,
+    details: { code, system: UCUM_SYSTEM_URL, bestPractice: true },
+  });
+}
+
+export function buildInvalidUcumMessage(
+  code: string,
+  fieldPath: string,
+  message: string | undefined,
+  parserSuggestion?: { code: string; display?: string },
+): string {
+  const suggestion = getUcumSuggestion(code, parserSuggestion);
+  const base = `Invalid UCUM code '${code}' at ${fieldPath}`;
+  if (suggestion) {
+    const reason = message ? `: ${message}` : '.';
+    return `${base}${reason} Use '${suggestion.code}' in Quantity.code.`;
+  }
+  return message ? `${base}: ${message}` : `${base}.`;
+}
+
+export function codingMatchesPattern(coding: unknown, pattern: Record<string, unknown>): boolean {
+  if (!coding || typeof coding !== 'object' || Array.isArray(coding)) return false;
+  const candidate = coding as Record<string, unknown>;
+  return Object.entries(pattern).every(([key, value]) => Object.hasOwn(candidate, key) && candidate[key] === value);
+}
+
+export function codeableConceptMatchesPattern(value: unknown, pattern: Record<string, unknown>): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+
+  return Object.entries(pattern).every(([key, expected]) => {
+    if (key === 'coding' && Array.isArray(expected)) {
+      const candidateCodings = Array.isArray(candidate.coding) ? candidate.coding : [];
+      return expected.every(patternCoding =>
+        candidateCodings.some(candidateCoding =>
+          codingMatchesPattern(candidateCoding, patternCoding as Record<string, unknown>),
+        ),
+      );
+    }
+    return Object.hasOwn(candidate, key) && candidate[key] === expected;
+  });
+}
+
+export function elementMatchesOwnPattern(elementDef: ElementDefinition, value: unknown): boolean {
+  const patternOrFixed = getPatternOrFixedValue(elementDef);
+  if (patternOrFixed !== undefined) return matchesPattern(value, patternOrFixed);
+
+  const patternCoding = (elementDef as ElementDefinition & { patternCoding?: Record<string, unknown> }).patternCoding;
+  if (patternCoding) return codingMatchesPattern(value, patternCoding);
+
+  const patternCodeableConcept = (
+    elementDef as ElementDefinition & { patternCodeableConcept?: Record<string, unknown> }
+  ).patternCodeableConcept;
+  return patternCodeableConcept
+    ? codeableConceptMatchesPattern(value, patternCodeableConcept)
+    : false;
+}
+
+export function getPatternOrFixedValue(elementDef: ElementDefinition): unknown {
+  const candidate = elementDef as ElementDefinition & Record<string, unknown>;
+  if (candidate.pattern !== undefined) return candidate.pattern;
+  if (candidate.fixed !== undefined) return candidate.fixed;
+  for (const key of Object.keys(candidate)) {
+    if ((key.startsWith('pattern') || key.startsWith('fixed')) && key !== 'pattern' && key !== 'fixed') {
+      return candidate[key];
+    }
+  }
+  return undefined;
+}
+
+export function getValueAtRelativePath(value: unknown, path: string): unknown {
+  if (!path || path === '$this') return value;
+  if (!value || typeof value !== 'object') return undefined;
+
+  let current: unknown = value;
+  for (const part of path.split('.')) {
+    if (!current || typeof current !== 'object') return undefined;
+    const object = current as Record<string, unknown>;
+    if (part.includes('[x]')) {
+      const choicePrefix = part.replace('[x]', '');
+      current = Object.entries(object).find(([key]) =>
+        key.startsWith(choicePrefix) &&
+        key.length > choicePrefix.length &&
+        key.charAt(choicePrefix.length) === key.charAt(choicePrefix.length).toUpperCase()
+      )?.[1];
+    } else {
+      current = Object.hasOwn(object, part) ? object[part] : undefined;
+    }
+  }
+  return current;
+}
+
+export function elementMatchesSliceChildConstraints(
+  value: unknown,
+  elementDef: ElementDefinition,
+  constraints: readonly ElementDefinition[],
+): boolean {
+  if (constraints.length === 0 || !elementDef.id) return false;
+
+  const prefix = `${elementDef.id}.`;
+  const direct: ElementDefinition[] = [];
+  const byNestedSlice = new Map<string, { arrayRelPath: string; leafConstraints: Array<{ relPath: string; expected: unknown }> }>();
+
+  for (const constraint of constraints) {
+    const relativeId = constraint.id!.substring(prefix.length);
+    const colonAt = relativeId.lastIndexOf(':');
+    if (colonAt < 0) {
+      direct.push(constraint);
+      continue;
+    }
+    const dotAfterSlice = relativeId.indexOf('.', colonAt);
+    const nestedSliceId = dotAfterSlice < 0 ? relativeId : relativeId.slice(0, dotAfterSlice);
+    const arrayRelPath = nestedSliceId.split('.').map(seg => seg.split(':')[0]).join('.');
+    const leafRelPath = dotAfterSlice < 0 ? '' : relativeId.slice(dotAfterSlice + 1).split('.').map(seg => seg.split(':')[0]).join('.');
+    const bucket = byNestedSlice.get(nestedSliceId) ?? { arrayRelPath, leafConstraints: [] };
+    bucket.leafConstraints.push({ relPath: leafRelPath, expected: getPatternOrFixedValue(constraint) });
+    byNestedSlice.set(nestedSliceId, bucket);
+  }
+
+  const directOk = direct.every(constraint => {
+    const relativePath = constraint.id!.substring(prefix.length);
+    return matchesPattern(getValueAtRelativePath(value, relativePath), getPatternOrFixedValue(constraint));
+  });
+  if (!directOk) return false;
+
+  for (const { arrayRelPath, leafConstraints } of byNestedSlice.values()) {
+    const raw = getValueAtRelativePath(value, arrayRelPath);
+    const items = Array.isArray(raw) ? raw : raw !== undefined ? [raw] : [];
+    const matched = items.some(item => leafConstraints.every(({ relPath, expected }) =>
+      matchesPattern(relPath ? getValueAtRelativePath(item, relPath) : item, expected)));
+    if (!matched) return false;
+  }
+  return true;
+}
+
+interface SlicePlan {
+  elements: ElementDefinition[] | undefined;
+  length: number;
+  childConstraints: WeakMap<ElementDefinition, ElementDefinition[]>;
+  owningSlices: WeakMap<ElementDefinition, ElementDefinition | null>;
+  siblingPatterns: WeakMap<ElementDefinition, ElementDefinition[]>;
+  siblingSlices: WeakMap<ElementDefinition, ElementDefinition[]>;
+  valueSetDiscriminated: WeakMap<ElementDefinition, boolean>;
+}
+
+export class TerminologySlicePlanCache {
+  private readonly plans = new WeakMap<StructureDefinition, SlicePlan>();
+
+  getSliceChildConstraints(
+    structureDef: StructureDefinition,
+    elementDef: ElementDefinition,
+  ): ElementDefinition[] {
+    if (!elementDef.id || !elementDef.sliceName) return [];
+    const plan = this.getPlan(structureDef);
+    const cached = plan.childConstraints.get(elementDef);
+    if (cached) return cached;
+    const prefix = `${elementDef.id}.`;
+    const discriminatorPaths = this.valueDiscriminatorPaths(structureDef, elementDef);
+    const scopeByDiscriminator = discriminatorPaths.size > 0 && !discriminatorPaths.has('$this');
+    // A child constraint inside a slice is only part of slice selection when
+    // no explicit field discriminator paths exist (or $this), or when the
+    // constraint sits on (or under) one of those discriminator paths. Content
+    // constraints outside discriminator paths (such as BP's fixed `mm[Hg]`
+    // on `value[x].code`) must not exclude malformed repeats from the slice.
+    const constraints = plan.elements?.filter((candidate) => {
+      if (typeof candidate.id !== 'string' || !candidate.id.startsWith(prefix)) return false;
+      if (getPatternOrFixedValue(candidate) === undefined) return false;
+      const relativeId = candidate.id.slice(prefix.length);
+      const stripped = stripSliceNames(relativeId);
+      if (scopeByDiscriminator) {
+        return matchesDiscriminatorPath(discriminatorPaths, stripped);
+      }
+      return !relativeId.includes(':');
+    }) ?? [];
+    plan.childConstraints.set(elementDef, constraints);
+    return constraints;
+  }
+
+  private valueDiscriminatorPaths(
+    structureDef: StructureDefinition,
+    sliceElement: ElementDefinition,
+  ): Set<string> {
+    const sliceId = sliceElement.id ?? '';
+    const lastColon = sliceId.lastIndexOf(':');
+    if (lastColon < 0) return new Set();
+    const baseId = sliceId.slice(0, lastColon);
+    const discriminators = this.getPlan(structureDef).elements
+      ?.find(element => element.id === baseId)?.slicing?.discriminator ?? [];
+    return new Set(
+      discriminators
+        .filter(d => d.type === 'value' || d.type === 'pattern')
+        .map(d => d.path || '$this'),
+    );
+  }
+
+  getOwningSliceElement(
+    structureDef: StructureDefinition,
+    elementDef: ElementDefinition,
+  ): ElementDefinition | null {
+    if (!elementDef.id || !elementDef.id.includes(':')) return null;
+    if (elementDef.sliceName) return elementDef;
+    const plan = this.getPlan(structureDef);
+    if (plan.owningSlices.has(elementDef)) return plan.owningSlices.get(elementDef) ?? null;
+    const owner = plan.elements
+      ?.filter((candidate) =>
+        Boolean(candidate.sliceName)
+        && typeof candidate.id === 'string'
+        && elementDef.id!.startsWith(`${candidate.id}.`),
+      )
+      .sort((left, right) => right.id!.length - left.id!.length)[0] ?? null;
+    plan.owningSlices.set(elementDef, owner);
+    return owner;
+  }
+
+  isValueSetDiscriminatedSliceRoot(
+    elementDef: ElementDefinition,
+    structureDef: StructureDefinition,
+  ): boolean {
+    if (!elementDef.sliceName || !elementDef.id?.includes(':') || !elementDef.binding?.valueSet) return false;
+    const plan = this.getPlan(structureDef);
+    const cached = plan.valueSetDiscriminated.get(elementDef);
+    if (cached !== undefined) return cached;
+    const result = (plan.elements?.some((candidate) =>
+      candidate !== elementDef
+      && candidate.path === elementDef.path
+      && Boolean(candidate.sliceName)
+      && Boolean(candidate.binding?.valueSet),
+    ) ?? false) && !this.fixesDiscriminatorValue(structureDef, elementDef);
+    plan.valueSetDiscriminated.set(elementDef, result);
+    return result;
+  }
+
+  /**
+   * Slices whose discriminator element carries a fixed value (KBV's coding
+   * slices, told apart by system) are decided by that value; their bindings
+   * constrain the members rather than sort them.
+   */
+  private fixesDiscriminatorValue(structureDef: StructureDefinition, sliceElement: ElementDefinition): boolean {
+    const sliceId = sliceElement.id ?? '';
+    const baseId = sliceId.slice(0, sliceId.lastIndexOf(':'));
+    const discriminators = this.getPlan(structureDef).elements
+      ?.find(element => element.id === baseId)?.slicing?.discriminator ?? [];
+    const childPaths = new Set(this.getSliceChildConstraints(structureDef, sliceElement)
+      .map(child => child.id!.slice(sliceId.length + 1)));
+    return discriminators.some(({ type, path }) => (type === 'value' || type === 'pattern') && childPaths.has(path));
+  }
+
+  getSiblingSlicePatterns(
+    structureDef: StructureDefinition,
+    elementDef: ElementDefinition,
+  ): ElementDefinition[] {
+    const elementId = elementDef.id;
+    if (!elementId || !elementDef.sliceName) return [];
+    const plan = this.getPlan(structureDef);
+    const cached = plan.siblingPatterns.get(elementDef);
+    if (cached) return cached;
+    const slicePrefix = elementId.slice(0, elementId.lastIndexOf(':') + 1);
+    const siblings = plan.elements?.filter((candidate) =>
+      candidate.id !== elementId
+      && candidate.id?.startsWith(slicePrefix)
+      && candidate.path === elementDef.path
+      && Boolean(
+        (candidate as ElementDefinition & { patternCoding?: unknown }).patternCoding
+        || (candidate as ElementDefinition & { patternCodeableConcept?: unknown }).patternCodeableConcept,
+      ),
+    ) ?? [];
+    plan.siblingPatterns.set(elementDef, siblings);
+    return siblings;
+  }
+
+  getSiblingSlices(
+    structureDef: StructureDefinition,
+    elementDef: ElementDefinition,
+  ): ElementDefinition[] {
+    const elementId = elementDef.id;
+    if (!elementId || !elementDef.sliceName) return [];
+    const plan = this.getPlan(structureDef);
+    const cached = plan.siblingSlices.get(elementDef);
+    if (cached) return cached;
+    const slicePrefix = elementId.slice(0, elementId.lastIndexOf(':') + 1);
+    const siblings = plan.elements?.filter((candidate) =>
+      candidate.id !== elementId
+      && candidate.id?.startsWith(slicePrefix)
+      && candidate.path === elementDef.path
+      && Boolean(candidate.sliceName),
+    ) ?? [];
+    plan.siblingSlices.set(elementDef, siblings);
+    return siblings;
+  }
+
+  private getPlan(structureDef: StructureDefinition): SlicePlan {
+    const elements = structureDef.snapshot?.element;
+    const current = this.plans.get(structureDef);
+    if (current && current.elements === elements && current.length === (elements?.length ?? 0)) return current;
+    const plan: SlicePlan = {
+      elements,
+      length: elements?.length ?? 0,
+      childConstraints: new WeakMap(),
+      owningSlices: new WeakMap(),
+      siblingPatterns: new WeakMap(),
+      siblingSlices: new WeakMap(),
+      valueSetDiscriminated: new WeakMap(),
+    };
+    this.plans.set(structureDef, plan);
+    return plan;
+  }
+}
+
+function stripSliceNames(path: string): string {
+  return path.split('.').map(segment => segment.split(':')[0]).join('.');
+}
+
+function matchesDiscriminatorPath(discriminatorPaths: ReadonlySet<string>, relativePath: string): boolean {
+  for (const path of discriminatorPaths) {
+    if (relativePath === path || relativePath.startsWith(`${path}.`)) return true;
+  }
+  return false;
+}
+
+/**
+ * The instances a slice element ranges over when it sits inside other slices:
+ * `extension:ethnicity.extension:ombCategory` is the ombCategory of the
+ * ethnicity extension only, not of the race extension beside it, and
+ * `…ombCategory.value[x]:valueCoding` the Coding in it, not the text string.
+ * The owning slice's own filter is the caller's; for a type slice on a choice
+ * the JSON key already decides it. Null for a slice no other slice encloses.
+ */
+export function valuesWithinEnclosingSlices(
+  resource: unknown,
+  sliceElement: ElementDefinition,
+  structureDef: StructureDefinition,
+): unknown[] | null {
+  const segments = sliceElement.id?.split('.') ?? [];
+  if (segments.length < 3 || !segments.slice(1, -1).some(segment => segment.includes(':'))) return null;
+  const elements = structureDef.snapshot?.element ?? [];
+  let values: unknown[] = [resource];
+  let id = segments[0];
+  for (const [index, segment] of segments.slice(1).entries()) {
+    id = `${id}.${segment}`;
+    const [name, sliceName] = segment.split(':');
+    const owning = index === segments.length - 2;
+    if (name.endsWith('[x]')) {
+      const base = name.slice(0, -'[x]'.length);
+      values = values.flatMap(value => (isRecord(value)
+        ? Object.entries(value)
+          .filter(([key]) => (owning && sliceName ? key === sliceName : isConcreteChoiceProperty(key, base)))
+          .flatMap(([, child]) => [child].flat())
+        : []));
+      continue;
+    }
+    // A primitive carries its extensions in its sidecar (`_value`).
+    values = values.flatMap(value => (isRecord(value) ? [value[name] ?? [], value[`_${name}`] ?? []].flat() : []));
+    const enclosing = sliceName && !owning ? elements.find(element => element.id === id) : undefined;
+    // An enclosing slice its discriminator cannot tell keeps every instance.
+    if (enclosing) values = values.filter(value => matchesByDiscriminator(value, enclosing, elements) ?? true);
+  }
+  return values;
+}
+
+/**
+ * An enclosing slice is recognised by its own discriminator values (an
+ * extension slice by its url): the fixed values of the slices nested in it
+ * say nothing about which instance it is. Undefined for a discriminator other
+ * than value or pattern.
+ */
+function matchesByDiscriminator(value: unknown, slice: ElementDefinition, elements: ElementDefinition[]): boolean | undefined {
+  const sliceId = slice.id ?? '';
+  const baseId = sliceId.slice(0, sliceId.lastIndexOf(':'));
+  const discriminators = elements.find(element => element.id === baseId)?.slicing?.discriminator ?? [];
+  if (discriminators.length === 0 || discriminators.some(({ type }) => type !== 'value' && type !== 'pattern')) return undefined;
+  return discriminators.every(({ path }) => {
+    const definition = !path || path === '$this' ? slice : elements.find(element => element.id === `${sliceId}.${path}`);
+    const expected = definition ? getPatternOrFixedValue(definition) : undefined;
+    return expected !== undefined && matchesPattern(valueAt(value, path), expected);
+  });
+}
+
+function valueAt(value: unknown, path: string | undefined): unknown {
+  if (!path || path === '$this') return value;
+  return path.split('.').reduce<unknown>((current, part) => (isRecord(current) ? current[part] : undefined), value);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 export function shouldValidateBindingForValue(
   elementDef: { path?: string; type?: { code: string }[] },
   value: unknown,

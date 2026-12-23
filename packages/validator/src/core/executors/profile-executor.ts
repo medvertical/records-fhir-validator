@@ -1,45 +1,44 @@
-/**
- * Profile Executor
- *
- * Validates FHIR profile conformance:
- * - StructureDefinition conformance
- * - Extension validation
- * - Slicing validation
- * - Profile constraint validation
- * - Deep element conformance (fixed/pattern/cardinality against the snapshot)
- * - StructureDefinition FHIRPath constraints
- *
- * Every profile-aspect validator is wired here rather than at a fan-out call
- * site, so each fan-out path inherits the same rule set from one place.
- */
-
-import type { ValidationIssue } from '@records-fhir/validation-types';
-import type { Constraint, StructureDefinition } from '../structure-definition-types.js';
-import type { ExtensionValidator } from '../../validators/extension-validator.js';
-import type { SlicingValidator, ReferenceResolver } from '../../validators/slicing-validator.js';
-import type { ConstraintValidator } from '../../validators/constraint-validator.js';
-import type { ProfileSupplement } from '../profile-supplement.js';
-import { deepProfileValidator } from '../../validators/deep-profile-validator.js';
-import { SDFHIRPathExecutor } from '../../validators/sd-fhirpath-executor.js';
-import type { FHIRPathTerminologyResolver } from '../../validators/fhirpath-async-terminology.js';
-import {
-  precomputeProfileConformance,
-  type ProfileConformanceCheck,
-  type ProfileConformanceLookup,
-} from '../../validators/sd-fhirpath-profile-conformance.js';
-import { logger } from '../../logger.js';
-import { createExecutorFailureIssue } from './executor-failure-issue.js';
+import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import { ProfileSlicingValidation } from './profile-slicing-validation.js';
-import { profileCanonicalAliasIssue } from '../profile-canonical-alias.js';
-import { profileVersionAliasIssue } from '../profile-version-aliases.js';
-import { profileForConcreteResource } from '../profile-resource-type.js';
-import { profileCanonicalMetadata } from '../../utils/sensitive-logging-metadata.js';
-import { findInlinedResourceConstraints } from '../../validators/inlined-resource-constraints.js';
-import type { StructureDefinitionLoader } from '../structure-definition-loader.js';
-import type { ProfileDatePolicyValidator } from '../../validators/profile-date-policy.js';
+import { validateImplementationGuideDependsOn, type SupportingResourceRegistry } from '../implementation-guide-conformance.js';
 import { observeLiveConformanceInput } from '../profile-conformance-reuse.js';
-import type { SupportingResourceRegistry } from '../supporting-resource-registry.js';
-import { validateImplementationGuideDependsOn } from '../implementation-guide-conformance.js';
+import { profileForConcreteResource, resourceTypeOf, type FhirClientLike } from '../profile-loader-utils.js';
+import { profileVersionAliasIssue } from '../sd-loader-runtime.js';
+import type { StructureDefinitionLoader } from '../structure-definition-loader.js';
+import { profileCanonicalAliasIssue, type Constraint, type StructureDefinition } from '../structure-definition-types.js';
+import { createValidationErrorIssue } from '../validation-utils.js';
+import type { ProfileSupplement } from '../validator-engine-config.js';
+import { logger } from '../../logger.js';
+import { ReferenceValidator } from '../../reference/index.js';
+import type { ReferenceResourceFetcher } from '../../reference/reference-resource-fetcher.js';
+import { createSafeValidationFailureMessage, profileCanonicalMetadata } from '../../utils/sensitive-logging-metadata.js';
+import type { ConstraintValidator } from '../../validators/constraint-validator.js';
+import { containedResourceValidator } from '../../validators/contained-resource-validator.js';
+import { deepProfileValidator } from '../../validators/deep-profile-validator.js';
+import type { ExtensionValidator } from '../../validators/extension-validator.js';
+import { precomputeProfileConformance, type ProfileConformanceCheck, type ProfileConformanceLookup } from '../../validators/fhirpath-as-operator-rewrite.js';
+import type { FHIRPathTerminologyResolver } from '../../validators/fhirpath-functions.js';
+import type { ProfileDatePolicyValidator } from '../../validators/fhirpath-sandbox.js';
+import { resourceSpecificConstraintsValidator } from '../../validators/resource-specific-constraints-validator.js';
+import { SDFHIRPathExecutor } from '../../validators/sd-fhirpath-executor.js';
+import { findInlinedResourceConstraints } from '../../validators/slicing-content-rules.js';
+import type { ReferenceResolver, SlicingValidator } from '../../validators/slicing-validator.js';
+import { universalConstraintsValidator } from '../../validators/universal-constraints-validator.js';
+
+export function createExecutorFailureIssue(
+  aspect: ValidationIssue['aspect'],
+  label: string,
+  path?: string,
+  details?: Record<string, unknown>,
+): ValidationIssue {
+  return createValidationErrorIssue(
+    aspect,
+    'validation-error',
+    createSafeValidationFailureMessage(`${label} validation`),
+    details,
+    path,
+  );
+}
 
 // ============================================================================
 // Types
@@ -272,5 +271,145 @@ export class ProfileExecutor {
       referenceResolver: context.referenceResolver,
       evaluatedConstraints,
     });
+  }
+}
+
+// ============================================================================
+// Types
+// ============================================================================
+
+export interface ReferenceValidationContext {
+  resource: unknown;
+  fhirClient?: FhirClientLike;
+  fhirVersion?: 'R4' | 'R5' | 'R6';
+  settings?: ValidationSettings;
+  resourceFetcher?: ReferenceResourceFetcher;
+  /** Bundle whose entry is being validated; scopes where relative references may resolve. */
+  enclosingBundle?: Record<string, unknown>;
+}
+
+function enclosingBundleType(context: ReferenceValidationContext): string | undefined {
+  const bundle = context.enclosingBundle;
+  // A Bundle validated at the root is its own enclosingBundle, not an entry of it.
+  if (!bundle || bundle === context.resource) return undefined;
+  return typeof bundle.type === 'string' ? bundle.type : undefined;
+}
+
+// ============================================================================
+// Reference Executor
+// ============================================================================
+
+export class ReferenceExecutor {
+  private referenceValidator: ReferenceValidator;
+
+  constructor() {
+    this.referenceValidator = new ReferenceValidator();
+  }
+
+  /**
+   * Validate references in a resource
+   */
+  async validate(
+    context: ReferenceValidationContext
+  ): Promise<ValidationIssue[]> {
+    try {
+      const { resource, fhirClient, fhirVersion, settings } = context;
+      const resourceType = resourceTypeOf(resource);
+
+      logger.debug(`[ReferenceExecutor] Validating references for ${resourceType}...`);
+
+      // Delegate to reference validator's internal method (returns ValidationIssue[])
+      const bundleType = enclosingBundleType(context);
+      const issues = await this.referenceValidator.validateInternal(
+        resource,
+        resourceType,
+        fhirClient,
+        fhirVersion,
+        settings,
+        context.resourceFetcher,
+        ...(bundleType !== undefined ? [{ enclosingBundleType: bundleType }] : []),
+      );
+
+      // Add contained-reference validation (#id refs must resolve within contained[])
+      // This catches the ref-1 invariant: SHALL have a contained resource if a
+      // local reference is provided.
+      const containedIssues = this.referenceValidator.validateContainedReferencesSync(resource);
+      issues.push(...containedIssues);
+
+      return issues;
+
+    } catch {
+      logger.error('[ReferenceExecutor] Validation failed');
+      return [createExecutorFailureIssue('reference', 'Reference')];
+    }
+  }
+}
+
+// ============================================================================
+// Types
+// ============================================================================
+
+export interface InvariantValidationContext {
+  resource: unknown;
+  structureDef: StructureDefinition;
+  profileUrl: string;
+  existingIssues?: ValidationIssue[];
+  forPublication?: boolean;
+}
+
+// ============================================================================
+// Invariant Executor
+// ============================================================================
+
+export class InvariantExecutor {
+  constructor(private readonly supportingResources?: SupportingResourceRegistry) {
+    // ConstraintValidator has been fundamentally relocated to ProfileExecutor
+    // to strictly categorize FHIRPath base rules to the 'profile' bucket (HAPI parity)
+  }
+
+  /**
+   * Validate invariant rules
+   * Note: Standard FHIRPath invariants are now evaluated in the profile aspect.
+   */
+  async validate(
+    context: InvariantValidationContext
+  ): Promise<ValidationIssue[]> {
+    const issues: ValidationIssue[] = [];
+
+    try {
+      const { resource, profileUrl, existingIssues = [], forPublication } = context;
+      
+      logger.debug('[InvariantExecutor] Validating invariant aspect', {
+        resourceType: resourceTypeOf(resource),
+        ...profileCanonicalMetadata(profileUrl),
+      });
+
+      // Resource-specific hand-coded constraint validators (obs-3/6/7, ait-1/2, cmp-1/2, etc.)
+      // These replace FHIRPath evaluation for well-known constraints with more specific error codes.
+      const lookupSupporting = this.supportingResources
+        ? (rt: string, url: string) => this.supportingResources!.get(rt, url)
+        : undefined;
+      const resourceIssues = resourceSpecificConstraintsValidator.validate(
+        resource,
+        existingIssues,
+        profileUrl,
+        { forPublication, lookupSupporting },
+      );
+      issues.push(...resourceIssues);
+
+      // DomainResource contained rules (dom-2/dom-3, local reference resolution)
+      // and the version-independent universal constraints.
+      issues.push(...containedResourceValidator.validate(resource));
+      // Reference syntax and ref-1 require the reference executor's enclosing context.
+      issues.push(...universalConstraintsValidator.validateElementConstraints(resource));
+
+      return issues;
+
+    } catch {
+      logger.error('[InvariantExecutor] Validation failed');
+      // Labelled like everything else this executor emits, so a failure lands
+      // in the bucket a reader is already filtering.
+      return [createExecutorFailureIssue('structural', 'Invariant')];
+    }
   }
 }

@@ -21,7 +21,7 @@ export type {
   RecordsValidatorRuntimeLease,
   RecordsValidatorSingleton,
   RecordsValidatorValidation,
-} from './validator-singleton-types.js';
+} from './public-validation-api.js';
 
 /**
  * The two `@records-fhir/validation-types` types the public surface names in
@@ -93,12 +93,12 @@ export type { FHIRPathConstraintDiagnostics } from './validators/constraint-vali
  */
 export { SnapshotGenerator } from './core/snapshot-generator.js';
 export { inferCodeBasedProfiles, matchCodeInferredProfile } from './core/code-inferred-profiles.js';
-export { shouldRunCustomRules } from './core/validation-settings-predicates.js';
+export { shouldRunCustomRules } from './core/multi-aspect-validation-session.js';
 export type { CodeInferredProfileMatch } from './core/code-inferred-profiles.js';
 export {
   CODE_INFERRED_SIGNPOST_CODE,
   createCodeInferredProfileSignpostIssue,
-} from './core/code-inferred-profile-attribution.js';
+} from './core/multi-aspect-validation-session.js';
 
 export type { RecordsValidatorConfig, ValidationContext } from './core/validator-engine.js';
 export type { StructureDefinition, ElementDefinition } from './core/structure-definition-types.js';
@@ -109,12 +109,12 @@ export {
   getTerminologyBrokerObserver,
   setTerminologyBrokerObserver,
   TerminologyRequestBroker,
-} from './validators/terminology-request-broker.js';
+} from './validators/terminology-subsumes-request.js';
 export type {
   TerminologyBrokerObservation,
   TerminologyBrokerObserver,
   TerminologyRemoteOperation,
-} from './validators/terminology-request-broker.js';
+} from './validators/terminology-subsumes-request.js';
 export {
   getTerminologyHttpTransport,
   setTerminologyHttpTransport,

@@ -1,17 +1,7 @@
-/**
- * UCUM Quantity Conversion
- * ------------------------
- *
- * Expresses a Quantity value in another commensurable UCUM unit, so two bounds
- * written on different scales (`1 g` and `500 mg`) can be ordered. `ucum-lhc`
- * builds its unit tables on first use, so the singleton stays lazy — a resource
- * whose bounds already share a unit never pays for it.
- */
-
-import { createRequire } from 'module';
-import { logger } from '../logger.js';
+import { createRequire } from 'node:module';
 import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
-import { validationFailureMetadata } from '../utils/validation-execution-failure.js';
+import { logger } from '../logger.js';
+import { validationFailureMetadata } from '../utils/sensitive-logging-metadata.js';
 
 // `ucum-lhc` ships only a CJS entry point; under ESM `require` is undefined.
 const cjsRequire = createRequire(import.meta.url);
@@ -20,8 +10,8 @@ interface UcumLhcConversionUtils {
   convertUnitTo(fromCode: string, value: number, toCode: string): unknown;
 }
 
-/** Affine, because `[degF]` → `Cel` is not a pure factor. */
-type UnitConversion = { scale: number; offset: number };
+/** Affine for linear scales (`[degF]` → `Cel`); `nonlinear` falls back to direct UCUM conversion (`B[SPL]`, `dB`, `Np`). */
+type UnitConversion = { kind: 'affine'; scale: number; offset: number } | { kind: 'nonlinear' };
 
 const conversions = new BoundedLruCache<string, UnitConversion | null>(256);
 let conversionUtils: UcumLhcConversionUtils | null | undefined;
@@ -34,7 +24,10 @@ let conversionUtils: UcumLhcConversionUtils | null | undefined;
 export function convertUcumValue(value: number, fromCode: string, toCode: string): number | null {
     if (fromCode === toCode) return value;
     const conversion = resolveConversion(fromCode, toCode);
-    return conversion ? conversion.scale * value + conversion.offset : null;
+    if (!conversion) return null;
+    return conversion.kind === 'nonlinear'
+        ? convertOnce(fromCode, value, toCode)
+        : conversion.scale * value + conversion.offset;
 }
 
 /** Test seam: the lazy singleton and its cache must not leak between cases. */
@@ -50,10 +43,22 @@ function resolveConversion(fromCode: string, toCode: string): UnitConversion | n
 
     const offset = convertOnce(fromCode, 0, toCode);
     const atOne = convertOnce(fromCode, 1, toCode);
-    const scale = offset !== null && atOne !== null ? atOne - offset : 0;
-    // A non-positive scale would invert the ordering; no UCUM unit does that,
-    // so treating it as incomparable is safer than trusting the arithmetic.
-    const conversion = offset !== null && scale > 0 ? { scale, offset } : null;
+    const atTwo = convertOnce(fromCode, 2, toCode);
+    let conversion: UnitConversion | null = null;
+    if (offset !== null && atOne !== null && atTwo !== null) {
+        const scale = atOne - offset;
+        const secondDelta = atTwo - atOne;
+        const isAffine = scale > 0 && Math.abs(secondDelta - scale) <= 1e-9 * Math.max(1, Math.abs(scale));
+        if (isAffine) {
+            conversion = { kind: 'affine', scale, offset };
+        } else if (scale > 0 && secondDelta > 0) {
+            // Monotonically increasing special/non-linear UCUM unit (e.g. B[SPL], dB, Np).
+            conversion = { kind: 'nonlinear' };
+        }
+    } else if (atOne !== null && atTwo !== null && atTwo > atOne) {
+        // Domain-restricted monotonic special unit (e.g. Pa → B[SPL] where 0 is outside log domain).
+        conversion = { kind: 'nonlinear' };
+    }
     conversions.set(key, conversion);
     return conversion;
 }

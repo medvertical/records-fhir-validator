@@ -250,7 +250,9 @@ export const HAPI_MESSAGE_ID_TO_RECORDS_CODES: Readonly<Record<string, readonly 
  * messageId itself so literal matches continue to work).
  */
 export function resolveHapiMessageIdCodes(messageId: string): string[] {
-  const mapped = HAPI_MESSAGE_ID_TO_RECORDS_CODES[messageId];
+  const mapped = Object.hasOwn(HAPI_MESSAGE_ID_TO_RECORDS_CODES, messageId)
+    ? HAPI_MESSAGE_ID_TO_RECORDS_CODES[messageId]
+    : undefined;
   if (!mapped || mapped.length === 0) return [messageId];
   return [...new Set([messageId, ...mapped])];
 }

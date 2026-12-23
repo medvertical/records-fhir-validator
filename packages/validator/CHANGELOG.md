@@ -10,6 +10,19 @@ ship together; package-only changes are noted under each release.
 
 ## [Unreleased]
 
+## [0.16.5] - 2026-12-23
+
+Ships alongside `@records-fhir/validation-types@0.6.1` (`0.16.1`–`0.16.4` were internal monorepo bumps consolidated into `0.16.5`).
+
+### Fixed
+- **Nested slice scoping for `profile` / `resolve()` / complex parent discriminators:** Reuse authoritative parent slice membership computed by `SlicingValidator` when evaluating nested sliced elements in `ProfileSlicingValidation` (`profile-slicing-validation.ts`, `profile-nested-slice-scoping.ts`, `slicing-resolved-validation.ts`), preventing nested required slices (such as extensions required only on one `profile`/`resolve()` reference slice like OncoFAIR `MedicationRequest.basedOn:element.extension`) from leaking onto sibling or unresolved parent items.
+- **Safe-regex preflight, SDC `repeat(item)` expressions, and versionless-include version checks:** Allow disjoint-delimiter linear patterns (e.g. `^[^@\s]+@[^@\s]+\.[^@\s]+$`, `^\d+\.\d+\.\d+$`) in `isSafeRegexPattern` (`safe-regex.ts`), permit standard FHIR SDC `repeat(item)` expressions in `validateQuestionnaireSdcExpressions` (`questionnaire-sdc-expressions.ts`), and fall back to the active package `CodeSystem` version when remote `$validate-code` echoes the caller's version on a versionless ValueSet include (`valueset-terminology-server-validation.ts`).
+- **Terminology resilience & circuit-breaker compatibility:** Harden terminology server capability probing, `$subsumes` and `$validate-code` request handling, and preserve circuit-breaker stub compatibility across terminology requests (`terminology-api-client-runtime.ts`, `terminology-server-capabilities-probe.ts`, `terminology-subsumes-request.ts`, `terminology-valueset-validate-code-request.ts`).
+- **Profile caching:** Persist the `StructureDefinitionLoader` package index across warm starts (`sd-loader-persistent-index.ts`, `sd-loader-package-scanner.ts`) and harden `sd-loader-load.ts` cache handling.
+
+### Changed
+- Update package metadata, keywords, and README documentation links (`medvertical.com/validator`, hosted online validator UI, and stateless `$validate` API).
+
 ## [0.16.0] - 2026-12-15
 
 ### Fixed
@@ -106,6 +119,7 @@ ship together; package-only changes are noted under each release.
 - Suppress redundant `profile-extension-validation-error` (`reason: 'extension-resolution-undetermined'`) information issues when `profile-extension-not-found` already exists for the same path and extension URL.
 - Treat display mismatches from non-imported local external CodeSystem copies (e.g., `jpfhir-terminology` LOINC `3.1.0`) inside `validateDisplayMatchesCodeSystem` as unverified without local display authority so remote terminology server confirmations reconcile alternate LOINC displays (`59261-8`, `788-0`).
 - Suppress parent/same-path `profile-slice-pattern-mismatch` diagnostics in `isRedundantParentPatternMismatchIssue` when a deeper `profile-pattern-mismatch` exists on the same element or a child element.
+- Store verified `.index.json` completeness directly on frozen `ReadPackageIndex` records (`index.complete`) in `profile-reference-package-inventory.ts` instead of an identity-keyed `WeakMap`, preventing repeated fallback directory scans when `cloneDependency` clones package-index entries across misses within dependency snapshots, batch profile metadata caches, and prepared package catalogs.
 
 ## [0.15.0] — 2026-12-09
 

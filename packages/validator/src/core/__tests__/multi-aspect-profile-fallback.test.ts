@@ -18,7 +18,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { buildMultiAspectValidateCallback } from '../multi-aspect-validate-callback';
 import type { ValidationIssue } from '@records-fhir/validation-types';
 
-vi.mock('../profile-loader-utils', () => ({
+vi.mock('../profile-loader-utils', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../profile-loader-utils')>()),
   // loadProfileOrBase: declared URL fails, base SD succeeds → usedBaseFallback=true
   loadProfileOrBase: vi.fn().mockResolvedValue({
     structureDef: { id: 'base-observation', resourceType: 'StructureDefinition' },

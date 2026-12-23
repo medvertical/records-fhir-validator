@@ -1,20 +1,11 @@
+import type { ValidationIssue } from '@records-fhir/validation-types';
 import { BoundedLruCache } from '../../cache/bounded-lru-cache.js';
 import { getMaxConcurrentRemoteTerminologyRequests } from '../terminology-api-remote-policy.js';
-import { getTerminologyHttpTransport } from '../terminology-http-transport.js';
-import { runSingleFlight } from '../terminology-pending-requests.js';
-import {
-  sharedTerminologyRequestBroker,
-  type TerminologyRemoteOperation,
-} from '../terminology-request-broker.js';
-import {
-  clearPersistentTerminologyOperationCache,
-  readPersistentTerminologyEntry,
-  writePersistentTerminologyEntry,
-  type TerminologyCacheNamespace,
-} from '../terminology-operation-cache-store.js';
-import { getTerminologyServerScope } from '../terminology-server-scope.js';
-import { canDelegateCodeValidation } from '../valueset-delegation-policy.js';
-import { resolveTerminologyServerForSystem } from '../valueset-server-routing.js';
+import { getTerminologyHttpErrorResponse, getTerminologyHttpTransport } from '../terminology-http-transport.js';
+import { clearPersistentTerminologyOperationCache, readPersistentTerminologyEntry, writePersistentTerminologyEntry, type TerminologyCacheNamespace } from '../terminology-operation-cache.js';
+import { getTerminologyServerScope } from '../terminology-server-capabilities-probe.js';
+import { runSingleFlight, sharedTerminologyRequestBroker, type TerminologyRemoteOperation } from '../terminology-subsumes-request.js';
+import { canDelegateCodeValidation, resolveTerminologyServerForSystem } from '../terminology-valueset-validate-code-request.js';
 import type { TerminologyApiAuthConfig, TerminologyResolutionConfig } from '../valueset-types.js';
 
 export const LOINC_SYSTEM = 'http://loinc.org';
@@ -184,13 +175,16 @@ export class TxKnowledgeLookupClient {
         return persistedRecheck;
       }
       const maxConcurrency = getMaxConcurrentRemoteTerminologyRequests(config!);
-      const params = await sharedTerminologyRequestBroker.run(
+      const fetched = await sharedTerminologyRequestBroker.run(
         scope,
         operation,
         maxConcurrency,
         () => fetchFhirParameters(buildUrl(target.url), target.auth, target.timeoutMs),
       );
-      const parsed = parse(params);
+      if (fetched.status === 'transient-error') {
+        return null as T;
+      }
+      const parsed = parse(fetched.params);
       cache.set(key, parsed);
       if (parsed !== null) writePersistentTerminologyEntry(namespace, key, parsed);
       return parsed;
@@ -216,11 +210,15 @@ function resolveTarget(
   };
 }
 
+type FetchParametersResult =
+  | { status: 'ok'; params: FhirParameters | null }
+  | { status: 'transient-error' };
+
 async function fetchFhirParameters(
   url: string,
   auth: TerminologyApiAuthConfig | undefined,
   timeoutMs: number,
-): Promise<FhirParameters | null> {
+): Promise<FetchParametersResult> {
   try {
     const headers: Record<string, string> = { Accept: 'application/fhir+json, application/json' };
     applyAuthHeader(headers, auth);
@@ -230,9 +228,24 @@ async function fetchFhirParameters(
       validateStatus: status => status >= 200 && status < 300,
     });
     const data = response.data;
-    return data && data.resourceType === 'Parameters' ? data : null;
-  } catch {
-    return null;
+    return { status: 'ok', params: data && data.resourceType === 'Parameters' ? data : null };
+  } catch (error) {
+    const httpError = getTerminologyHttpErrorResponse(error);
+    const status = httpError?.status;
+    // Only cache deterministic client-side "not found / invalid code" responses;
+    // never permanently negative-cache network errors, timeouts, 401/403/408/429, or 5xx outages.
+    if (
+      typeof status === 'number'
+      && status >= 400
+      && status < 500
+      && status !== 401
+      && status !== 403
+      && status !== 408
+      && status !== 429
+    ) {
+      return { status: 'ok', params: null };
+    }
+    return { status: 'transient-error' };
   }
 }
 
@@ -319,4 +332,126 @@ function collectProperties(list: FhirParameter[]): Map<string, string[]> {
     else map.set(propCode, [val]);
   }
   return map;
+}
+
+type FhirRecord = Record<string, unknown>;
+
+const SNOMED_KNOWN_ABSENT_CONTEXTS = new Set([
+  '410516002', // Known absent
+  '410594000', // Definitely NOT present
+  '1381510001', // Known absent (recent SNOMED edition)
+]);
+
+interface NegationClassification {
+  kind: 'absent' | 'no-info';
+  code: string;
+  display?: string;
+}
+
+export async function validateNegationClinicalRules(
+  resource: FhirRecord,
+  lookup: TxKnowledgeLookupClient,
+  config: TerminologyResolutionConfig | undefined,
+  fhirVersion: FhirRelease,
+): Promise<ValidationIssue[]> {
+  const resourceType = typeof resource.resourceType === 'string' ? resource.resourceType : '';
+  if (resourceType !== 'AllergyIntolerance' && resourceType !== 'Condition') return [];
+
+  const codings = extractCodings(resource.code);
+  if (codings.length === 0) return [];
+
+  const isRefuted = hasVerificationCode(resource.verificationStatus, 'refuted');
+  const hasReaction = resourceType === 'AllergyIntolerance'
+    && Array.isArray(resource.reaction) && resource.reaction.length > 0;
+  if (!isRefuted && !hasReaction) return [];
+
+  const issues: ValidationIssue[] = [];
+  for (const coding of codings) {
+    const classification = await classifyNegationCoding(coding, lookup, config, fhirVersion);
+    if (!classification) continue;
+    const label = classification.display
+      ? `${classification.code} ('${classification.display}')`
+      : classification.code;
+
+    if (isRefuted) {
+      issues.push({
+        severity: 'warning',
+        code: 'tx-knowledge-negation-refuted',
+        path: `${resourceType}.code`,
+        message: classification.kind === 'no-info'
+          ? `The code ${label} says there is no information, so there is nothing to refute`
+          : `The code ${label} says the patient doesn't have something, and it is refuted: this is understood as refuting the negative - that the patient does have it`,
+        aspect: 'terminology',
+      });
+    }
+
+    if (hasReaction) {
+      issues.push({
+        severity: 'warning',
+        code: 'tx-knowledge-negation-reaction',
+        path: 'AllergyIntolerance.reaction[0]',
+        message: classification.kind === 'no-info'
+          ? `The code ${label} says there is no information about allergies or intolerances, but there is a reaction`
+          : `The code ${label} says the patient doesn't have an allergy or intolerance, but there is a reaction`,
+        aspect: 'terminology',
+      });
+    }
+  }
+  return issues;
+}
+
+async function classifyNegationCoding(
+  coding: { system?: string; code: string; display?: string },
+  lookup: TxKnowledgeLookupClient,
+  config: TerminologyResolutionConfig | undefined,
+  fhirVersion: FhirRelease,
+): Promise<NegationClassification | null> {
+  if (coding.system === IPS_ABSENT_UNKNOWN_SYSTEM) {
+    if (coding.code.startsWith('no-known-')) {
+      return { kind: 'absent', code: coding.code, display: coding.display };
+    }
+    if (coding.code.startsWith('no-') && coding.code.endsWith('-info')) {
+      return { kind: 'no-info', code: coding.code, display: coding.display };
+    }
+    return null;
+  }
+
+  if (coding.system === SNOMED_SYSTEM) {
+    const info = await lookup.lookupSnomed(coding.code, config, fhirVersion);
+    if (!info) return null;
+    const display = info.display ?? coding.display;
+    if (info.findingContext && SNOMED_KNOWN_ABSENT_CONTEXTS.has(info.findingContext)) {
+      return { kind: 'absent', code: coding.code, display };
+    }
+    if (info.inactive && display && /^no (?:known|current)\b/i.test(display)) {
+      return { kind: 'absent', code: coding.code, display };
+    }
+  }
+  return null;
+}
+
+function hasVerificationCode(verificationStatus: unknown, targetCode: string): boolean {
+  return extractCodings(verificationStatus).some(c => c.code === targetCode);
+}
+
+function extractCodings(cc: unknown): Array<{ system?: string; code: string; display?: string }> {
+  const rec = toRecord(cc);
+  const list = Array.isArray(rec?.coding) ? rec.coding : [];
+  const out: Array<{ system?: string; code: string; display?: string }> = [];
+  for (const raw of list) {
+    const c = toRecord(raw);
+    if (typeof c?.code === 'string' && c.code.length > 0) {
+      out.push({
+        system: typeof c.system === 'string' ? c.system : undefined,
+        code: c.code,
+        display: typeof c.display === 'string' ? c.display : undefined,
+      });
+    }
+  }
+  return out;
+}
+
+function toRecord(value: unknown): FhirRecord | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as FhirRecord : undefined;
 }

@@ -1,5 +1,142 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { types } from 'node:util';
+import { currentPreparedPackageBasis } from './core/package-catalog-preparation.js';
+import { copyPreparedProfileDependency, definitionContentHash, profileDefinitionMetadataKey } from './core/prepared-profile-definitions.js';
+import type { StructureDefinition } from './core/structure-definition-types.js';
+import { copyProfilePackageProvenance } from './package/canonical-pin-context.js';
+import type { PackageManifestCandidate } from './package/canonical-pin-manifest-candidates.js';
+
+/** Only share captured copies with identical content and profile package authority. */
+export function capturedProfileContentKey(value: unknown, operation: string): string | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  if ('resourceType' in value && value.resourceType === 'StructureDefinition') {
+    const key = profileDefinitionMetadataKey(value as StructureDefinition);
+    return key && `definition:${key}`;
+  }
+  if (operation === 'profile-reference-installed-manifests' || operation === 'profile-reference-package-index'
+    || operation === 'profile-reference-fallback-inventory' || operation === 'profile-reference-example-directory') {
+    const key = definitionContentHash(value);
+    return key && `${operation}:${key}`;
+  }
+  return undefined;
+}
+
+/** Keep immutable profile ownership and mutable caller isolation behind one copy boundary. */
+export function cloneDependency<T>(kind: 'profile' | 'terminology', value: T, operation?: string): T {
+  const basis = kind === 'profile' ? currentPreparedPackageBasis() : undefined;
+  if (basis) {
+    const prepared = copyPreparedProfileDependency(value, basis);
+    if (prepared !== undefined) return prepared;
+    if (operation === 'profile-reference-fallback-definition'
+      && value && typeof value === 'object' && 'status' in value && value.status === 'found' && 'profile' in value) {
+      const copiedProfile = copyPreparedProfileDependency(value.profile, basis);
+      if (copiedProfile !== undefined) return { ...value, profile: copiedProfile } as T;
+    }
+  }
+  if (kind === 'profile' && operation === 'profile-reference-installed-manifests' && Array.isArray(value)) {
+    // These reader-owned records contain only shallow metadata; copying each nested field retains caller isolation.
+    return (value as PackageManifestCandidate[]).map(candidate => 'dependencies' in candidate
+      ? { ...candidate, ref: { ...candidate.ref }, fhirVersions: [...candidate.fhirVersions],
+        dependencies: candidate.dependencies.map(dependency => ({ ...dependency })) }
+      : { ...candidate, ref: { ...candidate.ref } }) as T;
+  }
+  if (kind === 'profile' && operation === 'profile-reference-package-index'
+    && value && typeof value === 'object' && 'status' in value && value.status === 'read'
+    && 'files' in value && Array.isArray(value.files)) {
+    return { ...value, files: value.files.map((file: object) => ({ ...file })) } as T;
+  }
+  if (kind === 'profile' && operation === 'profile-reference-fallback-inventory'
+    && value && typeof value === 'object' && 'status' in value && value.status === 'read'
+    && 'profiles' in value && Array.isArray(value.profiles)) {
+    return {
+      ...value,
+      profiles: value.profiles.map((entry: { sd: object; filename: string; sha256: string }) => ({
+        ...entry,
+        sd: { ...entry.sd },
+      })),
+    } as T;
+  }
+  const detached = cloneMutableValue(value, 0);
+  if (kind === 'profile') copyProfilePackageProvenance(value, detached);
+  return detached;
+}
+
+const MAX_PLAIN_CLONE_DEPTH = 64;
+
+function cloneMutableValue<T>(value: T, depth: number): T {
+  if (value === null || typeof value !== 'object') return value;
+  if (depth >= MAX_PLAIN_CLONE_DEPTH) return structuredClone(value);
+  if (Array.isArray(value)) {
+    const out = new Array<unknown>(value.length);
+    for (let i = 0; i < value.length; i++) {
+      out[i] = cloneMutableValue(value[i], depth + 1);
+    }
+    return out as unknown as T;
+  }
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return structuredClone(value);
+  const record = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(record)) {
+    const cloned = cloneMutableValue(record[key], depth + 1);
+    if (key === '__proto__') Object.defineProperty(out, key, { value: cloned, enumerable: true, configurable: true, writable: true });
+    else out[key] = cloned;
+  }
+  return out as T;
+}
+
+const MAX_IMMUTABLE_INSPECT_NODES = 250_000;
+const MAX_IMMUTABLE_INSPECT_DEPTH = 128;
+
+export function isDeeplyFrozenPlainJson(root: object): boolean {
+  if (!Object.isFrozen(root) || types.isProxy(root)) return false;
+  const seen = new Set<object>();
+  const pending: Array<{ value: unknown; depth: number }> = [{ value: root, depth: 0 }];
+  let nodes = 0;
+  while (pending.length) {
+    const { value, depth } = pending.pop()!;
+    if (value === null || value === undefined) continue;
+    const type = typeof value;
+    if (type === 'string' || type === 'boolean') continue;
+    if (type === 'number') {
+      if (!Number.isFinite(value)) return false;
+      continue;
+    }
+    if (type !== 'object') return false;
+    const obj = value as object;
+    if (seen.has(obj)) return false;
+    if (types.isProxy(obj) || !Object.isFrozen(obj) || depth > MAX_IMMUTABLE_INSPECT_DEPTH) return false;
+    const prototype: unknown = Object.getPrototypeOf(obj);
+    const isArray = Array.isArray(obj);
+    if (isArray ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null) return false;
+    seen.add(obj);
+    if (++nodes > MAX_IMMUTABLE_INSPECT_NODES) return false;
+    for (const key of Reflect.ownKeys(obj)) {
+      if (typeof key !== 'string' || key === 'toJSON') return false;
+      const descriptor = Object.getOwnPropertyDescriptor(obj, key);
+      if (!descriptor || !('value' in descriptor) || (!descriptor.enumerable && !(isArray && key === 'length'))) {
+        return false;
+      }
+      if (isArray && key === 'length') continue;
+      pending.push({ value: descriptor.value, depth: depth + 1 });
+    }
+  }
+  return true;
+}
+
+export function cloneCacheHitValue<T>(value: T, isImmutable: (obj: object) => boolean): T {
+  if (value === null || typeof value !== 'object') return value;
+  if (isImmutable(value)) return value;
+  if (Object.getPrototypeOf(value) === Set.prototype) {
+    const set = value as unknown as Set<unknown>;
+    for (const item of set) {
+      if (item !== null && typeof item === 'object') return structuredClone(value);
+    }
+    return new Set(set) as unknown as T;
+  }
+  return cloneDependency('terminology', value);
+}
 
 const compareKeys = new Intl.Collator().compare;
 const provenDeeplyFrozen = new WeakSet<object>();
@@ -345,4 +482,120 @@ function encodeCanonicalValue(
   } finally {
     if (addedToSeen) childSeen!.delete(obj);
   }
+}
+
+interface BatchMetadataEntry {
+  value: Promise<unknown>;
+  bytes: number;
+}
+
+export interface BatchMetadataCache {
+  entries: Map<string, BatchMetadataEntry>;
+  scopes: WeakMap<object, number>;
+  nextScope: number;
+  bytes: number;
+}
+
+const batchMetadataCache = new AsyncLocalStorage<BatchMetadataCache>();
+
+export const isBatchProfileMetadataCacheActive = () => batchMetadataCache.getStore() !== undefined;
+export const getBatchMetadataCache = (): BatchMetadataCache | undefined => batchMetadataCache.getStore();
+
+export function withBatchProfileMetadataCache<T>(operation: () => Promise<T>): Promise<T> {
+  return batchMetadataCache.run(newBatchMetadataCache(), operation);
+}
+
+export function newBatchMetadataCache(): BatchMetadataCache {
+  return { entries: new Map(), scopes: new WeakMap(), nextScope: 0, bytes: 0 };
+}
+
+/** The caller admits an immutable basis; selected definition bytes still pass their normal checks. */
+export class ImmutableProfileMetadataScope {
+  private owner: object | undefined;
+  private metadata: BatchMetadataCache | undefined;
+
+  run<T>(owner: object, operation: () => Promise<T>): Promise<T> {
+    if (this.owner !== owner || !this.metadata) {
+      this.owner = owner;
+      this.metadata = newBatchMetadataCache();
+    }
+    const metadata = this.metadata;
+    return batchMetadataCache.run(metadata, operation).catch((error: unknown) => {
+      if (this.metadata === metadata) this.clear();
+      throw error;
+    });
+  }
+
+  clear(): void {
+    this.owner = undefined;
+    this.metadata = undefined;
+  }
+}
+
+export function usablePreparedMetadata(value: unknown): boolean {
+  if (value == null) return false;
+  if (Array.isArray(value)) return value.every(usablePreparedMetadata);
+  return typeof value !== 'object'
+    || (!('unavailableCause' in value) && (!('status' in value) || value.status !== 'unavailable'));
+}
+
+const MAX_BATCH_METADATA_BYTES = 16 * 1024 * 1024;
+const MAX_BATCH_METADATA_ENTRIES = 128;
+
+export async function readBatchMetadata<T>(
+  cache: BatchMetadataCache,
+  operation: string,
+  arguments_: unknown,
+  resolve: () => Promise<T>,
+  reuseScope?: object,
+  currentScope?: () => object,
+  detachForCaller = true,
+): Promise<T> {
+  const lookupIdentity = hashDependencyEncoding(serializeDependency([operation, arguments_]));
+  let scopeId = reuseScope && cache.scopes.get(reuseScope);
+  if (reuseScope && scopeId === undefined) {
+    scopeId = cache.nextScope++;
+    cache.scopes.set(reuseScope, scopeId);
+  }
+  const key = reuseScope ? `${lookupIdentity}:${scopeId}` : lookupIdentity;
+  let entry = cache.entries.get(key);
+  if (!entry) {
+    const pending: BatchMetadataEntry = { value: Promise.resolve(undefined), bytes: 0 };
+    pending.value = resolve().then(value => {
+      const detached = cloneDependency('profile', value, operation);
+      if (detached && typeof detached === 'object' && 'status' in detached && detached.status === 'unavailable') {
+        if (cache.entries.get(key) === pending) cache.entries.delete(key);
+        return detached;
+      }
+      if (currentScope && currentScope() !== reuseScope) {
+        if (cache.entries.get(key) === pending) cache.entries.delete(key);
+        return detached;
+      }
+      if (cache.entries.get(key) !== pending) {
+        return detached;
+      }
+      const bytes = serializedDependencyBytes(detached);
+      if (bytes > MAX_BATCH_METADATA_BYTES) {
+        cache.entries.delete(key);
+        return detached;
+      }
+      pending.bytes = bytes;
+      cache.bytes += bytes;
+      while (cache.bytes > MAX_BATCH_METADATA_BYTES || cache.entries.size > MAX_BATCH_METADATA_ENTRIES) {
+        const oldest = cache.entries.keys().next().value;
+        if (oldest === undefined) break;
+        const discarded = cache.entries.get(oldest)!;
+        cache.entries.delete(oldest);
+        cache.bytes -= discarded.bytes;
+      }
+      return detached;
+    }, error => { if (cache.entries.get(key) === pending) cache.entries.delete(key); throw error; });
+    cache.entries.set(key, pending);
+    entry = pending;
+  } else {
+    cache.entries.delete(key);
+    cache.entries.set(key, entry);
+  }
+  const value = await entry.value as T;
+  return detachForCaller ? cloneDependency('profile', value, operation) : value;
 }

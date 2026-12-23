@@ -1,42 +1,146 @@
-/**
- * FHIR Type Mapper Utility
- * 
- * Handles type system equivalence between:
- * - FHIR primitive types (string, integer, boolean, etc.)
- * - FHIRPath type system URLs (http://hl7.org/fhirpath/System.String, etc.)
- * - Custom type URLs
- * 
- * Key Responsibilities:
- * - Normalize type codes from different type systems
- * - Check type equivalence across systems
- * - Map FHIRPath type URLs to FHIR primitives
- * 
- * Example Usage:
- * ```typescript
- * // Check if types are equivalent
- * areTypesEquivalent('string', 'http://hl7.org/fhirpath/System.String') // true
- * areTypesEquivalent('id', 'http://hl7.org/fhirpath/System.String') // true
- * areTypesEquivalent('integer', 'http://hl7.org/fhirpath/System.Integer') // true
- * ```
- */
+import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
+import { CircuitBreaker, type CircuitBreakerConfig, type CircuitBreakerStats } from './circuit-breaker-core.js';
 
-import {
-  fhirPathToAllFhirPrimitives,
-  fhirPathToFhirPrimitive,
-  fhirToFhirPathType,
-  getTypeCategory,
-  isFhirPathTypeUrl,
-  isFhirPrimitive,
-} from './fhir-type-mapping-core.js';
+const FHIRPATH_TYPE_SYSTEM = 'http://hl7.org/fhirpath/System.';
 
-export {
-  fhirPathToAllFhirPrimitives,
-  fhirPathToFhirPrimitive,
-  fhirToFhirPathType,
-  getTypeCategory,
-  isFhirPathTypeUrl,
-  isFhirPrimitive,
-} from './fhir-type-mapping-core.js';
+const FHIRPATH_TO_FHIR_MAP: Record<string, string[]> = {
+  'http://hl7.org/fhirpath/System.String': [
+    'string', 'id', 'code', 'uri', 'url', 'canonical',
+    'oid', 'uuid', 'markdown', 'xhtml'
+  ],
+  'http://hl7.org/fhirpath/System.Integer': [
+    'integer', 'unsignedInt', 'positiveInt'
+  ],
+  'http://hl7.org/fhirpath/System.Decimal': [
+    'decimal'
+  ],
+  'http://hl7.org/fhirpath/System.Boolean': [
+    'boolean'
+  ],
+  'http://hl7.org/fhirpath/System.DateTime': [
+    'dateTime', 'instant'
+  ],
+  'http://hl7.org/fhirpath/System.Date': [
+    'date'
+  ],
+  'http://hl7.org/fhirpath/System.Time': [
+    'time'
+  ]
+};
+
+const FHIR_PRIMITIVES = new Set([
+  'string', 'id', 'code', 'uri', 'url', 'canonical', 'oid', 'uuid', 'markdown', 'xhtml',
+  'integer', 'unsignedInt', 'positiveInt', 'decimal',
+  'boolean',
+  'date', 'dateTime', 'instant', 'time',
+  'base64Binary'
+]);
+
+const TYPE_CATEGORIES: Record<string, string> = {
+  'string': 'string',
+  'id': 'string',
+  'code': 'string',
+  'uri': 'string',
+  'url': 'string',
+  'canonical': 'string',
+  'oid': 'string',
+  'uuid': 'string',
+  'markdown': 'string',
+  'xhtml': 'string',
+  'integer': 'integer',
+  'unsignedInt': 'integer',
+  'positiveInt': 'integer',
+  'decimal': 'decimal',
+  'boolean': 'boolean',
+  'dateTime': 'dateTime',
+  'instant': 'dateTime',
+  'date': 'date',
+  'time': 'time',
+  'base64Binary': 'binary'
+};
+
+export function isFhirPrimitive(typeCode: string): boolean {
+  return FHIR_PRIMITIVES.has(typeCode);
+}
+
+export function isFhirPathTypeUrl(typeCode: string): boolean {
+  return typeCode.startsWith(FHIRPATH_TYPE_SYSTEM);
+}
+
+export function fhirPathToFhirPrimitive(fhirPathUrl: string): string | null {
+  const primitives = Object.hasOwn(FHIRPATH_TO_FHIR_MAP, fhirPathUrl)
+    ? FHIRPATH_TO_FHIR_MAP[fhirPathUrl]
+    : undefined;
+  return primitives ? primitives[0] : null;
+}
+
+export function fhirPathToAllFhirPrimitives(fhirPathUrl: string): string[] {
+  return Object.hasOwn(FHIRPATH_TO_FHIR_MAP, fhirPathUrl)
+    ? FHIRPATH_TO_FHIR_MAP[fhirPathUrl]
+    : [];
+}
+
+export function getTypeCategory(typeCode: string): string {
+  return Object.hasOwn(TYPE_CATEGORIES, typeCode)
+    ? TYPE_CATEGORIES[typeCode]
+    : typeCode;
+}
+
+export function fhirToFhirPathType(fhirType: string): string | null {
+  for (const [fhirPathUrl, fhirPrimitives] of Object.entries(FHIRPATH_TO_FHIR_MAP)) {
+    if (fhirPrimitives.includes(fhirType)) {
+      return fhirPathUrl;
+    }
+  }
+
+  return null;
+}
+
+export class CircuitBreakerManager {
+  private readonly breakers: BoundedLruCache<string, CircuitBreaker>;
+  private defaultConfig: CircuitBreakerConfig;
+
+  constructor(config?: Partial<CircuitBreakerConfig>, maxServers: number = 2_000) {
+    this.breakers = new BoundedLruCache(maxServers);
+    this.defaultConfig = {
+      failureThreshold: config?.failureThreshold ?? 5,
+      resetTimeout: config?.resetTimeout ?? 60000,
+      halfOpenTimeout: config?.halfOpenTimeout ?? 30000,
+      successThreshold: config?.successThreshold ?? 2,
+    };
+  }
+
+  get size(): number {
+    return this.breakers.size;
+  }
+
+  getBreaker(serverId: string): CircuitBreaker {
+    const existing = this.breakers.get(serverId);
+    if (existing) return existing;
+    const breaker = new CircuitBreaker(serverId, this.defaultConfig);
+    this.breakers.set(serverId, breaker);
+    return breaker;
+  }
+
+  getAllStats(): CircuitBreakerStats[] {
+    return Array.from(this.breakers.keys())
+      .map(key => this.breakers.get(key))
+      .filter((breaker): breaker is CircuitBreaker => breaker !== undefined)
+      .map(breaker => breaker.getStats());
+  }
+
+  resetAll(): void {
+    for (const key of Array.from(this.breakers.keys())) this.breakers.get(key)?.reset();
+  }
+}
+
+export function getCircuitBreakerManager(config?: Partial<CircuitBreakerConfig>): CircuitBreakerManager {
+  return new CircuitBreakerManager(config);
+}
+
+export function resetCircuitBreakerManager(): void {
+  // Compatibility no-op: manager instances are caller-owned.
+}
 
 // ============================================================================
 // Type Normalization Functions
@@ -281,3 +385,17 @@ export function getTypeInfo(typeCode: string): {
       : undefined
   };
 }
+
+/**
+ * Circuit Breaker for Terminology Server Resilience
+ *
+ * Public facade for the circuit breaker core, manager, and shared types.
+ */
+
+export { CircuitBreaker } from './circuit-breaker-core.js';
+export type {
+  CircuitBreakerConfig,
+  CircuitBreakerState,
+  CircuitBreakerStats,
+  CircuitState,
+} from './circuit-breaker-core.js';

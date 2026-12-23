@@ -1,9 +1,9 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
-import { createValidationIssue } from '../issues/index.js';
-import type { ElementDefinition, ElementType, StructureDefinition } from '../core/structure-definition-types.js';
 import type { StructureDefinitionLoader } from '../core/structure-definition-loader.js';
-import { copyProfilePackageProvenance } from '../package/canonical-pin-provenance.js';
-import { isUnrestrictedCanonical, resolveContainedStructureDefinition } from './reference-target-type-resolution.js';
+import type { ElementDefinition, ElementType, StructureDefinition } from '../core/structure-definition-types.js';
+import { createValidationIssue } from '../issues/index.js';
+import { copyProfilePackageProvenance } from '../package/canonical-pin-context.js';
+import { isUnrestrictedCanonical, resolveContainedStructureDefinition } from './extension-value-profile-validation.js';
 
 export { resolveContainedStructureDefinition };
 

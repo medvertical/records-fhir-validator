@@ -1,12 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { handleSlicingValidationFailure } from './slicing-validator';
 
 const logs = vi.hoisted(() => ({
   error: vi.fn(),
 }));
 
 vi.mock('../logger', () => ({ logger: logs }));
-
-import { handleSlicingValidationFailure } from './slicing-validation-failure';
 
 describe('slicing validation failure policy', () => {
   afterEach(() => vi.clearAllMocks());

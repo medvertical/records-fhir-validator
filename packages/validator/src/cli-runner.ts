@@ -1,35 +1,20 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { extname, resolve } from 'node:path';
-import {
-  prepareCliExecutionContext,
-  resolveCliExecutionContext,
-  resolveRunnerValidator,
-} from './cli-pack-executor.js';
-import { shouldIncludeFile, walkFhirInput } from './cli-file-matching.js';
-import { streamFhirNdjsonFile, type FhirResourceLike } from './cli-ndjson-stream.js';
-import {
-  validateResourceRecord,
-  type CliRecordExecutionContext,
-  type CliValidateRequest,
-} from './cli-record-validator.js';
-import type {
-  CliOptions,
-  CliRunResult,
-  FileResult,
-  SingleFileOutcome,
-} from './cli-types.js';
-import { runValidationInWorkerPool } from './cli-worker-pool.js';
+import { prepareCliExecutionContext, resolveCliExecutionContext, resolveRunnerValidator, shouldIncludeFile, walkFhirInput } from './cli-args.js';
+import { streamFhirNdjsonFile, validateResourceRecord, type CliRecordExecutionContext, type CliValidateRequest, type FhirResourceLike } from './cli-config-loaders.js';
+import { runValidationInWorkerPool, type CliOptions, type CliRunResult, type FileResult, type SingleFileOutcome } from './cli-worker-pool.js';
 import { buildJsonSourceMap } from './core/json-source-map.js';
 import type { recordsValidator } from './index.js';
+import type { FhirInputDiagnostic } from './input/fhir-xml-schema-cursor.js';
 import { parseFhirXml } from './input/index.js';
-import { parseJsonWithNumberSources } from './input/fhir-json-input.js';
-import type { FhirInputDiagnostic } from './input/fhir-input-types.js';
-import type { IssueSourceMap } from './input/issue-source-location.js';
+import { checkStructureLimits, parseJsonWithNumberSources, type IssueSourceMap } from './input/issue-source-location.js';
 import { withBatchProfileMetadataCache } from './validation-dependency-snapshot.js';
 import { probeAndApplyServerCapabilities } from './validators/terminology-server-capabilities-probe.js';
 
-export type { CliRunResult } from './cli-types.js';
+export type { CliRunResult } from './cli-worker-pool.js';
 export { prepareCliExecutionContext, resolveCliExecutionContext };
+
+const MAX_CLI_INPUT_BYTES = 20 * 1024 * 1024;
 
 function isFhirResource(value: unknown): value is FhirResourceLike {
   return typeof value === 'object'
@@ -206,6 +191,10 @@ export async function validateSingleFile(
   const inputDiagnostics: FhirInputDiagnostic[] = [];
   let parsed: { resources: FhirResourceLike[]; sourceMap?: IssueSourceMap };
   try {
+    const fileStats = statSync(file);
+    if (fileStats.size > MAX_CLI_INPUT_BYTES) {
+      throw new Error(`FHIR input exceeded ${MAX_CLI_INPUT_BYTES} byte limit`);
+    }
     parsed = parseNonNdjsonResources(
       file,
       readFileSync(file, 'utf8'),
@@ -314,11 +303,21 @@ function parseNonNdjsonResources(
     if (parsed.diagnostics?.length && diagnostics) diagnostics.push(...parsed.diagnostics);
     return { resources: requireFhirResources(parsed.resources, 'XML'), sourceMap: parsed.sourceMap };
   }
+  if (Buffer.byteLength(source, 'utf8') > MAX_CLI_INPUT_BYTES) {
+    throw new Error(`FHIR input exceeded ${MAX_CLI_INPUT_BYTES} byte limit`);
+  }
   const normalizedSource = source.replace(/^\uFEFF/, '');
-  const parsed = parseJsonWithNumberSources(normalizedSource);
+  let parsed: unknown;
+  try {
+    parsed = parseJsonWithNumberSources(normalizedSource);
+  } catch {
+    // V8 SyntaxError messages quote raw clinical JSON slices; never surface them.
+    throw new Error('Invalid JSON syntax in FHIR input');
+  }
   if (!isFhirResource(parsed)) {
     throw new Error('FHIR JSON input must contain an object with resourceType');
   }
+  checkStructureLimits(parsed, {});
   return { resources: [parsed], sourceMap: buildJsonSourceMap(normalizedSource) };
 }
 

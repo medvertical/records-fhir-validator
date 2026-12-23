@@ -1,43 +1,77 @@
-import { resolveLocalTerminologyAuthority, type CodeSystemLookup } from './local-terminology-authority-selection.js';
-import { providerLookupKey, scopedProviderSnapshot, type LocalTerminologyAuthority } from './built-in-terminology-provider.js';
-import { captureValidationDependency } from '../validation-dependency-snapshot.js';
-/**
- * ValueSet Package Loader
- * 
- * Loads ValueSet and CodeSystem resources from local FHIR packages.
- * Extracted from valueset-validator.ts for modularity.
- */
-import type {
-    ValueSet,
-    CodeSystem,
-} from './valueset-types.js';
-import { ValueSetCache } from './valueset-cache.js';
 import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
 import { logger } from '../logger.js';
 import type { ProfileSourceContext } from '../persistence/index.js';
-import { extractCodesFromCodeSystem } from './valueset-concept-utils.js';
-import {
-    type FhirVersion,
-    preferredMajorFor,
-    versionedCacheKey,
-} from './valueset-package-utils.js';
+import { captureValidationDependency } from '../validation-dependency-snapshot.js';
+import { providerLookupKey, resolveLocalTerminologyAuthority, scopedProviderSnapshot, type CodeSystemLookup, type LocalTerminologyAuthority } from './built-in-terminology-provider.js';
+import { normalizeKnownCodeSystemCanonical } from './code-system-validation-evidence.js';
+import { isCodeSystemForRequestedRelease, majorFhirVersion } from './terminology-api-client.js';
+import { ValueSetCache } from './valueset-cache.js';
+import { collectCodesFromValueSet, collectComposeSystems, collectIncludeConceptFilters, collectUnenumerableSystemIncludes, extractCodesFromCodeSystem, withParentValueSet, withValueSetClosurePin, type ValueSetConceptFilter } from './valueset-package-expansion.js';
 import { ValueSetPackageResourceAccess } from './valueset-package-resource-access.js';
-import {
-    collectCodesFromValueSet,
-    collectIncludeConceptFilters,
-    collectComposeSystems,
-    collectUnenumerableSystemIncludes,
-    type ValueSetConceptFilter,
-} from './valueset-package-expansion.js';
-import { normalizeKnownCodeSystemCanonical } from './code-system-canonical-aliases.js';
-import { isCodeSystemForRequestedRelease, majorFhirVersion } from './valueset-code-system-rules.js';
-import { withParentValueSet, withValueSetClosurePin } from './valueset-package-closure-pin.js';
-import { hasIncompleteComposeOrExpansion } from './valueset-incomplete-expansion.js';
+import { preferredMajorFor, versionedCacheKey, type CodeSystem, type FhirVersion, type ValueSet } from './valueset-types.js';
+
+const MAX_INCOMPLETE_CHECK_DEPTH = 20;
+
+export interface IncompleteExpansionCheckOptions {
+    valueSet: ValueSet | null | undefined;
+    fhirVersion?: FhirVersion;
+    loadValueSetResource: (valueSetUrl: string, fhirVersion?: FhirVersion) => Promise<ValueSet | null>;
+    countAssembledCodes: (valueSet: ValueSet) => Promise<number>;
+}
+
+function valueSetVisitKey(valueSet: ValueSet): string | null {
+    if (!valueSet.url) return null;
+    return valueSet.version ? `${valueSet.url}|${valueSet.version}` : valueSet.url;
+}
+
+/**
+ * Determine whether a ValueSet's local expansion or compose imports are
+ * incomplete, either because a stored expansion declares more codes than local
+ * assembly produced or because an unexpanded compose imports an unavailable or
+ * incomplete ValueSet.
+ */
+export async function hasIncompleteComposeOrExpansion(
+    options: IncompleteExpansionCheckOptions,
+): Promise<boolean> {
+    const visited = new Set<string>();
+
+    const inspect = async (valueSet: ValueSet | null | undefined, depth: number): Promise<boolean> => {
+        if (!valueSet || depth > MAX_INCOMPLETE_CHECK_DEPTH) return false;
+        const key = valueSetVisitKey(valueSet);
+        if (key) {
+            if (visited.has(key)) return false;
+            visited.add(key);
+        }
+
+        const total = valueSet.expansion?.total;
+        if (typeof total === 'number') {
+            const assembled = await options.countAssembledCodes(valueSet);
+            if (assembled < total) return true;
+        }
+
+        const hasStoredContains = Array.isArray(valueSet.expansion?.contains) && valueSet.expansion.contains.length > 0;
+        for (const include of valueSet.compose?.include ?? []) {
+            for (const nestedRef of include.valueSet ?? []) {
+                const nested = await withParentValueSet(valueSet, () =>
+                    options.loadValueSetResource(nestedRef, options.fhirVersion),
+                );
+                if (!nested) {
+                    if (!hasStoredContains) return true;
+                    continue;
+                }
+                if (await inspect(nested, depth + 1)) return true;
+            }
+        }
+        return false;
+    };
+
+    return inspect(options.valueSet, 0);
+}
 
 export type { ValueSetConceptFilter };
 
 export class ValueSetPackageLoader {
-    private missingCodeSystemKeys = new Map<string, boolean>();
+    private missingCodeSystemKeys = new BoundedLruCache<string, boolean>(5_000);
     private pendingCodeSystemLoads = new Map<string, Promise<CodeSystemLookup>>();
     private extractedValueSetCodes = new BoundedLruCache<string, { valueSet: ValueSet; codes: readonly string[] }>(5_000);
 

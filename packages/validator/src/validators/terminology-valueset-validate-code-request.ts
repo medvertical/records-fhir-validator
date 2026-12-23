@@ -1,45 +1,324 @@
-import { getTerminologyHttpErrorResponse, getTerminologyHttpTransport } from './terminology-http-transport.js';
-
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 import { logger } from '../logger.js';
+import { currentPinnedCanonicalSource } from '../package/canonical-pin-context.js';
+import type { ProfileSourceContext } from '../persistence/profile-source.js';
 import type { CircuitBreaker } from '../terminology/index.js';
-import {
-  executeWithRateLimitRetry,
-  isRateLimitedTerminologyError,
-} from './terminology-api-error-policy.js';
-import {
-  DEFAULT_REMOTE_TERMINOLOGY_TIMEOUT_MS,
-  getRemoteTerminologyTimeoutMs,
-  recordTerminologyResponse,
-} from './terminology-api-remote-policy.js';
-import {
-  resolveRequestAuthForOverride,
-  type TerminologyRequestConfigBuilder,
-} from './terminology-api-request-config.js';
-import {
-  extractValueSetValidateCodeEvidence,
-  operationOutcomeCannotResolveBinding,
-  valueSetValidationOutcome,
-} from './terminology-parameters.js';
-import type { TerminologyResolutionConfig, TerminologyServerOverride, ValueSet } from './valueset-types.js';
+import { createTerminologyProviderHost, getConfiguredTerminologyProvider, type TerminologyProvider } from '../terminology/terminology-provider.js';
+import { terminologyTargetMetadata, validationFailureMetadata } from '../utils/sensitive-logging-metadata.js';
+import { extractValueSetValidateCodeEvidence, operationOutcomeCannotResolveBinding, operationOutcomeHasRejection, valueSetValidationOutcome, type RemoteValueSetExpansionWithProvenance, type RemoteValueSetValidationResult, type TerminologyApiHost, type TerminologyApiMethod, type TerminologyApiOperations, type TerminologyApiRequest, type TerminologyApiResult } from './code-system-validation-evidence.js';
+import { makeValidateCodeCacheKey, makeValueSetNotResolvableCacheKey } from './terminology-api-cache.js';
+import { buildValidateCodeParametersResource, DEFAULT_REMOTE_TERMINOLOGY_TIMEOUT_MS, getMaxConcurrentRemoteTerminologyRequests, getRemoteTerminologyTimeoutMs, recordTerminologyResponse, shouldCoalesceValidateCodeRequest } from './terminology-api-remote-policy.js';
+import { getTerminologyHttpErrorResponse, getTerminologyHttpTransport } from './terminology-http-transport.js';
 import type { TerminologyOperationCache } from './terminology-operation-cache.js';
-import { validationFailureMetadata } from '../utils/validation-execution-failure.js';
-import type { TerminologyRequestBroker } from './terminology-request-broker.js';
-import type { RemoteValueSetValidationResult } from './terminology-api-types.js';
-import { operationOutcomeHasRejection } from './terminology-api-outcome.js';
-import type { FhirVersion } from './valueset-expansion-cache-key.js';
-import {
-  maybeAutoProbeTerminologyServerCapabilities,
-  probeTerminologyServerCapabilities,
-} from './terminology-server-capabilities-probe.js';
-import {
-  buildValidateCodeParametersResource,
-  shouldCoalesceValidateCodeRequest,
-} from './terminology-batch-coalescer.js';
+import { getCachedTerminologyServerCapabilities, getTerminologyServerScope, maybeAutoProbeTerminologyServerCapabilities, probeTerminologyServerCapabilities, resolveRequestAuthForOverride, versionedExpansionCacheKey, type FhirVersion, type TerminologyRequestConfigBuilder } from './terminology-server-capabilities-probe.js';
+import { executeWithRateLimitRetry, isHostUnreachableError, isRateLimitedTerminologyError, runSingleFlight, type TerminologyCircuitBreakerRegistry, type TerminologyRequestBroker } from './terminology-subsumes-request.js';
+import type { ValueSetCache } from './valueset-cache.js';
+import type { TerminologyResolutionConfig, TerminologyServerDescriptor, TerminologyServerOverride, ValueSet } from './valueset-types.js';
+
+export type {
+  RemoteValueSetExpansionWithProvenance,
+  TerminologyApiHost,
+  TerminologyApiMethod,
+  TerminologyApiOperations,
+  TerminologyApiRequest,
+  TerminologyApiResult,
+};
+
+const host = new AsyncLocalStorage<TerminologyApiHost>();
+const providerHosts = new WeakMap<TerminologyProvider, TerminologyApiHost>();
+
+export function hasTerminologyApiHost(): boolean {
+  return host.getStore() !== undefined;
+}
+
+/** CPU isolates share the embedding process's remote budgets, caches and failure state. */
+export function withTerminologyApiHost<T>(adapter: TerminologyApiHost, run: () => T): T {
+  return host.run(adapter, run);
+}
+
+export function withoutTerminologyApiHost<T>(run: () => T): T { return host.exit(run); }
+
+export function dispatchTerminologyApi<M extends TerminologyApiMethod>(
+  method: M, config: TerminologyResolutionConfig, context: Readonly<ProfileSourceContext> | undefined,
+  args: Parameters<TerminologyApiOperations[M]>,
+): { value: TerminologyApiResult<M> } | undefined {
+  let adapter = host.getStore();
+  if (!adapter) {
+    const provider = getConfiguredTerminologyProvider(config);
+    if (provider) {
+      adapter = providerHosts.get(provider);
+      if (!adapter) {
+        adapter = createTerminologyProviderHost(provider);
+        providerHosts.set(provider, adapter);
+      }
+    }
+  }
+  return adapter ? { value: adapter.execute({ method, config, context, args, canonicalPin: currentPinnedCanonicalSource() }) } : undefined;
+}
+
+export function canDelegateValueSetExpansion(config: TerminologyResolutionConfig): boolean {
+  return config.serverDelegation?.expandValueSets !== false;
+}
+
+export function canDelegateCodeValidation(config: TerminologyResolutionConfig): boolean {
+  return config.strategy !== 'local-only' && config.serverDelegation?.validateCodes !== false;
+}
+
+function mergeProbedCapabilities(server: TerminologyServerDescriptor): TerminologyServerDescriptor {
+  const probed = getCachedTerminologyServerCapabilities(server.url, server.authConfig);
+  if (!probed) return server;
+  const needsFhirVersions = !server.fhirVersions || server.fhirVersions.length === 0;
+  const needsSnomedEditions = server.snomedEditions === undefined;
+  const needsCapabilities = server.capabilities === undefined && probed.notableSystems.length > 0;
+  if (!needsFhirVersions && !needsSnomedEditions && !needsCapabilities) return server;
+  return {
+    ...server,
+    fhirVersions: needsFhirVersions && probed.fhirVersions.length > 0 ? probed.fhirVersions : server.fhirVersions,
+    snomedEditions: needsSnomedEditions ? probed.snomedEditions : server.snomedEditions,
+    capabilities: server.capabilities ?? (probed.notableSystems.length > 0
+      ? { notableSystems: probed.notableSystems, supportsValidateCode: probed.supportsValidateCode, supportsExpansion: probed.supportsExpansion }
+      : undefined),
+  };
+}
+
+function getEffectiveServers(config: TerminologyResolutionConfig): TerminologyServerDescriptor[] {
+  const servers = (config.servers ?? []).map(mergeProbedCapabilities);
+  if (config.serverUrl && !servers.some(server => server.url === config.serverUrl)) {
+    const probed = getCachedTerminologyServerCapabilities(config.serverUrl, config.auth);
+    if (probed) {
+      servers.push(mergeProbedCapabilities({
+        id: 'default-probed-server',
+        url: config.serverUrl,
+        enabled: true,
+        fhirVersions: [],
+        authConfig: config.auth,
+      }));
+    }
+  }
+  return servers;
+}
+
+export function resolveTerminologyServerForSystem(
+  config: TerminologyResolutionConfig,
+  system?: string,
+  codeSystemVersion?: string,
+  fhirVersion?: FhirVersion,
+): TerminologyServerOverride | undefined {
+  if (!system) return undefined;
+  const servers = getEffectiveServers(config);
+  if (servers.length === 0) return undefined;
+
+  const canonicalSystem = system.split('|')[0];
+  const requestedSnomedEdition = canonicalSystem === 'http://snomed.info/sct'
+    ? extractSnomedEditionIdentifier(codeSystemVersion)
+    : undefined;
+  const editionMatch = requestedSnomedEdition
+    ? servers.find(server =>
+        isTerminologyServerEligible(server, fhirVersion)
+        && server.snomedEditions?.some(edition =>
+          extractSnomedEditionIdentifier(edition) === requestedSnomedEdition))
+    : undefined;
+  const preferredMatch = requestedSnomedEdition
+    ? editionMatch
+    : servers.find(s =>
+        isTerminologyServerEligible(s, fhirVersion)
+        && s.preferredSystems
+        && s.preferredSystems.includes(canonicalSystem));
+  const genericMatch = preferredMatch
+    ? undefined
+    : (requestedSnomedEdition
+        ? undefined
+        : findCapabilityMatchedServer(servers, canonicalSystem, fhirVersion)
+          ?? findGenericReleaseFallback(config, fhirVersion));
+  const match = preferredMatch ?? genericMatch;
+  if (!match) return undefined;
+
+  logger.debug('[ValueSetValidator] Scope-routed terminology request', {
+    ...terminologyTargetMetadata(canonicalSystem, match.url),
+    serverId: match.id,
+    ...(requestedSnomedEdition ? { snomedEdition: requestedSnomedEdition } : {}),
+  });
+  return {
+    url: match.url,
+    auth: match.authConfig,
+    ...(editionMatch === match ? { authoritativeSnomedEdition: true } : {}),
+    ...(genericMatch === match ? { isGenericRoute: true } : {}),
+  };
+}
+
+export function isSnomedEditionRouteMissing(
+  system?: string,
+  codeSystemVersion?: string,
+  override?: TerminologyServerOverride,
+): boolean {
+  return system?.split('|')[0] === 'http://snomed.info/sct'
+    && extractSnomedEditionIdentifier(codeSystemVersion) !== undefined
+    && override?.authoritativeSnomedEdition !== true;
+}
+
+function isBfarmSystemUri(canonicalSystem: string): boolean {
+  const normalized = canonicalSystem.toLowerCase();
+  return normalized.includes('/bfarm/') || normalized.includes('terminologien.bfarm.de');
+}
+
+function serverSupportsTerminologyOps(server: TerminologyServerDescriptor): boolean {
+  const caps = server.capabilities;
+  if (!caps) return true;
+  if (caps.supportsValidateCode === false && caps.supportsExpansion === false) return false;
+  return true;
+}
+
+function findCapabilityMatchedServer(
+  servers: TerminologyServerDescriptor[],
+  canonicalSystem: string,
+  fhirVersion?: FhirVersion,
+): TerminologyServerDescriptor | undefined {
+  const bfarmSystem = isBfarmSystemUri(canonicalSystem);
+  return servers.find(server => {
+    if (!isTerminologyServerEligible(server, fhirVersion) || !serverSupportsTerminologyOps(server)) {
+      return false;
+    }
+    const caps = server.capabilities;
+    if (!caps) return false;
+    if (caps.notableSystems?.includes(canonicalSystem)) return true;
+    return bfarmSystem && (caps.bfarmSystemCount ?? 0) > 0;
+  });
+}
+
+function findGenericReleaseFallback(
+  config: TerminologyResolutionConfig,
+  fhirVersion?: FhirVersion,
+): TerminologyServerDescriptor | undefined {
+  if (!fhirVersion) return undefined;
+  const servers = getEffectiveServers(config);
+  const defaultDescriptor = config.serverUrl
+    ? servers.find(server => server.url === config.serverUrl)
+    : undefined;
+  if (config.serverUrl && (!defaultDescriptor || isTerminologyServerEligible(defaultDescriptor, fhirVersion))) {
+    return undefined;
+  }
+  const exactMatch = servers.find(server =>
+    isTerminologyServerEligible(server, fhirVersion)
+    && serverSupportsTerminologyOps(server)
+    && (server.preferredSystems?.length ?? 0) === 0)
+    ?? servers.find(server =>
+      isTerminologyServerEligible(server, fhirVersion)
+      && (server.preferredSystems?.length ?? 0) === 0);
+  if (exactMatch) return exactMatch;
+  if (fhirVersion === 'R5' || fhirVersion === 'R6') {
+    return servers.find(server =>
+      isTerminologyServerEligible(server, 'R4')
+      && serverSupportsTerminologyOps(server)
+      && (server.preferredSystems?.length ?? 0) === 0);
+  }
+  return undefined;
+}
+
+/**
+ * Every other eligible server for the release, in settings order, for a
+ * check the routed server could not answer. Coverage differs per server: a
+ * licensed VSAC value set is unknown to one public server and known to the
+ * next. A SNOMED edition request only falls back to servers declaring that
+ * edition, so an authoritative answer never comes from another edition.
+ */
+export function listFallbackTerminologyServers(
+  config: TerminologyResolutionConfig,
+  primary: { url: string } | undefined,
+  system?: string,
+  codeSystemVersion?: string,
+  fhirVersion?: FhirVersion,
+): TerminologyServerOverride[] {
+  const skippedUrls = new Set<string>();
+  if (primary?.url) {
+    skippedUrls.add(primary.url);
+  } else if (config.serverUrl) {
+    skippedUrls.add(config.serverUrl);
+  }
+
+  const requestedEdition = system?.split('|')[0] === 'http://snomed.info/sct'
+    ? extractSnomedEditionIdentifier(codeSystemVersion)
+    : undefined;
+  return getEffectiveServers(config)
+    .filter(server => isTerminologyServerEligible(server, fhirVersion) && Boolean(server.url))
+    .filter(server => !skippedUrls.has(server.url))
+    .filter(server => !requestedEdition || server.snomedEditions?.some(edition =>
+      extractSnomedEditionIdentifier(edition) === requestedEdition))
+    .map(server => ({
+      url: server.url,
+      auth: server.authConfig,
+      ...(requestedEdition ? { authoritativeSnomedEdition: true } : {}),
+    }));
+}
+
+export function extractSnomedEditionIdentifier(value?: string): string | undefined {
+  const normalized = value?.trim();
+  if (!normalized) return undefined;
+  if (/^\d+$/.test(normalized)) return normalized;
+  return normalized.match(/^https?:\/\/snomed\.info\/sct\/(\d+)(?:\/version\/\d{8})?\/?$/i)?.[1];
+}
+
+export function isTerminologyServerEligible(
+  server: TerminologyServerDescriptor,
+  fhirVersion?: FhirVersion,
+): boolean {
+  return server.enabled
+    && !server.circuitOpen
+    && (!fhirVersion || server.fhirVersions?.includes(fhirVersion) === true);
+}
+
+export function hasTerminologyServer(
+  config: TerminologyResolutionConfig,
+  override?: { url: string },
+  fhirVersion?: FhirVersion,
+): boolean {
+  if (hasTerminologyApiHost() || getConfiguredTerminologyProvider(config)) return true;
+  const serverUrl = override?.url ?? config.serverUrl;
+  if (!serverUrl) return Boolean(findGenericReleaseFallback(config, fhirVersion));
+  if (!fhirVersion) return true;
+
+  const descriptor = getEffectiveServers(config).find(server => server.url === serverUrl);
+  if (!descriptor || isTerminologyServerEligible(descriptor, fhirVersion)) return true;
+  if (!override && findGenericReleaseFallback(config, fhirVersion)) return true;
+  return (fhirVersion === 'R5' || fhirVersion === 'R6') && isTerminologyServerEligible(descriptor, 'R4');
+}
+
+export function getScopedExpansionCacheKey(
+  valueSetUrl: string,
+  config: TerminologyResolutionConfig,
+  fhirVersion?: FhirVersion,
+): string {
+  const baseKey = versionedExpansionCacheKey(valueSetUrl, fhirVersion);
+  const provider = getConfiguredTerminologyProvider(config);
+  const defaultServerScope = provider
+    ? `provider:${provider.id ?? 'custom'}`
+    : config.serverUrl
+      ? getTerminologyServerScope(config.serverUrl, config.auth)
+      : 'no-server';
+  const serverScope = [
+    config.strategy,
+    defaultServerScope,
+    canDelegateValueSetExpansion(config) ? 'expand-on' : 'expand-off',
+    ...(config.servers ?? []).map(server => [
+      server.id,
+      getTerminologyServerScope(server.url, server.authConfig),
+      server.enabled ? 'on' : 'off',
+      [...(server.fhirVersions ?? [])].sort().join(','),
+      [...(server.preferredSystems ?? [])].sort().join(','),
+      [...(server.snomedEditions ?? [])].sort().join(','),
+      [...(server.capabilities?.notableSystems ?? [])].sort().join(','),
+      String(server.capabilities?.bfarmSystemCount ?? ''),
+    ].join(':')),
+  ].join('|');
+
+  return `${baseKey}|${serverScope}`;
+}
 
 interface ValueSetValidateCodeRequest {
   bindingStrength?: 'required' | 'extensible' | 'preferred' | 'example';
   cacheKey: string;
   circuitBreaker: CircuitBreaker;
+  circuitBreakers?: TerminologyCircuitBreakerRegistry;
   code: string;
   codeSystemVersion?: string;
   config: TerminologyResolutionConfig;
@@ -275,9 +554,16 @@ export async function executeValueSetValidateCodeRequest(
   broker: TerminologyRequestBroker,
   maxConcurrency: number,
 ): Promise<RemoteValueSetValidationResult> {
-  const { bindingStrength, cacheKey, circuitBreaker, codeSystemVersion, config, operationCache, serverUrl, system, valueSetUrl } = request;
+  const { bindingStrength, cacheKey, circuitBreaker, circuitBreakers, codeSystemVersion, config, operationCache, serverScope, serverUrl, system, valueSetUrl } = request;
   const resolvedInline = await resolveEffectiveInlineValueSet(request);
-  if (resolvedInline.incompatibleResult) return resolvedInline.incompatibleResult;
+  if (resolvedInline.incompatibleResult) {
+    if (typeof circuitBreakers?.releaseHalfOpenProbe === 'function') {
+      circuitBreakers.releaseHalfOpenProbe('valueset-validate-code', serverScope);
+    } else {
+      circuitBreaker.releaseHalfOpenProbe?.();
+    }
+    return resolvedInline.incompatibleResult;
+  }
   try {
     const { response, startedAt } = await dispatchValidateCodeHttp(request, resolvedInline.valueSet, broker, maxConcurrency);
 
@@ -296,14 +582,19 @@ export async function executeValueSetValidateCodeRequest(
       ...(outcome === 'unverified' ? { reason: operationOutcomeCannotResolveBinding(response.data, Boolean(resolvedInline.valueSet))
         ? 'value-set-not-found' as const : 'server-failure' as const } : {}),
     };
-    if (result.reason === 'server-failure') circuitBreaker.recordFailure();
-    else recordTerminologyResponse(
-      circuitBreaker,
-      config,
-      'ValueSet/$validate-code',
-      serverUrl,
-      startedAt,
-    );
+    if (result.reason === 'server-failure') {
+      circuitBreaker.recordFailure();
+      circuitBreakers?.releaseHostHalfOpenProbe?.(serverScope);
+    } else {
+      recordTerminologyResponse(
+        circuitBreaker,
+        config,
+        'ValueSet/$validate-code',
+        serverUrl,
+        startedAt,
+      );
+      circuitBreakers?.recordHostSuccess?.(serverScope);
+    }
     if (result.reason === 'value-set-not-found') {
       operationCache.storeValueSetNotResolvable(request.valueSetNotResolvableKey);
     }
@@ -320,9 +611,11 @@ export async function executeValueSetValidateCodeRequest(
       const cannotResolve = operationOutcomeCannotResolveBinding(httpResponse.data, Boolean(resolvedInline.valueSet));
       if (!cannotResolve && !operationOutcomeHasRejection(httpResponse.data, ['code-invalid', 'invalid-code', 'not-in-vs'])) {
         circuitBreaker.recordFailure();
+        circuitBreakers?.releaseHostHalfOpenProbe?.(serverScope);
         return { accepted: false, outcome: 'unverified', reason: 'server-failure', serverUrl };
       }
       circuitBreaker.recordSuccess();
+      circuitBreakers?.recordHostSuccess?.(serverScope);
       const failOpen = cannotResolve || bindingStrength !== 'required';
       if (cannotResolve) {
         operationCache.storeValueSetNotResolvable(
@@ -341,6 +634,10 @@ export async function executeValueSetValidateCodeRequest(
     }
     if (!isRateLimitedTerminologyError(error)) {
       circuitBreaker.recordFailure();
+      if (isHostUnreachableError(error)) circuitBreakers?.recordTransportFailure?.(serverScope);
+      else circuitBreakers?.releaseHostHalfOpenProbe?.(serverScope);
+    } else {
+      circuitBreakers?.releaseHostHalfOpenProbe?.(serverScope);
     }
     return { accepted: false, outcome: 'unverified', reason: 'server-failure', serverUrl };
   }

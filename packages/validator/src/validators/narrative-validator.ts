@@ -1,21 +1,7 @@
-/**
- * Narrative Validator
- *
- * Validates FHIR Narrative (text.div) XHTML content according to FHIR specification.
- *
- * FHIR Narrative Rules:
- * 1. Must be valid XHTML (well-formed XML)
- * 2. Root element must be <div xmlns="http://www.w3.org/1999/xhtml">
- * 3. Only allowed XHTML elements and attributes
- * 4. No scripts, no forms, no external references
- * 5. No <!DOCTYPE> or <!ENTITY> declarations (XXE attack protection)
- */
-
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/index.js';
-import { extractAnchorTargets, validateNarrativeImageSources, validateNarrativeTextLinks } from './narrative-fragment-targets.js';
-import { validateNarrativeDiv } from './narrative-xhtml-rules.js';
-import { validateNarrativeMixedLanguageSections } from './narrative-control-rules.js';
+import { validateNarrativeDiv, validateNarrativeMixedLanguageSections } from './narrative-xhtml-rules.js';
+import { extractAnchorTargets, validateNarrativeImageSources, validateNarrativeTextLinks } from './narrative-xhtml-scanner.js';
 
 // ============================================================================
 // Narrative Validator
@@ -28,12 +14,13 @@ export class NarrativeValidator {
     validateNarrative(resource: unknown, resourceType: string, enclosingBundle?: Record<string, unknown>): ValidationIssue[] {
         const issues: ValidationIssue[] = [];
 
-        if (!isRecord(resource) || !isRecord(resource.text)) {
-            return issues; // No narrative to validate (existence is checked elsewhere)
+        if (!isRecord(resource)) {
+            return issues;
         }
 
-        const { status, div } = resource.text;
-        const basePath = `${resourceType}.text`;
+        if (isRecord(resource.text)) {
+            const { status, div } = resource.text;
+            const basePath = `${resourceType}.text`;
 
         // Validate status
         if (
@@ -132,10 +119,11 @@ export class NarrativeValidator {
         const textExtensions: unknown[] = Array.isArray(resource.text.extension)
             ? resource.text.extension
             : [];
-        if (textExtensions.length > 0) {
-            issues.push(...validateNarrativeTextLinks(
-                resource, typeof div === 'string' ? div : '', textExtensions, basePath, resourceType, enclosingBundle,
-            ));
+            if (textExtensions.length > 0) {
+                issues.push(...validateNarrativeTextLinks(
+                    resource, typeof div === 'string' ? div : '', textExtensions, basePath, resourceType, enclosingBundle,
+                ));
+            }
         }
 
         // Composition.section is itself BackboneElement-with-Narrative —

@@ -149,7 +149,7 @@ function isAbsoluteUri(value: string): boolean {
 function isValidOidUrn(value: string): boolean {
     if (!/^urn:oid:/i.test(value)) return true;
 
-    const oid = value.slice('urn:oid:'.length);
+    const oid = value.split('#')[0].split('|')[0].slice('urn:oid:'.length);
     const arcs = oid.split('.');
     if (arcs.length < 2 || arcs.some(arc => !/^(?:0|[1-9][0-9]*)$/.test(arc))) {
         return false;
@@ -170,7 +170,7 @@ const LOWERCASE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 
 /** The identifier of a `urn:uuid:` value that is no lowercase UUID; a fragment or canonical version is not part of it. */
 function invalidUuidOfUrn(value: string): string | null {
-    if (!value.startsWith('urn:uuid:')) return null;
+    if (!/^urn:uuid:/i.test(value)) return null;
     const uuid = value.split('#')[0].split('|')[0].slice('urn:uuid:'.length);
     return LOWERCASE_UUID.test(uuid) ? null : uuid;
 }
@@ -244,7 +244,7 @@ function validateReferenceTypeUri(value: string, path: string, resourceType: str
  * one included) and for Identifier.system; Coding.system and Extension.url
  * have rules of their own.
  */
-function requiresAbsoluteUri(path: string, primitiveType: 'uri' | 'canonical'): boolean {
+function requiresAbsoluteUri(path: string, primitiveType: 'uri' | 'url' | 'canonical'): boolean {
     if (primitiveType === 'canonical' || isCanonicalReferencePath(path) || /\.valueCanonical$/.test(path)) return true;
     const stripped = path.replace(/\/\*[^*]*\*\//g, '').replace(/\[\d+\]/g, '');
     if (/identifier\.system$/i.test(stripped)) return true;
@@ -262,7 +262,7 @@ export function validateUriFormat(
     path: string,
     resourceType: string,
     profileUrl?: string,
-    primitiveType: 'uri' | 'canonical' = 'uri',
+    primitiveType: 'uri' | 'url' | 'canonical' = 'uri',
 ): ValidationIssue | null {
     if (!value || typeof value !== 'string') return null;
     if (primitiveType === 'canonical' && value.endsWith('|')) {
@@ -314,6 +314,15 @@ export function validateUriFormat(
         });
     }
 
+    // FHIR uri/url/canonical (\S*) forbid whitespace in every position, including relative URIs and fragments.
+    if (/\s/.test(value)) {
+        return createValidationIssue({
+            code: 'structural-invalid-uri', path, resourceType, profile: profileUrl, severityOverride: 'error',
+            customMessage: `URI '${value}' contains whitespace and is not a valid URI`,
+            details: buildInvalidUriDetails(value, path),
+        });
+    }
+
     // Some FHIR uri fields explicitly allow relative URIs; #id fragments refer to contained resources.
     if (allowsRelativeUri(path) || value.startsWith('#')) return null;
 
@@ -323,16 +332,14 @@ export function validateUriFormat(
     // Bundle.entry.fullUrl and Bundle.link.url are validated by BundleValidator.
     if (path.includes('.fullUrl') || path.includes('Bundle.link')) return null;
 
-    if (/\s/.test(value) || (!isAbsoluteUri(value) && requiresAbsoluteUri(path, primitiveType))) {
+    if (!isAbsoluteUri(value) && requiresAbsoluteUri(path, primitiveType)) {
         return createValidationIssue({
             code: 'structural-invalid-uri',
             path,
             resourceType,
             profile: profileUrl,
             severityOverride: 'error',
-            customMessage: /\s/.test(value)
-                ? `URI '${value}' contains whitespace and is not a valid absolute URI`
-                : `URI '${value}' is not a valid absolute URI`,
+            customMessage: `URI '${value}' is not a valid absolute URI`,
             details: buildInvalidUriDetails(value, path)
         });
     }

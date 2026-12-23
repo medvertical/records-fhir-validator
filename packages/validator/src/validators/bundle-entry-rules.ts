@@ -1,7 +1,128 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/index.js';
 import { KNOWN_FHIR_RESOURCE_TYPES } from '../reference/reference-resource-types.js';
-import { deriveBundleBaseUrl } from './bundle-reference-utils.js';
+
+export interface BundleReferencePath {
+    reference: string;
+    path: string;
+}
+
+export function extractReferencesWithPaths(
+    obj: unknown,
+    currentPath: string,
+    refs: BundleReferencePath[],
+): void {
+    extractReferencesWithPathsInternal(
+        obj,
+        currentPath,
+        refs,
+        new WeakSet<object>(),
+    );
+}
+
+function extractReferencesWithPathsInternal(
+    obj: unknown,
+    currentPath: string,
+    refs: BundleReferencePath[],
+    ancestors: WeakSet<object>,
+): void {
+    if (!obj || typeof obj !== 'object' || ancestors.has(obj)) return;
+    ancestors.add(obj);
+    try {
+        if (Array.isArray(obj)) {
+            for (let i = 0; i < obj.length; i++) {
+                extractReferencesWithPathsInternal(
+                    obj[i],
+                    `${currentPath}[${i}]`,
+                    refs,
+                    ancestors,
+                );
+            }
+            return;
+        }
+        const record = obj as Record<string, unknown>;
+        if (typeof record.reference === 'string' && record.reference.length > 0) {
+            refs.push({ reference: record.reference, path: currentPath });
+        }
+        for (const key of Object.keys(record)) {
+            if (key === 'contained') continue;
+            const childPath = currentPath ? `${currentPath}.${key}` : key;
+            extractReferencesWithPathsInternal(
+                record[key],
+                childPath,
+                refs,
+                ancestors,
+            );
+        }
+    } finally {
+        ancestors.delete(obj);
+    }
+}
+
+/**
+ * Collect Attachment.url values (e.g. DiagnosticReport.presentedForm,
+ * DocumentReference.content.attachment). The HL7 validator counts these as
+ * links when checking that document-bundle entries are interlinked, so a
+ * Binary carried in the bundle and referenced only via an attachment URL is
+ * still reachable. The walker is type-blind, so attachments are recognised
+ * by shape: a `url` string next to at least one Attachment-only sibling —
+ * Extension nodes can never carry those siblings, which keeps extension
+ * canonical URLs out of the link graph.
+ */
+export function extractAttachmentUrls(obj: unknown, urls: string[] = []): string[] {
+    extractAttachmentUrlsInternal(obj, urls, new WeakSet<object>());
+    return urls;
+}
+
+const ATTACHMENT_ONLY_SIBLINGS = ['contentType', 'data', 'title', 'creation', 'size', 'hash', 'language'];
+
+function extractAttachmentUrlsInternal(
+    obj: unknown,
+    urls: string[],
+    ancestors: WeakSet<object>,
+): void {
+    if (!obj || typeof obj !== 'object' || ancestors.has(obj)) return;
+    ancestors.add(obj);
+    try {
+        if (Array.isArray(obj)) {
+            for (const item of obj) extractAttachmentUrlsInternal(item, urls, ancestors);
+            return;
+        }
+        const record = obj as Record<string, unknown>;
+        if (
+            typeof record.url === 'string' && record.url.length > 0 &&
+            ATTACHMENT_ONLY_SIBLINGS.some(key => record[key] !== undefined)
+        ) {
+            urls.push(record.url);
+        }
+        for (const key of Object.keys(record)) {
+            if (key === 'contained') continue;
+            extractAttachmentUrlsInternal(record[key], urls, ancestors);
+        }
+    } finally {
+        ancestors.delete(obj);
+    }
+}
+
+export function extractReferences(obj: unknown, refs: string[] = []): string[] {
+    const hits: BundleReferencePath[] = [];
+    extractReferencesWithPaths(obj, '', hits);
+    refs.push(...hits.map(hit => hit.reference));
+    return refs;
+}
+
+export function deriveBundleBaseUrl(fullUrl: string): string | null {
+    if (!fullUrl || fullUrl.startsWith('urn:')) return null;
+
+    const match = fullUrl.match(/^(https?:\/\/.+\/)[A-Z][a-zA-Z]+\/[^/]+$/);
+    if (match) return match[1];
+
+    const lastSlash = fullUrl.lastIndexOf('/');
+    if (lastSlash <= 0) return null;
+    const secondLast = fullUrl.lastIndexOf('/', lastSlash - 1);
+    if (secondLast <= 0) return null;
+    return fullUrl.substring(0, secondLast + 1);
+}
 
 export function validateBundleFullUrls(
     bundle: unknown,
@@ -345,4 +466,101 @@ function parseRestfulFullUrlIdentity(
         resourceType: match[1],
         id: match[2],
     };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function createVersionedTypeIdWarnings(params: {
+  matches: string[];
+  matchCount: number;
+  ref: string;
+  unversioned: string;
+  sourceFullUrl: string | undefined;
+  fullTarget: string;
+  issuePath: string;
+}): ValidationIssue[] {
+  const { matches, matchCount, ref, unversioned, sourceFullUrl, fullTarget, issuePath } = params;
+  const issues: ValidationIssue[] = [];
+
+  issues.push(createValidationIssue({
+    code: 'required',
+    path: issuePath,
+    resourceType: 'Bundle',
+    customMessage:
+      `The bundle contains no match for ${fullTarget} ` +
+      'by the rules of Bundle reference resolution, but it has multiple resources ' +
+      `that match ${ref} by resource type and id`,
+    severityOverride: 'warning',
+  }));
+
+  const count = Math.max(matches.length, matchCount || 0);
+  for (let matchIndex = 0; matchIndex < count; matchIndex++) {
+    const matchedFullUrl = matches[matchIndex] || `${unversioned} (source: ${sourceFullUrl ?? ''})`;
+    issues.push(createValidationIssue({
+      code: 'required',
+      path: issuePath,
+      resourceType: 'Bundle',
+      customMessage:
+        `Entry ${matchIndex + 1} matches the reference ${ref} by type and id ` +
+        `but its fullUrl ${matchedFullUrl} does not match the full target URL ` +
+        `${fullTarget} by Bundle resolution rules`,
+      severityOverride: 'warning',
+    }));
+  }
+
+  return issues;
+}
+
+export function createAmbiguousTypeIdWarnings(params: {
+  entries: unknown[];
+  matches: number[];
+  ref: string;
+  issuePath: string;
+  fullTarget: string;
+}): ValidationIssue[] {
+  const { entries, matches, ref, issuePath, fullTarget } = params;
+  const issues: ValidationIssue[] = [
+    createValidationIssue({
+      code: 'required',
+      path: issuePath,
+      resourceType: 'Bundle',
+      customMessage:
+        `The bundle contains no match for ${fullTarget} ` +
+        'by the rules of Bundle reference resolution, but it has multiple resources ' +
+        `that match ${ref} by resource type and id`,
+      details: {
+        ambiguityKind: 'summary',
+        matchedCount: matches.length,
+        targetUrl: fullTarget,
+      },
+      severityOverride: 'warning',
+    }),
+  ];
+
+  for (let i = 0; i < matches.length; i++) {
+    const matchedEntryIndex = matches[i];
+    const entry = entries[matchedEntryIndex];
+    const matchedFullUrl = isRecord(entry) && typeof entry.fullUrl === 'string' && entry.fullUrl.length > 0
+      ? entry.fullUrl
+      : '(no fullUrl)';
+    issues.push(createValidationIssue({
+      code: 'required',
+      path: issuePath,
+      resourceType: 'Bundle',
+      customMessage:
+        `Entry ${i + 1} matches the reference ${ref} by type and id ` +
+        `but its fullUrl ${matchedFullUrl} does not match the full target URL ` +
+        `${fullTarget} by Bundle resolution rules`,
+      details: {
+        ambiguityKind: 'entry',
+        matchedEntryIndex,
+        matchedFullUrl,
+      },
+      severityOverride: 'warning',
+    }));
+  }
+
+  return issues;
 }

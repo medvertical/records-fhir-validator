@@ -1,8 +1,110 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import type { Binding, ElementDefinition } from '../core/structure-definition-types.js';
 import { createValidationIssue } from '../issues/index.js';
-import { constraintTypeMatchesElement } from './element-constraint-type.js';
-import { valuesMatch } from './slice-value-equality.js';
+
+export function valuesMatch(value1: unknown, value2: unknown): boolean {
+  return valuesMatchInternal(value1, value2, new WeakMap<object, WeakSet<object>>());
+}
+
+function valuesMatchInternal(
+  value1: unknown,
+  value2: unknown,
+  visitedPairs: WeakMap<object, WeakSet<object>>,
+): boolean {
+  if (value1 === null || value1 === undefined || value2 === null || value2 === undefined) {
+    return value1 === value2;
+  }
+
+  if (!isObjectLike(value1) || !isObjectLike(value2)) {
+    return value1 === value2;
+  }
+
+  if (Array.isArray(value1) || Array.isArray(value2)) {
+    if (!Array.isArray(value1) || !Array.isArray(value2)) return false;
+    if (value1.length !== value2.length) return false;
+    if (hasVisitedPair(visitedPairs, value1, value2)) return true;
+    markVisitedPair(visitedPairs, value1, value2);
+    try {
+      return value1.every((value, index) =>
+        valuesMatchInternal(value, value2[index], visitedPairs)
+      );
+    } finally {
+      visitedPairs.get(value1)?.delete(value2);
+    }
+  }
+
+  if (hasVisitedPair(visitedPairs, value1, value2)) return true;
+  markVisitedPair(visitedPairs, value1, value2);
+  const keys1 = Object.keys(value1);
+  const keys2 = Object.keys(value2);
+  try {
+    if (keys1.length !== keys2.length) return false;
+    return keys1.every(key =>
+      Object.hasOwn(value2, key) && valuesMatchInternal(value1[key], value2[key], visitedPairs)
+    );
+  } finally {
+    visitedPairs.get(value1)?.delete(value2);
+  }
+}
+
+function isObjectLike(value: unknown): value is Record<string, unknown> | unknown[] {
+  return typeof value === 'object' && value !== null;
+}
+
+function hasVisitedPair(
+  visitedPairs: WeakMap<object, WeakSet<object>>,
+  first: object,
+  second: object,
+): boolean {
+  return visitedPairs.get(first)?.has(second) ?? false;
+}
+
+function markVisitedPair(
+  visitedPairs: WeakMap<object, WeakSet<object>>,
+  first: object,
+  second: object,
+): void {
+  const seconds = visitedPairs.get(first) ?? new WeakSet<object>();
+  seconds.add(second);
+  visitedPairs.set(first, seconds);
+}
+
+/**
+ * FHIR serializes fixed[x]/pattern[x] constraints with the datatype in the
+ * property name. A malformed snapshot occasionally carries a constraint for
+ * a datatype that the element cannot hold (for example patternCodeableConcept
+ * on a code element). The Java validator ignores that unusable constraint, so
+ * runtime validation must not compare the differently shaped values either.
+ */
+export function constraintTypeMatchesElement(
+  elementDef: ElementDefinition,
+  constraintKey: string,
+): boolean {
+  const prefix = constraintKey.startsWith('fixed')
+    ? 'fixed'
+    : constraintKey.startsWith('pattern')
+      ? 'pattern'
+      : null;
+  if (!prefix || constraintKey === prefix) return true;
+
+  const constrainedType = constraintKey.slice(prefix.length).toLowerCase();
+  if (!constrainedType) return true;
+
+  const declaredTypes = elementDef.type
+    ?.map(type => normalizeTypeCode(type.code))
+    .filter(Boolean) ?? [];
+  if (declaredTypes.length === 0) return true;
+
+  return declaredTypes.includes(constrainedType);
+}
+
+function normalizeTypeCode(typeCode: string): string {
+  const fhirPathPrefix = 'http://hl7.org/fhirpath/System.';
+  const normalized = typeCode.startsWith(fhirPathPrefix)
+    ? typeCode.slice(fhirPathPrefix.length)
+    : typeCode;
+  return normalized.toLowerCase();
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -133,6 +235,12 @@ export function hasRequiredBindingValue(value: unknown): boolean {
     return typeof value === 'string' && value.length > 0;
 }
 
+function describeActualValueType(value: unknown): string {
+    if (value === null) return 'null';
+    if (Array.isArray(value)) return 'array';
+    return typeof value;
+}
+
 export function buildRequiredBindingDetails(
     value: unknown,
     binding: Binding,
@@ -141,22 +249,22 @@ export function buildRequiredBindingDetails(
     const details: Record<string, unknown> = valueSet ? { valueSet } : {};
     if (isRecord(value)) {
         if (typeof value.text === 'string' && value.text.trim().length > 0) {
-            details.textValue = value.text;
+            details.hasText = true;
             details.fixHint = valueSet
-                ? `Replace text-only CodeableConcept '${value.text}' with a Coding from required ValueSet '${valueSet}'.`
-                : `Replace text-only CodeableConcept '${value.text}' with a coded value from the required binding.`;
+                ? `Replace text-only CodeableConcept with a Coding from required ValueSet '${valueSet}'.`
+                : 'Replace text-only CodeableConcept with a coded value from the required binding.';
         } else {
             details.fixHint = valueSet
                 ? `Add a Coding from required ValueSet '${valueSet}'.`
-                : `Add a Coding from the required binding.`;
+                : 'Add a Coding from the required binding.';
         }
         if (Array.isArray(value.coding)) details.codingCount = value.coding.length;
         return details;
     }
-    if (typeof value === 'string') details.value = value;
+    details.actualValueType = describeActualValueType(value);
     details.fixHint = valueSet
         ? `Use a code from required ValueSet '${valueSet}'.`
-        : `Use a code from the required binding.`;
+        : 'Use a code from the required binding.';
     return details;
 }
 
@@ -177,10 +285,10 @@ export function describePatternMismatch(
     expectedPattern: unknown,
 ): { message: string; details: Record<string, unknown> } {
     const expected = formatProfileIssueValue(expectedPattern);
-    const actual = formatProfileIssueValue(actualValue);
+    const actualValueType = describeActualValueType(actualValue);
     return {
-        message: `Element ${path} does not match required pattern: expected ${expected}, found ${actual}`,
-        details: { expectedPattern: expected, actualValue: actual },
+        message: `Element ${path} does not match required pattern: expected ${expected}`,
+        details: { expectedPattern: expected, actualValueType },
     };
 }
 

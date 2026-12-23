@@ -1,10 +1,4 @@
-import {
-  FHIR_TYPE_TABLE_R4,
-  FHIR_TYPE_TABLE_R5,
-  FHIR_TYPE_TABLES,
-  type FhirTypeEntry,
-  type FhirTypeTable,
-} from './fhir-type-table.generated.js';
+import { FHIR_TYPE_TABLE_R4, FHIR_TYPE_TABLE_R5, FHIR_TYPE_TABLES, type FhirTypeEntry, type FhirTypeTable } from './fhir-type-table.generated.js';
 
 export const PRIMITIVE_TYPE_NAMES = new Set([
   'base64Binary', 'boolean', 'canonical', 'code', 'date', 'dateTime', 'decimal',
@@ -75,8 +69,9 @@ export function createSchemaCursor(
   resourceType: string,
   fhirVersion: string | undefined,
 ): SchemaCursor | undefined {
-  const table = FHIR_TYPE_TABLES[fhirVersion ?? 'R4'] ?? FHIR_TYPE_TABLES.R4;
-  if (!table?.[resourceType]) return undefined;
+  const versionKey = fhirVersion ?? 'R4';
+  const table = (Object.hasOwn(FHIR_TYPE_TABLES, versionKey) ? FHIR_TYPE_TABLES[versionKey] : undefined) ?? FHIR_TYPE_TABLES.R4;
+  if (!table || !Object.hasOwn(table, resourceType)) return undefined;
   return { table, type: resourceType, path: '' };
 }
 
@@ -86,11 +81,11 @@ export function createSchemaCursor(
  */
 export function resolveChild(cursor: SchemaCursor | undefined, child: string): ResolvedChild | undefined {
   if (!cursor) return undefined;
-  const root = cursor.table[cursor.type];
+  const root = Object.hasOwn(cursor.table, cursor.type) ? cursor.table[cursor.type] : undefined;
   if (!root) return undefined;
 
   const key = cursor.path ? `${cursor.path}.${child}` : child;
-  let entry = root[key];
+  let entry = Object.hasOwn(root, key) ? root[key] : undefined;
   let type = entry?.[0];
   let isArray = entry?.[1];
   let nestedPath = key;
@@ -100,7 +95,7 @@ export function resolveChild(cursor: SchemaCursor | undefined, child: string): R
       const character = child[index];
       if (character < 'A' || character > 'Z') continue;
       const baseKey = cursor.path ? `${cursor.path}.${child.slice(0, index)}` : child.slice(0, index);
-      const candidate = root[baseKey];
+      const candidate = Object.hasOwn(root, baseKey) ? root[baseKey] : undefined;
       if (candidate?.[0] !== '[x]') continue;
       const suffix = child.slice(index);
       const lowered = suffix[0].toLowerCase() + suffix.slice(1);
@@ -119,9 +114,9 @@ export function resolveChild(cursor: SchemaCursor | undefined, child: string): R
     const dotIndex = target.indexOf('.');
     const refType = dotIndex === -1 ? target : target.slice(0, dotIndex);
     const refPath = dotIndex === -1 ? '' : target.slice(dotIndex + 1);
-    const refRoot = cursor.table[refType];
+    const refRoot = Object.hasOwn(cursor.table, refType) ? cursor.table[refType] : undefined;
     const next: SchemaCursor | undefined =
-      refRoot && (refPath === '' || refRoot[refPath] !== undefined)
+      refRoot && (refPath === '' || Object.hasOwn(refRoot, refPath))
         ? { table: cursor.table, type: refType, path: refPath }
         : undefined;
     return { type: 'BackboneElement', isArray: Boolean(isArray), next, order };
@@ -132,7 +127,7 @@ export function resolveChild(cursor: SchemaCursor | undefined, child: string): R
   const next: SchemaCursor | undefined =
     type === '' || type === 'BackboneElement' || type === 'Element'
       ? { table: cursor.table, type: cursor.type, path: nestedPath }
-      : cursor.table[type]
+      : Object.hasOwn(cursor.table, type)
         ? { table: cursor.table, type, path: '' }
         : undefined;
 
@@ -142,4 +137,128 @@ export function resolveChild(cursor: SchemaCursor | undefined, child: string): R
 export function cursorVersion(cursor: SchemaCursor | undefined): string | undefined {
   if (!cursor) return undefined;
   return Object.keys(FHIR_TYPE_TABLES).find((key) => FHIR_TYPE_TABLES[key] === cursor.table);
+}
+
+export interface FhirInputLocation {
+  line: number;
+  column: number;
+}
+
+/**
+ * A defect in the serialisation itself rather than in the resource it encodes.
+ * Stray element text and undefined attributes are dropped by the conversion to
+ * an object, so an object-based validator cannot see them afterwards — the
+ * adapter has to say so while it still can.
+ */
+export interface FhirInputDiagnostic {
+  code:
+    | 'xml-text-not-allowed'
+    | 'xml-attribute-undefined'
+    | 'xml-attribute-empty'
+    | 'xml-element-undefined'
+    | 'xml-element-out-of-order'
+    | 'xml-element-empty';
+  path: string;
+  message: string;
+  location?: FhirInputLocation;
+}
+
+export interface ParsedFhirInput {
+  format: 'xml' | 'ndjson' | 'json';
+  resources: Array<Record<string, unknown>>;
+  sourceMap: Record<string, FhirInputLocation>;
+  diagnostics?: FhirInputDiagnostic[];
+}
+
+export interface FhirInputLimits {
+  maxBytes?: number;
+  maxDepth?: number;
+  maxNodes?: number;
+  maxRecords?: number;
+  maxLineBytes?: number;
+}
+
+const XHTML_XML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
+const XMLNS_NAMESPACE = 'http://www.w3.org/2000/xmlns/';
+
+/** Attributes FHIR XML defines on an ordinary element. */
+const ALLOWED_ATTRIBUTES = new Set(['value', 'id', 'url']);
+
+export interface XmlDiagnosticNode {
+  local: string;
+  uri: string;
+  attributes: Array<{ local: string; name: string; uri: string; value: string }>;
+  children: unknown[];
+  content: Array<unknown | string>;
+  location: FhirInputLocation;
+}
+
+/**
+ * Collect FHIR XML serialisation diagnostics (stray mixed text, empty known
+ * elements, empty attributes, and undefined attributes) before conversion.
+ */
+export function collectSerialisationDiagnostics(
+  node: XmlDiagnosticNode,
+  path: string,
+  declaredType: string | undefined,
+  diagnostics: FhirInputDiagnostic[],
+  known: boolean,
+): void {
+  // Non-XHTML elements in FHIR XML never carry mixed text content — including
+  // elements that also have child elements (such as a templated Bundle).
+  let hasNonWhitespaceText = false;
+  if (known) {
+    for (const item of node.content) {
+      if (typeof item !== 'string') continue;
+      const trimmed = item.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
+      if (trimmed.length === 0) continue;
+      hasNonWhitespaceText = true;
+      diagnostics.push({
+        code: 'xml-text-not-allowed',
+        path,
+        message: `Text should not be present (${trimmed.length} character${trimmed.length === 1 ? '' : 's'})`,
+        location: node.location,
+      });
+    }
+  }
+  if (
+    known
+    && declaredType !== 'xhtml'
+    && node.uri !== XHTML_XML_NAMESPACE
+    && node.children.length === 0
+    && !hasNonWhitespaceText
+    && !node.attributes.some((attribute) => attribute.uri !== XMLNS_NAMESPACE)
+  ) {
+    diagnostics.push({
+      code: 'xml-element-empty',
+      path,
+      message: 'Element must have some content',
+      location: node.location,
+    });
+  }
+  for (const attribute of node.attributes) {
+    if (attribute.uri === XMLNS_NAMESPACE) continue;
+    if (attribute.uri === '' && ALLOWED_ATTRIBUTES.has(attribute.local)
+      && !(attribute.local === 'value' && isComplexXmlType(declaredType))) {
+      // An attribute written as `url=""` carries no value. The conversion
+      // drops it, so afterwards it is indistinguishable from an attribute
+      // that was never written at all.
+      if (attribute.value.length === 0) {
+        diagnostics.push({
+          code: 'xml-attribute-empty',
+          path,
+          message: 'value cannot be empty',
+          location: node.location,
+        });
+      }
+      continue;
+    }
+    diagnostics.push({
+      code: 'xml-attribute-undefined',
+      path,
+      message: `Undefined attribute '@${attribute.uri ? attribute.name : attribute.local}' on ${node.local}`
+        + (declaredType ? ` for type ${declaredType}` : ''),
+      location: node.location,
+    });
+  }
 }

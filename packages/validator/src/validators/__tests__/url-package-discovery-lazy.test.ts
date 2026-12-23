@@ -1,8 +1,7 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { resolveValueSetPackageDirectories } from '../valueset-package-resource-access.js';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { isPackageDefinedUrl } from '../package-defined-urls.js';
-import { unlessPackageDefined, validateExampleUrl } from '../example-url-rule.js';
-import { validateUnresolvedHl7Url } from '../hl7-url-resolution.js';
+import { unlessPackageDefined, validateExampleUrl, validateUnresolvedHl7Url } from '../type-validator.js';
+import { resolveValueSetPackageDirectories } from '../valueset-package-resource-access.js';
 
 vi.mock('../valueset-package-resource-access.js', () => ({ resolveValueSetPackageDirectories: vi.fn(() => []) }));
 vi.mock('../package-defined-urls.js', () => ({ isPackageDefinedUrl: vi.fn(async () => false) }));

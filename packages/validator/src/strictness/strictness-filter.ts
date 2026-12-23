@@ -1,30 +1,8 @@
-/**
- * Strictness Severity Utility
- * 
- * Controls validation issue severity based on strictness level and per-aspect settings.
- * 
- * This follows the HAPI FHIR pattern of severity modification rather than filtering:
- * - strict: All severities unchanged (most comprehensive)
- * - standard: All severities unchanged (default, balanced)
- * - compatibility: Downgrades severity for better interoperability
- *   - error → warning
- *   - warning → info
- * 
- * Additionally, per-aspect severity settings can cap the maximum severity for that aspect.
- */
-
-import type {
-  EngineValidationAspect,
-  EngineValidationSettings,
-  ValidationAspect,
-  ValidationIssue,
-  ValidationSeverity,
-} from '@records-fhir/validation-types';
-import {
-  ENGINE_VALIDATION_ASPECTS,
-  VALIDATION_ASPECTS,
-} from '@records-fhir/validation-types';
+import { ENGINE_VALIDATION_ASPECTS, VALIDATION_ASPECTS, type EngineValidationAspect, type EngineValidationSettings, type ValidationAspect, type ValidationIssue, type EngineValidationSettings as ValidationSettings, type ValidationSeverity } from '@records-fhir/validation-types';
+import { applyAdvisorRules, type AdvisorRule } from '../advisor/index.js';
 import { logger } from '../logger.js';
+import { applyPublicationEscalation, isForPublication } from './publication-escalation.js';
+import { applyValidationPackIssuePolicies, type ValidationPackPolicyConfig } from '../validation-pack/validation-pack-routing.js';
 
 export type ValidationStrictness = 'compatibility' | 'standard' | 'strict';
 
@@ -277,4 +255,87 @@ export function getEffectiveSeverity(
   }
 
   return severity;
+}
+
+/**
+ * Best-practice findings (dom-6's narrative, the recommendations the
+ * reference validator adds as best practice) take the severity the settings
+ * give them. They stay informational by default, so datasets without
+ * narratives keep their quality scores; `warning` reports them as the
+ * reference validator does. Errors that strict mode escalated stay errors.
+ */
+export function applyBestPracticeSeverity(
+  issues: ValidationIssue[],
+  configured: ValidationSettings['bestPracticeSeverity'],
+): ValidationIssue[] {
+  const severity = configured === 'warning' ? 'warning' : 'information';
+  return issues.map(issue => (isBestPracticeIssue(issue) && isAdvisory(issue.severity) && issue.severity !== severity
+    ? { ...issue, severity }
+    : issue));
+}
+
+function isBestPracticeIssue(issue: ValidationIssue): boolean {
+  const details = typeof issue.details === 'object' ? issue.details : undefined;
+  return issue.code === 'dom-6' || details?.bestPractice === true || (issue.tags ?? []).includes('best-practice');
+}
+
+function isAdvisory(severity: ValidationIssue['severity']): boolean {
+  return severity === 'warning' || severity === 'information' || severity === 'info';
+}
+
+export interface IssueGovernanceOptions {
+  settings?: ValidationSettings;
+  fallbackAspect?: string;
+  advisorRules?: AdvisorRule[];
+  validationPackPolicy?: ValidationPackPolicyConfig;
+  bestPracticeSeverity?: ValidationSettings['bestPracticeSeverity'];
+  strictness?: ValidationStrictness;
+  aspectSeverityFor?: (aspect: string) => ValidationSeverity | undefined;
+  forPublication?: boolean;
+}
+
+export interface IssueGovernanceResult {
+  resultIssues: ValidationIssue[];
+  evidenceIssues: ValidationIssue[];
+}
+
+/**
+ * Canonical 5-stage issue governance pipeline:
+ * 1. Best-practice severity adjustment
+ * 2. Strictness + per-aspect severity cap
+ * 3. Workspace validation pack issue policies
+ * 4. Advisor rules (suppress / override)
+ * 5. Publication escalation
+ */
+export function governValidationIssues(
+  issues: ValidationIssue[],
+  options: IssueGovernanceOptions = {},
+): IssueGovernanceResult {
+  const bestPracticeSeverity = options.bestPracticeSeverity ?? options.settings?.bestPracticeSeverity;
+  const baseStrictness = resolveStrictnessConfig(options.settings);
+  const resolvedStrictness = {
+    strictness: options.strictness ?? baseStrictness.strictness,
+    aspectSeverityFor: options.aspectSeverityFor ?? baseStrictness.aspectSeverityFor,
+  };
+  const advisorRules = options.advisorRules ?? options.settings?.advisorRules ?? [];
+  const forPublication = options.forPublication ?? isForPublication(options.settings);
+
+  const rawEvidence = applyBestPracticeSeverity(issues, bestPracticeSeverity).map(issue => ({
+    ...issue,
+    rawSeverity: issue.rawSeverity ?? issue.severity,
+    rawMessage: issue.rawMessage ?? issue.message,
+  }));
+  const afterStrictness = applyStrictnessByIssueAspect(
+    rawEvidence,
+    resolvedStrictness.strictness,
+    resolvedStrictness.aspectSeverityFor,
+    options.fallbackAspect ?? 'profile',
+  );
+  const packGoverned = applyValidationPackIssuePolicies(afterStrictness, options.validationPackPolicy);
+  const governed = applyAdvisorRules(packGoverned.resultIssues, advisorRules);
+  const suppressedByPack = packGoverned.evidenceIssues.filter(issue => issue.disposition === 'suppressed');
+  return {
+    resultIssues: applyPublicationEscalation(governed.resultIssues, forPublication),
+    evidenceIssues: applyPublicationEscalation([...suppressedByPack, ...governed.evidenceIssues], forPublication),
+  };
 }

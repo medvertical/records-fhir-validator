@@ -1,36 +1,88 @@
-import { elementTypeTargetProfileSource } from '../package/element-profile-reference-provenance.js';
-import type { ProfileReferenceSource } from '../core/profile-reference-authority.js';
-/**
- * Validates Reference target types declared by a StructureDefinition.
- */
-
-import type {
-  ElementDefinition,
-  ElementType,
-  StructureDefinition,
-} from '../core/structure-definition-types.js';
-import { getValidationTargets } from '../business-rules/element-validation-targets.js';
-import { createValidationIssue } from '../issues/index.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
+import { getValidationTargets } from '../business-rules/element-validation-targets.js';
+import type { ProfileReferenceSource } from '../core/profile-reference-package-inventory.js';
+import type { ElementDefinition, ElementType, StructureDefinition } from '../core/structure-definition-types.js';
+import { createValidationIssue } from '../issues/index.js';
+import { elementTypeTargetProfileSource } from '../package/canonical-pin-context.js';
+import { BundleReferenceResolver } from '../reference/bundle-reference-resolver.js';
 import { createSliceDefinitionMatcher } from './constraint-slice-targets.js';
-import {
-  extractAllowedAggregationModes,
-  validateReferenceAggregation,
-} from './reference-aggregation-validator.js';
-import {
-  extractResourceTypeFromCanonical,
-  extractTargetTypeFromReference,
-  isAbsoluteUri,
-  isProfiledCanonical,
-  isUnrestrictedCanonical,
-  resolveContainedTargetType,
-  resolveTargetTypeViaResolver,
-  type ProfileTypeResolver,
-  type ReferenceResolver,
-  type TargetProfileTypeResolver,
-} from './reference-target-type-resolution.js';
+import { extractResourceTypeFromCanonical, extractTargetTypeFromReference, isAbsoluteUri, isProfiledCanonical, isUnrestrictedCanonical, resolveContainedTargetType, resolveTargetTypeViaResolver, type ProfileTypeResolver, type ReferenceResolver, type TargetProfileTypeResolver } from './extension-value-profile-validation.js';
 
-export type { ProfileTypeResolver, ReferenceResolver, TargetProfileTypeResolver } from './reference-target-type-resolution.js';
+const VALID_AGGREGATION_MODES = new Set(['contained', 'referenced', 'bundled']);
+const sharedBundleResolver = new BundleReferenceResolver();
+
+export function extractAllowedAggregationModes(referenceTypes: readonly ElementType[]): Set<string> | null {
+  if (referenceTypes.length === 0) return null;
+  const union = new Set<string>();
+  for (const type of referenceTypes) {
+    const modes = Array.isArray(type.aggregation)
+      ? type.aggregation.filter((mode): mode is string => typeof mode === 'string' && VALID_AGGREGATION_MODES.has(mode))
+      : [];
+    // Any Reference alternative without aggregation constraints allows every locality.
+    if (modes.length === 0) return null;
+    for (const mode of modes) union.add(mode);
+  }
+  return union.size > 0 ? union : null;
+}
+
+export function validateReferenceAggregation(params: {
+  reference: string;
+  path: string;
+  resourceType: string;
+  profileUrl?: string;
+  allowedModes: ReadonlySet<string>;
+  enclosingBundle?: Record<string, unknown>;
+  bundleResolver?: BundleReferenceResolver;
+  enforceOutsideBundles?: boolean;
+}): ValidationIssue | null {
+  const {
+    reference,
+    path,
+    resourceType,
+    profileUrl,
+    allowedModes,
+    enclosingBundle,
+    bundleResolver,
+    enforceOutsideBundles,
+  } = params;
+  const resolver = bundleResolver ?? sharedBundleResolver;
+
+  let locality: 'contained' | 'bundled' | 'external';
+  let allowed: boolean;
+  if (reference.startsWith('#')) {
+    locality = 'contained';
+    allowed = allowedModes.has('contained');
+  } else if (enclosingBundle && resolver.resolveBundleReference(reference, enclosingBundle).resolved) {
+    locality = 'bundled';
+    // In FHIR resource-aggregation-mode, 'bundled' is a specialization of 'referenced'.
+    allowed = allowedModes.has('bundled') || allowedModes.has('referenced');
+  } else {
+    locality = 'external';
+    allowed = allowedModes.has('referenced') || (!enclosingBundle && enforceOutsideBundles === false && allowedModes.has('bundled'));
+  }
+
+  if (allowed) return null;
+
+  const allowedList = [...allowedModes].sort();
+  return createValidationIssue({
+    code: 'reference-aggregation-invalid',
+    path,
+    resourceType,
+    profile: profileUrl,
+    customMessage:
+      `Reference is ${locality} which isn't supported by the specified aggregation mode(s) ` +
+      `for the reference (${[...allowedModes].join(', ')})`,
+    details: {
+      reference,
+      actualAggregation: locality,
+      allowedAggregation: allowedList,
+    },
+    severityOverride: 'error',
+    aspectOverride: 'reference',
+  });
+}
+
+export type { ProfileTypeResolver, ReferenceResolver, TargetProfileTypeResolver } from './extension-value-profile-validation.js';
 
 export interface ProfiledTargetHit {
   referencingProfile?: ProfileReferenceSource;

@@ -127,6 +127,38 @@ function buildAbortSignal(config?: TerminologyHttpRequestConfig): AbortSignal | 
   return config?.signal;
 }
 
+const DEFAULT_MAX_CONTENT_LENGTH = 50 * 1024 * 1024;
+
+function bodyTooLargeError(maxBytes: number): TerminologyHttpError {
+  return new TerminologyHttpError(`Response body exceeded maxContentLength (${maxBytes} bytes)`, { code: 'ERR_FR_MAX_BODY_LENGTH_EXCEEDED' });
+}
+
+async function readBoundedFetchText(response: Response, maxBytes: number): Promise<string> {
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await response.body?.cancel().catch(() => undefined);
+    throw bodyTooLargeError(maxBytes);
+  }
+  if (!response.body) return response.text();
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw bodyTooLargeError(maxBytes);
+      }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  return Buffer.concat(chunks, totalBytes).toString('utf8');
+}
+
 async function executeFetchRequest<T>(
   method: 'GET' | 'POST',
   rawUrl: string,
@@ -136,8 +168,13 @@ async function executeFetchRequest<T>(
   const url = appendQueryParams(rawUrl, config?.params);
   const headers = normalizeHeaders(config?.headers);
   const body = method === 'POST' ? serializeBody(data, headers) : undefined;
-  const redirect: NonNullable<RequestInit['redirect']> = config?.maxRedirects === 0 ? 'manual' : 'follow';
+  // Default to manual redirects so untrusted 3xx responses cannot silently pivot to internal hosts.
+  const redirect: NonNullable<RequestInit['redirect']> =
+    typeof config?.maxRedirects === 'number' && config.maxRedirects > 0 ? 'follow' : 'manual';
   const signal = buildAbortSignal(config);
+  const maxBytes = typeof config?.maxContentLength === 'number' && config.maxContentLength > 0
+    ? config.maxContentLength
+    : DEFAULT_MAX_CONTENT_LENGTH;
 
   const response = await fetch(url, {
     method,
@@ -147,7 +184,7 @@ async function executeFetchRequest<T>(
     ...(signal ? { signal } : {}),
   });
 
-  const text = await response.text();
+  const text = await readBoundedFetchText(response, maxBytes);
   const parsed = parseResponseBody(text);
   const responseHeaders: Record<string, string> = {};
   response.headers.forEach((value, key) => {
@@ -167,11 +204,7 @@ async function executeFetchRequest<T>(
   }
 
   return {
-    data: parsed as T,
-    status: response.status,
-    statusText: response.statusText,
-    headers: responseHeaders,
-    config,
+    data: parsed as T, status: response.status, statusText: response.statusText, headers: responseHeaders, config,
   };
 }
 
@@ -189,20 +222,58 @@ function executeNodeAgentRequest<T>(
   const agent = (isHttps ? config.httpsAgent : config.httpAgent) as http.Agent | https.Agent | undefined;
 
   return new Promise<TerminologyHttpResponse<T>>((resolve, reject) => {
+    let settled = false;
+    const fail = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+    const succeed = (val: TerminologyHttpResponse<T>) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const maxBytes = typeof config.maxContentLength === 'number' && config.maxContentLength > 0
+      ? config.maxContentLength
+      : undefined;
+
     const req = transport.request(
       url,
       {
         method,
         headers,
         ...(agent ? { agent } : {}),
+        ...(config.signal ? { signal: config.signal } : {}),
         ...(typeof config.timeout === 'number' && config.timeout > 0 ? { timeout: config.timeout } : {}),
       },
       res => {
         const chunks: Buffer[] = [];
+        let totalBytes = 0;
         res.on('data', chunk => {
-          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          totalBytes += buf.length;
+          if (maxBytes !== undefined && totalBytes > maxBytes) {
+            const overflowError = new TerminologyHttpError(
+              `Response body exceeded maxContentLength (${maxBytes} bytes)`,
+              { code: 'ERR_FR_MAX_BODY_LENGTH_EXCEEDED' },
+            );
+            req.destroy(overflowError);
+            fail(overflowError);
+            return;
+          }
+          chunks.push(buf);
+        });
+        res.on('error', fail);
+        res.on('aborted', () => {
+          fail(new TerminologyHttpError('Response stream aborted', { code: 'ECONNRESET' }));
+        });
+        res.on('close', () => {
+          if (!res.complete) {
+            fail(new TerminologyHttpError('Response stream closed prematurely', { code: 'ECONNRESET' }));
+          }
         });
         res.on('end', () => {
+          if (settled) return;
           const text = Buffer.concat(chunks).toString('utf8');
           const parsed = parseResponseBody(text);
           const status = res.statusCode ?? 0;
@@ -212,12 +283,12 @@ function executeNodeAgentRequest<T>(
             ? config.validateStatus(status)
             : status >= 200 && status < 300;
           if (!isOk) {
-            reject(new TerminologyHttpError(`Request failed with status code ${status}`, {
+            fail(new TerminologyHttpError(`Request failed with status code ${status}`, {
               response: { status, statusText, data: parsed, headers: responseHeaders },
             }));
             return;
           }
-          resolve({
+          succeed({
             data: parsed as T,
             status,
             statusText,
@@ -228,9 +299,11 @@ function executeNodeAgentRequest<T>(
       },
     );
     req.on('timeout', () => {
-      req.destroy(new TerminologyHttpError('Request timed out', { code: 'ECONNABORTED' }));
+      const timeoutErr = new TerminologyHttpError('Request timed out', { code: 'ECONNABORTED' });
+      req.destroy(timeoutErr);
+      fail(timeoutErr);
     });
-    req.on('error', reject);
+    req.on('error', fail);
     if (body !== undefined) req.write(body);
     req.end();
   });
@@ -273,4 +346,112 @@ export function isDefaultTerminologyHttpTransport(
   transport: TerminologyHttpTransport = getTerminologyHttpTransport(),
 ): boolean {
   return transport === defaultTransport && transport.get === defaultGet;
+}
+
+export type RemoteSubsumptionOutcome =
+  | 'subsumes'
+  | 'subsumed-by'
+  | 'equivalent'
+  | 'not-subsumed';
+
+export interface ParsedHierarchyResponse {
+  display?: string;
+  parents: string[];
+  children: string[];
+}
+
+const SUBSUMPTION_OUTCOMES = new Set<RemoteSubsumptionOutcome>([
+  'subsumes',
+  'subsumed-by',
+  'equivalent',
+  'not-subsumed',
+]);
+
+interface ParametersResource {
+  parameter: ParameterRecord[];
+}
+
+interface ParameterRecord {
+  name?: string;
+  valueCode?: string;
+  valueString?: string;
+  part?: ParameterRecord[];
+}
+
+export function parseSubsumptionResponse(
+  value: unknown,
+): RemoteSubsumptionOutcome | null {
+  const parameters = parseParametersResource(value);
+  if (!parameters) return null;
+  const outcome = parameters.parameter.find(parameter =>
+    parameter.name === 'outcome'
+  )?.valueCode;
+  return typeof outcome === 'string' &&
+    SUBSUMPTION_OUTCOMES.has(outcome as RemoteSubsumptionOutcome)
+    ? outcome as RemoteSubsumptionOutcome
+    : null;
+}
+
+export function parseHierarchyResponse(
+  value: unknown,
+): ParsedHierarchyResponse | null {
+  const parameters = parseParametersResource(value);
+  if (!parameters) return null;
+
+  const displayValue = parameters.parameter.find(parameter =>
+    parameter.name === 'display'
+  )?.valueString;
+  return {
+    ...(typeof displayValue === 'string' && displayValue.length > 0
+      ? { display: displayValue }
+      : {}),
+    parents: extractPropertyCodes(parameters, 'parent'),
+    children: extractPropertyCodes(parameters, 'child'),
+  };
+}
+
+function parseParametersResource(value: unknown): ParametersResource | null {
+  if (!isRecord(value) || value.resourceType !== 'Parameters') return null;
+  const parameter = Array.isArray(value.parameter)
+    ? value.parameter.map(parseParameter).filter(isPresent)
+    : [];
+  return { parameter };
+}
+
+function parseParameter(value: unknown): ParameterRecord | null {
+  if (!isRecord(value)) return null;
+  const part = Array.isArray(value.part)
+    ? value.part.map(parseParameter).filter(isPresent)
+    : undefined;
+  return {
+    ...(typeof value.name === 'string' ? { name: value.name } : {}),
+    ...(typeof value.valueCode === 'string' ? { valueCode: value.valueCode } : {}),
+    ...(typeof value.valueString === 'string' ? { valueString: value.valueString } : {}),
+    ...(part ? { part } : {}),
+  };
+}
+
+function extractPropertyCodes(
+  parameters: ParametersResource,
+  relationship: 'parent' | 'child',
+): string[] {
+  const codes = new Set<string>();
+  for (const parameter of parameters.parameter) {
+    if (parameter.name !== 'property' || !parameter.part) continue;
+    const isRelationship = parameter.part.some(part =>
+      part.name === 'code' && part.valueCode === relationship
+    );
+    if (!isRelationship) continue;
+    const value = parameter.part.find(part => part.name === 'value')?.valueCode;
+    if (value) codes.add(value);
+  }
+  return [...codes];
+}
+
+function isPresent<T>(value: T | null): value is T {
+  return value !== null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

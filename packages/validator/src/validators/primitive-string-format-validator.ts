@@ -1,12 +1,235 @@
-import { createValidationIssue } from '../issues/index.js';
-import { normalizeResourceType } from '../issues/resource-type-normalizer.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
-import {
-  createStringMaxLengthIssue,
-  isWhitespaceOnlyString,
-} from './string-character-rules.js';
-import { createMarkdownEmbeddedHtmlIssue } from './markdown-embedded-html-rules.js';
-import { validateIdPrimitiveFormat } from './primitive-identifier-format-rules.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { createValidationIssue } from '../issues/index.js';
+import { normalizeResourceType } from '../issues/issue-factory.js';
+
+// JS `\s` misses U+0085 (NEL), which both Unicode and the HL7 reference
+// validator treat as whitespace — without it the params-ws exotic-whitespace
+// fixture reads as "has content" and the wrong rule fires.
+const WHITESPACE_ONLY = /^[\s\u0085]+$/;
+
+export function isWhitespaceOnlyString(value: string): boolean {
+  return value.length > 0 && WHITESPACE_ONLY.test(value);
+}
+
+// XML 1.0 forbids C0 control characters other than tab (0x09), LF (0x0a) and
+// CR (0x0d). FHIR instances must survive JSON→XML round-trips, so the
+// reference validator warns on them in any string value ("illegal in the XML
+// version of FHIR"). Code-point comparison instead of a character-class regex
+// keeps control characters out of source and satisfies no-control-regex.
+function isIllegalXmlCodePoint(codePoint: number): boolean {
+  return codePoint < 0x20 && codePoint !== 0x09 && codePoint !== 0x0a && codePoint !== 0x0d;
+}
+
+/** Distinct offending characters as lowercase hex, in order of appearance. */
+export function findIllegalXmlCharacters(value: string): string[] {
+  // Most FHIR strings contain no C0 characters. This native scan admits a
+  // superset (including tabs and line breaks); the original rule classifies hits.
+  if (!/[^\u0020-\uFFFF]/.test(value)) return [];
+  const seen = new Set<string>();
+  const hexes: string[] = [];
+  for (const char of value) {
+    const codePoint = char.codePointAt(0)!;
+    if (!isIllegalXmlCodePoint(codePoint)) continue;
+    const hex = codePoint.toString(16);
+    if (seen.has(hex)) continue;
+    seen.add(hex);
+    hexes.push(hex);
+  }
+  return hexes;
+}
+
+/** Maximum byte length permitted by the FHIR `string` datatype (1 MB). */
+export const FHIR_STRING_MAX_BYTES = 1_048_576;
+
+/**
+ * Returns the UTF-8 byte length when a string exceeds FHIR's 1 MB `string`
+ * limit, or `null` when within bounds. Fast-paths short strings without
+ * allocating a UTF-8 buffer.
+ */
+export function exceededFhirStringByteLength(value: string): number | null {
+  // Each UTF-16 code unit encodes to at most 3 UTF-8 bytes (surrogate pairs
+  // are 2 code units → 4 bytes, i.e. 2 bytes per code unit), so any string
+  // with length <= floor(1_048_576 / 3) cannot exceed 1 MB.
+  if (value.length <= 349_525) return null;
+  let bytes = 0;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes > FHIR_STRING_MAX_BYTES ? bytes : null;
+}
+
+export function createStringMaxLengthIssue(
+  value: string,
+  path: string,
+  profileUrl?: string,
+): ValidationIssue | null {
+  const byteLength = exceededFhirStringByteLength(value);
+  if (byteLength === null) return null;
+  return createValidationIssue({
+    code: 'structural-invalid-format',
+    path,
+    resourceType: normalizeResourceType('Unknown', path),
+    profile: profileUrl,
+    customMessage: `value is longer than permitted maximum length of 1 MB (${FHIR_STRING_MAX_BYTES} bytes)`,
+    severityOverride: 'error',
+    details: { byteLength, maxBytes: FHIR_STRING_MAX_BYTES },
+  });
+}
+
+/** Mirrors the HL7 reference validator's wording, singular vs plural. */
+export function formatIllegalXmlCharacterMessage(hexes: string[]): string {
+  return hexes.length === 1
+    ? `This content includes the character [${hexes[0]}] (hex value). `
+      + 'This character is illegal in the XML version of FHIR, and there is generally no valid use for such characters'
+    : `This content includes the characters [${hexes.join(', ')}] (hex values). `
+      + 'These characters are illegal in the XML version of FHIR, and there is generally no valid use for such characters';
+}
+
+const VALID_OID_REGEX = /^urn:oid:[0-2](\.(0|[1-9][0-9]*))+$/;
+const VALID_ID_REGEX = /^[A-Za-z0-9\-.]{1,64}$/;
+const TOP_LEVEL_RESOURCE_ID_RE = /^[A-Za-z]+\.id$/;
+const CONTAINED_RESOURCE_ID_RE = /\.contained\[\d+\](?:\/\*[^*]*\*\/)?\.id$/;
+
+const MAX_VALUE_PREVIEW = 120;
+
+function previewBounded(value: string): string {
+  return value.length <= MAX_VALUE_PREVIEW
+    ? value
+    : `${value.slice(0, MAX_VALUE_PREVIEW)}... (${value.length} characters)`;
+}
+
+/**
+ * Validates FHIR `oid` primitive values (which derive from `uri` and restrict to `urn:oid:<arcs>`).
+ */
+export function validateOidPrimitiveIssues(
+  value: string,
+  path: string,
+  resourceType: string,
+  profileUrl?: string,
+): ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+
+  if (value.startsWith('oid:')) {
+    issues.push(createValidationIssue({
+      code: 'structural-invalid-uri',
+      path,
+      resourceType,
+      profile: profileUrl,
+      customMessage: 'URI values cannot start with oid:',
+      severityOverride: 'error',
+    }));
+  } else if (/\s/.test(value)) {
+    issues.push(createValidationIssue({
+      code: 'structural-invalid-uri',
+      path,
+      resourceType,
+      profile: profileUrl,
+      customMessage: `URI values cannot have whitespace('${previewBounded(value)}')`,
+      severityOverride: 'error',
+    }));
+  }
+
+  if (!value.startsWith('urn:oid:')) {
+    issues.push(createValidationIssue({
+      code: 'structural-invalid-format',
+      path,
+      resourceType,
+      profile: profileUrl,
+      customMessage: 'OIDs must start with urn:oid:',
+      severityOverride: 'error',
+    }));
+  } else if (!VALID_OID_REGEX.test(value)) {
+    issues.push(createValidationIssue({
+      code: 'structural-invalid-format',
+      path,
+      resourceType,
+      profile: profileUrl,
+      customMessage: `OIDs must be valid (${previewBounded(value.slice(8))})`,
+      severityOverride: 'error',
+    }));
+  }
+
+  return issues;
+}
+
+/**
+ * Validates FHIR `id` primitive values (`[A-Za-z0-9\-.]{1,64}`), skipping Resource.id
+ * and contained Resource.id which are already validated by `validateResourceId`.
+ */
+export function validateIdPrimitiveFormat(
+  value: string,
+  path: string,
+  profileUrl?: string,
+): ValidationIssue | null {
+  if (TOP_LEVEL_RESOURCE_ID_RE.test(path) || CONTAINED_RESOURCE_ID_RE.test(path)) {
+    return null;
+  }
+  if (VALID_ID_REGEX.test(value)) return null;
+  return createValidationIssue({
+    code: 'structural-invalid-id',
+    path,
+    resourceType: normalizeResourceType('Unknown', path),
+    profile: profileUrl,
+    customMessage: `id value '${previewBounded(value)}' is not valid`,
+    severityOverride: 'error',
+  });
+}
+
+export interface MarkdownValidationPolicy {
+  /** When false (HL7 `-no-html-in-markdown`), embedded HTML tags emit errors instead of warnings. */
+  allowHtml?: boolean;
+}
+
+const activeMarkdownPolicy = new AsyncLocalStorage<MarkdownValidationPolicy>();
+
+/** Run a synchronous or asynchronous validation callback under an explicit markdown policy. */
+export function withMarkdownValidationPolicy<T>(
+  policy: MarkdownValidationPolicy,
+  callback: () => T,
+): T {
+  return activeMarkdownPolicy.run(policy, callback);
+}
+
+/**
+ * HL7 FHIR-38714: detect unescaped HTML-like tags in FHIR markdown primitives,
+ * ignoring inline code spans and fenced code blocks.
+ */
+export function createMarkdownEmbeddedHtmlIssue(
+  value: string,
+  path: string,
+  profileUrl?: string,
+): ValidationIssue | null {
+  const withoutCode = value.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, '').replace(/`[^`\n]+`/g, '');
+  const match = withoutCode.match(/<\/?[A-Za-z][A-Za-z0-9-]*(?:[\s/][^>\n\r]*)?>/);
+  if (!match) return null;
+  const allowHtml = activeMarkdownPolicy.getStore()?.allowHtml ?? true;
+  return createValidationIssue({
+    code: 'markdown-embedded-html',
+    path,
+    resourceType: normalizeResourceType('Unknown', path),
+    profile: profileUrl,
+    customMessage:
+      `The markdown contains content that appears to be an embedded HTML tag starting at '${match[0].slice(0, 2)}'. `
+      + 'This will (or SHOULD) be escaped by the presentation layer. The content should be checked to confirm that this is the desired behaviour',
+    severityOverride: allowHtml ? 'warning' : 'error',
+  });
+}
 
 const INVALID_FORMAT_VALUE_PREVIEW_LIMIT = 120;
 
@@ -15,76 +238,61 @@ const INVALID_FORMAT_VALUE_PREVIEW_LIMIT = 120;
 const MIN_PLAUSIBLE_YEAR = 1800;
 const MAX_PLAUSIBLE_YEAR = 2106;
 
+const PHI_SENSITIVE_TEMPORAL_PATH = /(?:^|\.)(?:birthDate|deceasedDateTime|deceasedDate|bornDate|bornDateTime)$/i;
+
+function createRedactedFormatIssue(
+  path: string, profileUrl: string | undefined, message: string, valueLength: number,
+  expectedType: string, fixHint: string, code = 'structural-invalid-format',
+): ValidationIssue {
+  return createValidationIssue({
+    code, path, resourceType: normalizeResourceType('Unknown', path), profile: profileUrl,
+    customMessage: message, severityOverride: 'error', details: { expectedType, valueLength, fixHint },
+  });
+}
+
 export function validatePrimitiveStringFormat(
-  value: string,
-  effectiveType: string,
-  path: string,
-  profileUrl?: string,
-  fhirVersion: 'R4' | 'R5' | 'R6' = 'R4',
+  value: string, effectiveType: string, path: string, profileUrl?: string, fhirVersion: 'R4' | 'R5' | 'R6' = 'R4',
 ): ValidationIssue | null {
   switch (effectiveType) {
     case 'date':
-      return isValidFhirDate(value)
-        ? null
-        : createInvalidFormatIssue(
-          path,
-          profileUrl,
-          `Invalid date format: ${formatInvalidValueForMessage(value)}`,
-          value,
-          'date',
-        );
+      return isValidFhirDate(value) ? null : createRedactedFormatIssue(
+        path, profileUrl, 'Invalid date format', value.length, 'date',
+        'Use a valid FHIR date (YYYY, YYYY-MM, or YYYY-MM-DD).',
+      );
     case 'dateTime':
-    case 'instant':
+    case 'instant': {
+      const dtHint = `Use a valid FHIR ${effectiveType}: include seconds when a time is present and include a timezone (Z or +/-HH:MM).`;
       if (value.includes('T') && !/[Z+-]/.test(value.split('T')[1] || '')) {
-        return createInvalidFormatIssue(
-          path,
-          profileUrl,
-          'If a date has a time, it must have a timezone',
-          value,
-          effectiveType,
-        );
+        return PHI_SENSITIVE_TEMPORAL_PATH.test(path)
+          ? createRedactedFormatIssue(path, profileUrl, 'If a date has a time, it must have a timezone', value.length, effectiveType, dtHint)
+          : createInvalidFormatIssue(path, profileUrl, 'If a date has a time, it must have a timezone', value, effectiveType);
       }
-      return isValidFhirDateTime(value, effectiveType)
-        ? null
-        : createInvalidFormatIssue(
-          path,
-          profileUrl,
-          `Invalid ${effectiveType} format: ${formatInvalidValueForMessage(value)}`,
-          value,
-          effectiveType,
-        );
+      if (isValidFhirDateTime(value, effectiveType)) return null;
+      return PHI_SENSITIVE_TEMPORAL_PATH.test(path)
+        ? createRedactedFormatIssue(path, profileUrl, `Invalid ${effectiveType} format`, value.length, effectiveType, dtHint)
+        : createInvalidFormatIssue(path, profileUrl, `Invalid ${effectiveType} format: ${formatInvalidValueForMessage(value)}`, value, effectiveType);
+    }
     case 'time':
-      return /^([01]\d|2[0-3]):[0-5]\d:([0-5]\d|60)(\.\d+)?$/.test(value)
-        ? null
-        : createInvalidFormatIssue(
-          path,
-          profileUrl,
-          `Invalid time format: ${formatInvalidValueForMessage(value)}`,
-          value,
-          'time',
-        );
+      return /^([01]\d|2[0-3]):[0-5]\d:([0-5]\d|60)(\.\d+)?$/.test(value) ? null : createRedactedFormatIssue(
+        path, profileUrl, 'Invalid time format', value.length, 'time', 'Use a valid FHIR time (HH:MM:SS or HH:MM:SS.sss).',
+      );
     case 'base64Binary':
       return validateBase64Binary(value, path, profileUrl, fhirVersion);
     case 'code':
-      // A Coding's code answers to the terminology hygiene rule instead.
       if (/(?:\.coding\[\d+\]|\.(?:value|answer|pattern|fixed)Coding)\.code$/.test(path)) return null;
-      return /^[^\s]+(?: [^\s]+)*$/.test(value)
-        ? null
-        : createInvalidFormatIssue(
-          path,
-          profileUrl,
-          `The code '${value}' is not valid (whitespace rules)`,
-          value,
-          'code',
-        );
+      return /^[^\s]+(?: [^\s]+)*$/.test(value) ? null : createInvalidFormatIssue(
+        path, profileUrl, `The code ${formatInvalidValueForMessage(value)} is not valid (whitespace rules)`, value, 'code',
+      );
     case 'id':
       return validateIdPrimitiveFormat(value, path, profileUrl);
+    case 'uuid':
+      return /^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value) ? null : createRedactedFormatIssue(
+        path, profileUrl, 'Invalid uuid format', value.length, 'uuid', 'Use a valid lowercase urn:uuid:<8-4-4-4-12> identifier.',
+      );
     case 'string':
-      return createStringMaxLengthIssue(value, path, profileUrl)
-        ?? createStringWhitespacePaddingIssue(value, path, profileUrl);
+      return createStringMaxLengthIssue(value, path, profileUrl) ?? createStringWhitespacePaddingIssue(value, path, profileUrl);
     case 'markdown':
-      return createStringMaxLengthIssue(value, path, profileUrl)
-        ?? createMarkdownEmbeddedHtmlIssue(value, path, profileUrl);
+      return createStringMaxLengthIssue(value, path, profileUrl) ?? createMarkdownEmbeddedHtmlIssue(value, path, profileUrl);
     default:
       return null;
   }
@@ -287,12 +495,13 @@ export function validateBase64BinaryIssues(
   const issues: ValidationIssue[] = [];
 
   if (!isValidBase64Binary(compact)) {
-    issues.push(createInvalidFormatIssue(
+    issues.push(createRedactedFormatIssue(
       path,
       profileUrl,
       `Invalid base64Binary format at ${path}`,
-      value,
+      value.length,
       'base64Binary',
+      'Provide valid RFC 4648 base64-encoded data without illegal characters or invalid padding.',
       'structural-invalid-base64-format',
     ));
     // Bad length alone (all chars legal base64, only % 4 !== 0) fails the

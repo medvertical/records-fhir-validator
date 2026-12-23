@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -6,10 +6,7 @@ import { ValueSetCache } from '../valueset-cache.js';
 import { ValueSetPackageLoader } from '../valueset-package-loader.js';
 import { ValueSetPackageResourceAccess } from '../valueset-package-resource-access.js';
 import { clearPackageCanonicalIndex } from '../valueset-package-search.js';
-import {
-  isBetterPackageCandidate,
-  type PackageMatchCandidate,
-} from '../valueset-package-utils.js';
+import { isBetterPackageCandidate, type PackageMatchCandidate } from '../valueset-types.js';
 
 describe('isBetterPackageCandidate', () => {
   it('prefers the higher resourceVersion across multi-year packages sharing a package version', () => {

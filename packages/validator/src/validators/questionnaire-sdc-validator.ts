@@ -1,7 +1,8 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/index.js';
-import type { QuestionnaireItem, QuestionnaireResponseAnswer, QuestionnaireResponseItem } from './questionnaire-types.js';
-import { visitQuestionnaireResponseItems } from './questionnaire-response-traversal.js';
+import { compileSafeRegex, MAX_SAFE_REGEX_INPUT_LENGTH } from '../utils/safe-regex.js';
+import { visitQuestionnaireResponseItems } from './questionnaire-quantity-answer.js';
+import type { QuestionnaireItem, QuestionnaireResponseAnswer, QuestionnaireResponseItem } from './terminology-api-client.js';
 
 export function validateQuestionnaireSdcConstraints(
     items: unknown[],
@@ -99,7 +100,7 @@ function validateTextAnswerConstraints(
                 code: 'questionnaire-sdc-minlength',
                 path: answerPath,
                 resourceType: 'QuestionnaireResponse',
-                customMessage: `The answer '${strVal}' is shorter then the required minimum length of ${minLen}`,
+                customMessage: `The answer is shorter than the required minimum length of ${minLen}`,
                 severityOverride: 'error',
             }));
         }
@@ -108,7 +109,7 @@ function validateTextAnswerConstraints(
                 code: 'questionnaire-sdc-maxlength',
                 path: answerPath,
                 resourceType: 'QuestionnaireResponse',
-                customMessage: `The answer '${strVal}' is longer then the allowed maximum length of ${maxLen}`,
+                customMessage: `The answer is longer than the allowed maximum length of ${maxLen}`,
                 severityOverride: 'error',
             }));
         }
@@ -135,27 +136,27 @@ function validateRegexAnswer(
     entryFormat: string | undefined,
     answerPath: string,
 ): ValidationIssue[] {
-    try {
-        if (new RegExp(regex).test(value)) return [];
-        const hint = entryFormat ? ` '${entryFormat}'` : '';
-        return [createValidationIssue({
-            code: 'questionnaire-sdc-regex',
-            path: answerPath,
-            resourceType: 'QuestionnaireResponse',
-            customMessage: `The answer '${value}' does not conform to the expected format${hint} (regex '${regex}')`,
-            severityOverride: 'error',
-        })];
-    } catch {
-        // A regex the questionnaire author wrote wrong must not silently turn
-        // into "the answer is fine" — the constraint simply was not applied.
+    const compiled = value.length <= MAX_SAFE_REGEX_INPUT_LENGTH ? compileSafeRegex(regex) : null;
+    if (!compiled) {
+        // A regex the questionnaire author wrote wrong or that exceeds safety bounds
+        // must not silently turn into "the answer is fine" — the constraint was not applied.
         return [createValidationIssue({
             code: 'questionnaire-sdc-regex-unevaluable',
             path: answerPath,
             resourceType: 'QuestionnaireResponse',
-            customMessage: `The answer could not be checked because the questionnaire's regex constraint '${regex}' is not a valid regular expression`,
+            customMessage: `The answer could not be checked because the questionnaire's regex constraint '${regex}' is invalid or unsafe to evaluate`,
             severityOverride: 'warning',
         })];
     }
+    if (compiled.test(value)) return [];
+    const hint = entryFormat ? ` '${entryFormat}'` : '';
+    return [createValidationIssue({
+        code: 'questionnaire-sdc-regex',
+        path: answerPath,
+        resourceType: 'QuestionnaireResponse',
+        customMessage: `The answer does not conform to the expected format${hint} (regex '${regex}')`,
+        severityOverride: 'error',
+    })];
 }
 
 function validateMaxDecimalPlaces(
@@ -171,20 +172,31 @@ function validateMaxDecimalPlaces(
         const decimalCandidate = getDecimalPlacesCandidate(item.answer[ai]);
         if (decimalCandidate === undefined) continue;
         const decimalText = String(decimalCandidate);
-        const dotIdx = decimalText.indexOf('.');
-        const actualDp = dotIdx < 0 ? 0 : decimalText.length - dotIdx - 1;
+        const actualDp = countDecimalPlaces(decimalText);
         if (actualDp > maxDp) {
             issues.push(createValidationIssue({
                 code: 'questionnaire-sdc-maxdecimalplaces',
                 path: `${itemPath}.answer[${ai}].value`,
                 resourceType: 'QuestionnaireResponse',
-                customMessage: `The value ${decimalText} has too many decimal places (limit = ${maxDp})`,
+                customMessage: `The decimal value has ${actualDp} decimal places (limit = ${maxDp})`,
                 severityOverride: 'error',
             }));
         }
     }
 
     return issues;
+}
+
+function countDecimalPlaces(decimalText: string): number {
+    const trimmed = decimalText.trim();
+    const match = /^[-+]?\d+(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(trimmed);
+    if (!match) {
+        const dotIdx = trimmed.indexOf('.');
+        return dotIdx < 0 ? 0 : trimmed.length - dotIdx - 1;
+    }
+    const fracLen = match[1]?.length ?? 0;
+    const exponent = match[2] ? Number.parseInt(match[2], 10) : 0;
+    return Math.max(0, fracLen - exponent);
 }
 
 function getDecimalPlacesCandidate(answer: QuestionnaireResponseAnswer): number | string | undefined {
@@ -231,6 +243,7 @@ function validateAnswerAgainstExtensions(
 
         const actual = extractAnswerValueForCompare(answer);
         if (actual === null) continue;
+        if (!areComparableQuantityUnits(actual, boundValue)) continue;
 
         const cmp = compareOrdinalValues(actual.value, boundValue.value);
         if (cmp === null) continue;
@@ -240,7 +253,7 @@ function validateAnswerAgainstExtensions(
                 code: 'questionnaire-sdc-minvalue',
                 path: answerPath,
                 resourceType: 'QuestionnaireResponse',
-                customMessage: `The value ${actual.value} is less than the allowed minimum of ${boundValue.value}`,
+                customMessage: `The ${actual.type} value is less than the allowed minimum of ${boundValue.value}`,
                 severityOverride: 'error',
             }));
         } else if (ext.url === maxUrl && cmp > 0) {
@@ -248,7 +261,7 @@ function validateAnswerAgainstExtensions(
                 code: 'questionnaire-sdc-maxvalue',
                 path: answerPath,
                 resourceType: 'QuestionnaireResponse',
-                customMessage: `The value ${actual.value} is greater than the allowed maximum of ${boundValue.value}`,
+                customMessage: `The ${actual.type} value is greater than the allowed maximum of ${boundValue.value}`,
                 severityOverride: 'error',
             }));
         }
@@ -257,17 +270,38 @@ function validateAnswerAgainstExtensions(
     return issues;
 }
 
-function extractExtensionValue(ext: Record<string, unknown>): { type: string; value: unknown } | null {
+type ComparableAnswerValue = { type: string; value: unknown; unit?: string };
+
+function readQuantityComparable(raw: unknown): ComparableAnswerValue | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const quantity = raw as { value?: unknown; code?: unknown; unit?: unknown };
+    if (quantity.value === undefined) return null;
+    const unit = typeof quantity.code === 'string'
+        ? quantity.code
+        : typeof quantity.unit === 'string'
+            ? quantity.unit
+            : undefined;
+    return { type: 'quantity', value: quantity.value, ...(unit ? { unit } : {}) };
+}
+
+function areComparableQuantityUnits(a: ComparableAnswerValue, b: ComparableAnswerValue): boolean {
+    if (a.type !== 'quantity' || b.type !== 'quantity') return true;
+    if (!a.unit || !b.unit) return true;
+    return a.unit.trim().toLowerCase() === b.unit.trim().toLowerCase();
+}
+
+function extractExtensionValue(ext: Record<string, unknown>): ComparableAnswerValue | null {
     for (const key of Object.keys(ext)) {
         if (key.startsWith('value') && key !== 'value') {
-            const type = key.slice('value'.length);
-            return { type: type.toLowerCase(), value: ext[key] };
+            const type = key.slice('value'.length).toLowerCase();
+            if (type === 'quantity') return readQuantityComparable(ext[key]);
+            return { type, value: ext[key] };
         }
     }
     return null;
 }
 
-function extractAnswerValueForCompare(answer: QuestionnaireResponseAnswer): { type: string; value: unknown } | null {
+function extractAnswerValueForCompare(answer: QuestionnaireResponseAnswer): ComparableAnswerValue | null {
     if (answer.valueBoolean !== undefined) return { type: 'boolean', value: answer.valueBoolean };
     if (answer.valueDecimal !== undefined) return { type: 'decimal', value: answer.valueDecimal };
     if (answer.valueInteger !== undefined) return { type: 'integer', value: answer.valueInteger };
@@ -276,10 +310,7 @@ function extractAnswerValueForCompare(answer: QuestionnaireResponseAnswer): { ty
     if (answer.valueTime !== undefined) return { type: 'time', value: answer.valueTime };
     if (answer.valueString !== undefined) return { type: 'string', value: answer.valueString };
     if (answer.valueUri !== undefined) return { type: 'uri', value: answer.valueUri };
-    if (answer.valueQuantity !== undefined) {
-        const quantity = answer.valueQuantity as { value?: number };
-        return { type: 'quantity', value: quantity?.value };
-    }
+    if (answer.valueQuantity !== undefined) return readQuantityComparable(answer.valueQuantity);
     return null;
 }
 
@@ -301,4 +332,42 @@ function compareOrdinalValues(a: unknown, b: unknown): number | null {
         return Number.isFinite(an) ? Math.sign(an - b) : null;
     }
     return null;
+}
+
+/**
+ * A response authored outside the questionnaire's effective period draws a
+ * warning from the reference validator (QuestionnaireValidator.checkAuthoringDate).
+ */
+export function validateAuthoredWithinEffectivePeriod(
+  response: Record<string, unknown>,
+  questionnaire: Record<string, unknown>,
+): ValidationIssue[] {
+  const authored = typeof response.authored === 'string' ? response.authored : undefined;
+  const period = asRecord(questionnaire.effectivePeriod);
+  if (!authored || !period) return [];
+  const moment = Date.parse(authored);
+  if (Number.isNaN(moment)) return [];
+  const issues: ValidationIssue[] = [];
+  const bound = (value: unknown) => (typeof value === 'string' ? Date.parse(value) : Number.NaN);
+  if (moment > bound(period.end)) {
+    issues.push(periodIssue(`The authored date '${authored}' is after the end of the permitted period defined in the Questionnaire ('${String(period.end)}')`));
+  }
+  if (moment < bound(period.start)) {
+    issues.push(periodIssue(`The authored date '${authored}' is before the start of the permitted period defined in the Questionnaire ('${String(period.start)}')`));
+  }
+  return issues;
+}
+
+function periodIssue(message: string): ValidationIssue {
+  return createValidationIssue({
+    code: 'questionnaire-authored-outside-period',
+    path: 'QuestionnaireResponse.authored',
+    resourceType: 'QuestionnaireResponse',
+    customMessage: message,
+    severityOverride: 'warning',
+  });
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }

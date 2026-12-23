@@ -1,10 +1,10 @@
-import type { AppliedProfileBasis } from './batch-validator.js';
-import type { ReferenceResolver } from '../validators/slicing-validator.js';
 import type { ProfileApplicationSource } from '@records-fhir/validation-types';
-import type { MultiAspectDeps } from './multi-aspect-dependencies.js';
-import type { MultiAspectValidateResult } from './multi-aspect-types.js';
+import type { AppliedProfileBasis } from './batch-validator.js';
+import type { MultiAspectDeps } from './multi-aspect-bundle-entry-validation.js';
 import { MultiAspectValidationSession } from './multi-aspect-validation-session.js';
+import type { MultiAspectValidateResult } from './validation-utils.js';
 import type { CustomRuleSelectedRelease } from '../custom-rules/applicability.js';
+import type { ReferenceResolver } from '../validators/slicing-validator.js';
 
 /** Compose one isolated validation session, including its profile cache and recursive context. */
 export function buildMultiAspectValidateCallback(

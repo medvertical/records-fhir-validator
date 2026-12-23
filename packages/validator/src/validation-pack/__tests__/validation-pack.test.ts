@@ -1,33 +1,21 @@
+import { DEFAULT_ENGINE_VALIDATION_SETTINGS_R4, type ValidationIssue } from '@records-fhir/validation-types';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
 import * as tar from 'tar';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ValidationIssue } from '@records-fhir/validation-types';
-import { DEFAULT_ENGINE_VALIDATION_SETTINGS_R4 } from '@records-fhir/validation-types';
 import { convertGematikRules } from '../../advisor/advisor-rules.js';
-import { readStablePackageFile } from '../../package/package-file-read-authority.js';
-import { parseCompiledValidationPack, type CompiledValidationPack } from '../compiled-validation-pack-schema.js';
-import {
-  buildDependencyListPackagePins,
-  buildRecordsConfigFromPack,
-  evaluatePackWithOrSemantics,
-} from '../compiled-pack-runtime-config.js';
-import { materializePackPackageView, storePackageArchive } from '../content-addressed-package-store.js';
-import { resolveHapiMessageIdCodes } from '../hapi-message-id-map.js';
-import { applyValidationPackIssuePolicies, checkAcceptedEncoding } from '../validation-pack-policy.js';
-import {
-  evaluateSupportedProfilePolicy,
-  matchesPackSelector,
-  resolveCandidateDependencyLists,
-} from '../validation-pack-routing.js';
-import { projectSemanticAspectResult, resolveSemanticAspectPlan } from '../../core/semantic-aspect-plan.js';
+import { projectSemanticAspectResult, resolveSemanticAspectPlan } from '../../core/multi-aspect-profile-conformance.js';
 import { RecordsValidator } from '../../core/validator-engine.js';
+import { applyNumberSources, applyResourceRawFormat, extractNumberSources, extractResourceRawFormat, getResourceRawFormat, numberSource, recordNumberSource } from '../../input/fhir-xml-node-converter.js';
 import { parseFhirJson, parseFhirXml } from '../../input/index.js';
-import { applyNumberSources, extractNumberSources, numberSource, recordNumberSource } from '../../input/number-source.js';
-import { applyResourceRawFormat, extractResourceRawFormat, getResourceRawFormat } from '../../input/raw-format.js';
-import { createIsolatedSlicingValueSetLoader } from '../../validators/slicing-valueset-loader.js';
+import { readStablePackageFile } from '../../package/package-profile-patterns.js';
+import { parseCompiledValidationPack, type CompiledValidationPack } from '../compiled-validation-pack-schema.js';
+import { materializePackPackageView, storePackageArchive } from '../content-addressed-package-store.js';
+import { buildDependencyListPackagePins, buildRecordsConfigFromPack, evaluatePackWithOrSemantics } from '../minimal-zip-reader.js';
+import { applyValidationPackIssuePolicies, checkAcceptedEncoding, evaluateSupportedProfilePolicy, matchesPackSelector, resolveCandidateDependencyLists, resolveHapiMessageIdCodes } from '../validation-pack-routing.js';
+import { createIsolatedSlicingValueSetLoader } from '../../validators/slicing-validator.js';
 
 const tempDirs: string[] = [];
 

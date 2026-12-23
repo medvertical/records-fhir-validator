@@ -1,18 +1,10 @@
-import * as fs from 'fs/promises';
-import * as path from 'path';
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
 import * as tar from 'tar';
 import { logger } from '../logger.js';
-import {
-  isIgnorablePackageArchiveMetadata,
-  isSafePackageArchiveEntry,
-  MAX_ARCHIVE_ENTRIES,
-  MAX_ARCHIVE_TOTAL_BYTES,
-  packageErrorMetadata,
-} from './package-artifact-policy.js';
-import { replaceInstalledPackageDirectory } from './package-directory-replacement.js';
-import { resolveContainedTemporaryPath } from './package-downloader-paths.js';
+import { isIgnorablePackageArchiveMetadata, isSafePackageArchiveEntry, MAX_ARCHIVE_ENTRIES, MAX_ARCHIVE_TOTAL_BYTES, packageErrorMetadata, resolveContainedTemporaryPath } from './package-artifact-policy.js';
 import type { PackageInstallationStore } from './package-installation-store.js';
-import { invalidatePackageProfileIndex } from './package-profile-index-metadata.js';
+import { invalidatePackageProfileIndex, replaceInstalledPackageDirectory } from './package-profile-patterns.js';
 import { prepareInstalledProfileMetadata } from './prepared-profile-artifact.js';
 
 export class PackageArchiveInstaller {

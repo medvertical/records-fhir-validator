@@ -1,12 +1,22 @@
-import type { BundleEntry, BundleIssue } from './bundle-reference-types.js';
+import type { BundleEntry, BundleIssue } from './bundle-reference-finder.js';
+
+function safeDecodeURIComponent(value: string): string | null {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+}
 
 function parseRestfulFullUrlResourceIdentity(fullUrl: string): { resourceType: string; id: string } | null {
   const match = fullUrl.match(/(?:^|\/)([A-Z][a-zA-Z]+)\/([^/?#|]+)$/);
   if (!match) return null;
+  const decodedId = safeDecodeURIComponent(match[2]);
+  if (decodedId === null) return null;
 
   return {
     resourceType: match[1],
-    id: decodeURIComponent(match[2]),
+    id: decodedId,
   };
 }
 

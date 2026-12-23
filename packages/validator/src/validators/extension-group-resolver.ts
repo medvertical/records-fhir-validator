@@ -1,9 +1,15 @@
-import {
-  findChoiceSidecarProperty,
-  findConcreteChoiceProperty,
-} from '../core/fhir-choice-property.js';
-import { isRecord } from '../core/fhir-resource.js';
-import { resolveFhirSegmentValue } from '../core/fhir-primitive-sidecar.js';
+import type { ValidationIssue } from '@records-fhir/validation-types';
+import { findChoiceSidecarProperty, findConcreteChoiceProperty, resolveFhirSegmentValue } from '../core/fhir-primitive-sidecar.js';
+import { isRecord, profileResourceTypeApplicability } from '../core/profile-loader-utils.js';
+import { ProfileReferenceUnavailableError, profileReferenceUnavailableIssue } from '../core/profile-reference-package-inventory.js';
+import { profileMatchesCanonical } from '../core/sd-loader-filesystem.js';
+import type { StructureDefinition, StructureDefinitionLoader } from '../core/structure-definition-loader.js';
+import { urlMatchesRequestedFhirVersion, type FhirVersionFamily } from '../core/structure-definition-types.js';
+import { getDeclaredProfiles } from '../core/validation-utils.js';
+import { logger } from '../logger.js';
+import { profileCanonicalMetadata } from '../utils/sensitive-logging-metadata.js';
+import { extractExtensionDefinitions } from './extension-profile-validation.js';
+import type { ExtensionDefinition, ExtensionValidationContext } from './extension-universal-rules.js';
 
 export type GetValueAtPath<TResource> = (
   resource: TResource,
@@ -185,4 +191,118 @@ function wasVisitedAtIndex(
   if (indices) indices.add(index);
   else visited.set(value, new Set([index]));
   return false;
+}
+
+type ExtensionDefinitionContext = ReturnType<typeof extractExtensionDefinitions>;
+
+export function filterDefinitionContextForFhirVersion(
+  definitionContext: ExtensionDefinitionContext,
+  fhirVersion: FhirVersionFamily,
+): ExtensionDefinitionContext {
+  const byUrl = filterDefinitionsForFhirVersion(definitionContext.byUrl, fhirVersion);
+  const byPath = new Map<string, Map<string, ExtensionDefinition[]>>();
+
+  for (const [path, definitions] of definitionContext.byPath.entries()) {
+    const filtered = filterDefinitionListsForFhirVersion(definitions, fhirVersion);
+    if (filtered.size > 0) {
+      byPath.set(path, filtered);
+    }
+  }
+
+  return { byUrl, byPath, elements: definitionContext.elements };
+}
+
+export function filterDefinitionsForFhirVersion(
+  definitions: Map<string, ExtensionDefinition>,
+  fhirVersion: FhirVersionFamily,
+): Map<string, ExtensionDefinition> {
+  const filtered = new Map<string, ExtensionDefinition>();
+
+  for (const [url, definition] of definitions.entries()) {
+    if (!isExtensionDefinitionCompatible(definition, fhirVersion)) {
+      logger.debug('[ExtensionValidator] Skipping FHIR-version-incompatible extension definition', {
+        ...profileCanonicalMetadata(definition.profileUrl ?? definition.url),
+        fhirVersion,
+      });
+      continue;
+    }
+    filtered.set(url, definition);
+  }
+
+  return filtered;
+}
+
+function filterDefinitionListsForFhirVersion(
+  definitions: Map<string, ExtensionDefinition[]>,
+  fhirVersion: FhirVersionFamily,
+): Map<string, ExtensionDefinition[]> {
+  const filtered = new Map<string, ExtensionDefinition[]>();
+
+  for (const [url, list] of definitions.entries()) {
+    const compatible = list.filter(definition => {
+      if (isExtensionDefinitionCompatible(definition, fhirVersion)) return true;
+      logger.debug('[ExtensionValidator] Skipping FHIR-version-incompatible extension definition', {
+        ...profileCanonicalMetadata(definition.profileUrl ?? definition.url),
+        fhirVersion,
+      });
+      return false;
+    });
+    if (compatible.length > 0) filtered.set(url, compatible);
+  }
+
+  return filtered;
+}
+
+function isExtensionDefinitionCompatible(
+  definition: ExtensionDefinition,
+  fhirVersion: FhirVersionFamily,
+): boolean {
+  return [definition.url, definition.profileUrl]
+    .filter((url): url is string => typeof url === 'string' && url.length > 0)
+    .every(url => urlMatchesRequestedFhirVersion(url, fhirVersion));
+}
+
+export interface EmbeddedExtensionResourceScope {
+  context: ExtensionValidationContext;
+  knownUrls: Set<string>;
+  profiles: StructureDefinition[];
+  incomplete: boolean;
+  issues: ValidationIssue[];
+}
+
+/** An instance's declared profiles never inherit the container's package authority. */
+export async function loadEmbeddedExtensionResourceScope(
+  resource: Record<string, unknown> & { resourceType: string },
+  path: string,
+  parent: ExtensionValidationContext,
+  loader: Pick<StructureDefinitionLoader, 'loadProfile'> & Partial<Pick<StructureDefinitionLoader, 'matchesProfileRequest'>>,
+): Promise<EmbeddedExtensionResourceScope> {
+  const profiles: StructureDefinition[] = [];
+  const issues: ValidationIssue[] = [];
+  const knownUrls = new Set<string>();
+  for (const canonical of new Set(getDeclaredProfiles(resource))) {
+    try {
+      const profile = await loader.loadProfile(canonical, parent.fhirVersion);
+      if (!profile || profile.kind !== 'resource' || profile.abstract !== false
+        || !(loader.matchesProfileRequest?.(profile, canonical, parent.fhirVersion)
+          ?? profileMatchesCanonical(profile, canonical, parent.fhirVersion))
+        || profileResourceTypeApplicability(profile, resource.resourceType, parent.fhirVersion) !== true) {
+        throw new ProfileReferenceUnavailableError({ canonical, cause: 'embedded-resource-profile-unverified' });
+      }
+      profiles.push(profile);
+      const definitions = filterDefinitionContextForFhirVersion(extractExtensionDefinitions(profile), parent.fhirVersion);
+      for (const url of definitions.byUrl.keys()) knownUrls.add(url);
+    } catch (error: unknown) {
+      issues.push(profileReferenceUnavailableIssue(error instanceof ProfileReferenceUnavailableError ? error
+        : new ProfileReferenceUnavailableError({ canonical, cause: 'embedded-resource-profile-load-error' }), `${path}.meta.profile`));
+    }
+  }
+  const primary = profiles[0] ?? unprofiledResourceDefinition(resource.resourceType);
+  return { profiles, knownUrls, issues, incomplete: issues.length > 0,
+    context: { ...parent, resource, rootResource: parent.rootResource ?? parent.resource, profileSD: primary, profileUrl: primary.url } };
+}
+
+export function unprofiledResourceDefinition(resourceType: string): StructureDefinition {
+  return { resourceType: 'StructureDefinition', url: `http://hl7.org/fhir/StructureDefinition/${resourceType}`,
+    name: resourceType, type: resourceType, status: 'active', kind: 'resource', abstract: false };
 }

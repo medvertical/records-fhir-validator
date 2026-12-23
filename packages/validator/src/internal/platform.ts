@@ -13,15 +13,15 @@
  */
 
 export { getFhirPathModel } from '../core/fhirpath-context.js';
-export { normalizeCodeSystemIdentity, codeSystemIdentitiesEquivalent } from '../validators/code-system-canonical-aliases.js';
-export { canonicalVersionMatches } from '../core/sd-loader-version-utils.js';
+export { normalizeCodeSystemIdentity, codeSystemIdentitiesEquivalent } from '../validators/code-system-validation-evidence.js';
+export { canonicalVersionMatches } from '../core/structure-definition-types.js';
 export { suppressRedundantBindingWarnings } from '../core/validation-utils.js';
 export { addR6WarningIfNeeded } from '../utils/r6-support-warnings.js';
 export { detailedResultToOperationOutcome } from '../core/operation-outcome-converter.js';
-export { isPrimitiveType } from '../core/executors/structural-executor-helpers.js';
+export { isPrimitiveType } from '../core/executors/structural-primitive-sanity-rules.js';
 export { CustomRuleExecutor } from '../core/executors/custom-rule-executor.js';
-export { profileDatePolicySchema, ProfileDatePolicyValidator } from '../validators/profile-date-policy.js';
-export { ProfileVersionAliases } from '../core/profile-version-aliases.js';
+export { profileDatePolicySchema, ProfileDatePolicyValidator } from '../validators/fhirpath-sandbox.js';
+export { ProfileVersionAliases } from '../core/sd-loader-runtime.js';
 export {
   normalizeKnownStructureDefinitionCanonicalUrl,
   StructureDefinitionLoader,
@@ -34,7 +34,7 @@ export {
 export {
   isPackageAllowed,
   parseAllowedPackages,
-} from '../core/sd-loader-package-config.js';
+} from '../core/sd-loader-filesystem.js';
 export {
   PackageDownloader,
   type DownloadResult,
@@ -86,7 +86,7 @@ export {
   formatMessage,
   getHumanReadableMessage,
   HumanReadableTemplates,
-} from '../issues/message-formatting.js';
+} from '../issues/message-templates.js';
 export { MessageTemplates } from '../issues/message-templates.js';
 
 export {
@@ -99,7 +99,7 @@ export {
 export {
   applyValidationPackIssuePolicies,
   type ValidationPackPolicyConfig,
-} from '../validation-pack/validation-pack-policy.js';
+} from '../validation-pack/validation-pack-routing.js';
 export {
   createOutsideValidityIssue,
   createPackRoutingRejectionIssue,
@@ -110,7 +110,7 @@ export {
 export {
   buildRecordsConfigFromPack,
   evaluatePackWithOrSemantics,
-} from '../validation-pack/compiled-pack-runtime-config.js';
+} from '../validation-pack/minimal-zip-reader.js';
 export {
   materializePackPackageView,
   sha256Buffer,
@@ -118,6 +118,12 @@ export {
   type MaterializedPackView,
   type StoredPackageArtifact,
 } from '../validation-pack/content-addressed-package-store.js';
+export {
+  extractZipEntries,
+  MAX_ZIP_ENTRIES,
+  MAX_ZIP_TOTAL_BYTES,
+  type ZipExtractionLimits,
+} from '../validation-pack/minimal-zip-reader.js';
 
 export {
   evaluateCustomRuleApplicability,

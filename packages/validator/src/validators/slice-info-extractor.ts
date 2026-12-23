@@ -1,43 +1,60 @@
-/**
- * Slice Info Extractor
- *
- * Extracted from SlicingValidator. Builds SliceDefinition[] from a
- * StructureDefinition by scanning for slicing declarations and
- * collecting child patterns, fixed values, type constraints, and
- * binding codes.
- */
-
-import type { StructureDefinition, ElementDefinition, SlicingDefinition } from '../core/structure-definition-types.js';
+import type { ValidationIssue } from '@records-fhir/validation-types';
+import { getValidationTargets } from '../business-rules/element-validation-targets.js';
 import { getCompiledProfilePlan, type CompiledProfilePlan } from '../core/compiled-profile-plan.js';
-import type { SliceDefinition } from './slice-types.js';
-import { extractFixedFromElement, extractPatternFromElement, getValueAtPath } from './slice-utils.js';
-import { hasUnslicedDescendantConstraint } from './slice-discriminator-constraints.js';
-import { normalizeChildConstraintPath } from './slice-discriminator-path.js';
-import { loadResolvedCodeDiscriminatorEvidence, type ResolvedCodeDefinitionResolver } from './slice-resolved-code-discriminator.js';
-import { inferChoiceSliceType } from './slice-choice-type-inference.js';
+import type { ProfileReferenceSource } from '../core/profile-reference-package-inventory.js';
+import type { ElementDefinition, SlicingDefinition, StructureDefinition } from '../core/structure-definition-types.js';
+import { createValidationIssue } from '../issues/index.js';
 import { logger } from '../logger.js';
-import {
-  sensitiveValueMetadata,
-  terminologyTargetMetadata,
-} from '../utils/sensitive-logging-metadata.js';
-import {
-  childBindingAppliesToDiscriminatorPath,
-  collectChildBindingDiscriminatorPaths,
-  getElementTypes,
-  getNonEmptyString,
-  getSlicingDefinition,
-  inferInheritedSlicing,
-  isSliceInScope,
-  normalizeCodes,
-} from './slice-info-input.js';
-import {
-  applyRootSliceConstraints,
-  inheritParentSliceMetadata,
-  mergeAncestorTypeProfileSliceMetadata,
-  mergeChildTypeProfileConstraints,
-  mergeTypeProfilePatterns,
-  type TypeProfileResolverFn,
-} from './slice-info-inheritance.js';
+import { sensitiveValueMetadata, terminologyTargetMetadata } from '../utils/sensitive-logging-metadata.js';
+import { hasUnslicedDescendantConstraint, loadResolvedCodeDiscriminatorEvidence, usesResolvedCodeDiscrimination, type ResolvedCodeDefinitionResolver } from './slice-discriminator-constraints.js';
+import { applyRootSliceConstraints, inheritParentSliceMetadata, mergeAncestorTypeProfileSliceMetadata, mergeChildTypeProfileConstraints, mergeTypeProfilePatterns, type TypeProfileResolverFn } from './slice-info-inheritance.js';
+import { childBindingAppliesToDiscriminatorPath, collectChildBindingDiscriminatorPaths, getElementTypes, getNonEmptyString, getSlicingDefinition, inferInheritedSlicing, isSliceInScope, normalizeCodes } from './slice-info-input.js';
+import type { ReferenceResolver, SliceDefinition } from './slice-preparation-scope.js';
+import { normalizeChildConstraintPath } from './slice-type-shapes.js';
+import { extractFixedFromElement, extractPatternFromElement, getValueAtPath } from './slice-utils.js';
+import { assessElementSliceMembership } from './slicing-match-policy.js';
+
+export function inferChoiceSliceType(sliceDef: SliceDefinition, elementPath: string): void {
+  if (sliceDef.type && sliceDef.type.length > 0) return;
+
+  const choiceBase = elementPath.split('.').pop()?.replace('[x]', '');
+  if (!choiceBase || !elementPath.endsWith('[x]') || !sliceDef.sliceName.startsWith(choiceBase)) {
+    return;
+  }
+
+  const suffix = sliceDef.sliceName.slice(choiceBase.length);
+  const code = choiceSliceSuffixToTypeCode(suffix);
+  if (code) sliceDef.type = [{ code }];
+}
+
+const PRIMITIVE_CHOICE_TYPE_SUFFIXES = new Map<string, string>([
+  ['Base64Binary', 'base64Binary'],
+  ['Boolean', 'boolean'],
+  ['Canonical', 'canonical'],
+  ['Code', 'code'],
+  ['Date', 'date'],
+  ['DateTime', 'dateTime'],
+  ['Decimal', 'decimal'],
+  ['Id', 'id'],
+  ['Instant', 'instant'],
+  ['Integer', 'integer'],
+  ['Integer64', 'integer64'],
+  ['Markdown', 'markdown'],
+  ['Oid', 'oid'],
+  ['PositiveInt', 'positiveInt'],
+  ['String', 'string'],
+  ['Time', 'time'],
+  ['UnsignedInt', 'unsignedInt'],
+  ['Uri', 'uri'],
+  ['Url', 'url'],
+  ['Uuid', 'uuid'],
+  ['Xhtml', 'xhtml'],
+]);
+
+function choiceSliceSuffixToTypeCode(suffix: string): string | null {
+  if (!suffix) return null;
+  return PRIMITIVE_CHOICE_TYPE_SUFFIXES.get(suffix) ?? suffix;
+}
 
 export type { TypeProfileResolverFn } from './slice-info-inheritance.js';
 
@@ -78,6 +95,7 @@ export async function extractSlicingInfo(
   const buildSlice = async (element: ElementDefinition): Promise<SliceDefinition> => {
     const sliceDef: SliceDefinition = {
       sliceName: element.sliceName!,
+      elementId: getNonEmptyString(element.id) ?? `${element.path}:${element.sliceName}`,
       path: element.path,
       min: typeof element.min === 'number' && Number.isFinite(element.min) ? element.min : 0,
       max: getNonEmptyString(element.max) ?? '*',
@@ -343,4 +361,51 @@ async function resolveParentSlice(
   const parentElement = pathElements.find(candidate =>
     candidate.sliceName === parentName && (!parentId || candidate.id === parentId));
   return parentElement ? buildSlice(parentElement) : undefined;
+}
+
+/** Selected definition and occurrence identities belong only to this reference pass. */
+export async function prepareReferenceTargetSliceSelections(
+  resource: Record<string, unknown>,
+  profile: StructureDefinition,
+  resolveReference: ReferenceResolver,
+  loadDefinition: (url: string, source: ProfileReferenceSource) => Promise<StructureDefinition | null>,
+  onIncomplete?: (issue: ValidationIssue) => void,
+): Promise<ReadonlyMap<ElementDefinition, ReadonlySet<string>>> {
+  const selections = new Map<ElementDefinition, Set<string>>();
+  const elements = profile.snapshot?.element ?? [];
+  const counts = new Map<string, number>();
+  for (const element of elements) if (element.id) counts.set(element.id, (counts.get(element.id) ?? 0) + 1);
+  for (const base of elements) {
+    if (!base.id || !usesResolvedCodeDiscrimination(base.slicing?.discriminator ?? [])) continue;
+    const siblings = elements.filter(element => element.path === base.path && element.sliceName
+      && element.id === `${base.id}:${element.sliceName}`);
+    if (!siblings.some(element => element.type?.some(type => type.code === 'Reference' && type.targetProfile?.length))) continue;
+    for (const sibling of siblings) selections.set(sibling, new Set());
+    const targets = getValidationTargets(resource, base.path);
+    let info: Awaited<ReturnType<typeof extractSlicingInfo>> = null;
+    if (counts.get(base.id) === 1 && siblings.every(element => counts.get(element.id!) === 1)) {
+      info = await extractSlicingInfo(base.path, profile,
+        url => loadDefinition(url, profile), null, base.id, loadDefinition);
+    }
+    for (const target of targets) {
+      const proof = info && info.slices.length === siblings.length
+        ? assessElementSliceMembership(target.value, info.slices, info.slicing, resolveReference) : undefined;
+      if (proof?.state === 'matched') {
+        for (const sibling of siblings) {
+          if (proof.matchedSlices.some(slice => slice.sliceName === sibling.sliceName)) selections.get(sibling)!.add(target.fullPath);
+        }
+      }
+      if (!proof || proof.state === 'unknown' || proof.state === 'ambiguous' || proof.unknownSlices.length) {
+        onIncomplete?.(createValidationIssue({
+          code: 'profile-slice-validation-incomplete', path: target.fullPath,
+          resourceType: String(resource.resourceType), profile: profile.url,
+          severityOverride: 'information',
+          customMessage: 'Reference target profile selection could not be established from the slice discriminator.',
+          details: { reason: 'unverified-reference-slice-selection', validationComplete: false,
+            validationStatus: 'incomplete', slicingElementId: base.id },
+        }));
+      }
+    }
+  }
+  return selections;
 }

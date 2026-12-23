@@ -14,6 +14,8 @@ const OBSERVATION_VALUE_KEYS = [
     'valueTime',
     'valueDateTime',
     'valuePeriod',
+    'valueAttachment',
+    'valueReference',
 ] as const;
 
 export function validateObservationConstraints(resource: unknown): ValidationIssue[] {
@@ -52,7 +54,7 @@ export function validateObservationConstraints(resource: unknown): ValidationIss
     if (hasValue && Array.isArray(observation.component)) {
         const obsCodes = getCodingSet(observation.code);
         if (obsCodes.size > 0) {
-            for (const component of observation.component) {
+            obs7Check: for (const component of observation.component) {
                 const compCodes = getCodingSet(asRecord(component)?.code);
                 for (const c of compCodes) {
                     if (obsCodes.has(c)) {
@@ -63,7 +65,7 @@ export function validateObservationConstraints(resource: unknown): ValidationIss
                             customMessage: 'obs-7: If Observation.code is the same as a component.code, the value element SHALL NOT be present',
                             severityOverride: 'error',
                         }));
-                        return issues;
+                        break obs7Check;
                     }
                 }
             }
@@ -90,7 +92,9 @@ export function validateObservationConstraints(resource: unknown): ValidationIss
 
 function observationHasValue(resource: unknown): boolean {
     const record = asRecord(resource);
-    return record !== undefined && OBSERVATION_VALUE_KEYS.some(key => Boolean(record[key]));
+    return record !== undefined && OBSERVATION_VALUE_KEYS.some(
+        key => (record[key] !== undefined && record[key] !== null) || record[`_${key}`] !== undefined,
+    );
 }
 
 function getCodingSet(codeableConcept: unknown): Set<string> {
@@ -133,4 +137,79 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
         ? value as Record<string, unknown>
         : undefined;
+}
+
+export function validateCompositionConstraints(
+  resource: Record<string, unknown>,
+): ValidationIssue[] {
+  const sections = Array.isArray(resource.section) ? resource.section : [];
+  const issues: ValidationIssue[] = [];
+  const ancestors = new WeakSet<object>();
+
+  sections.forEach((section, index) => {
+    issues.push(...validateCompositionSection(
+      section,
+      `Composition.section[${index}]`,
+      ancestors,
+    ));
+  });
+  return issues;
+}
+
+function validateCompositionSection(
+  value: unknown,
+  path: string,
+  ancestors: WeakSet<object>,
+): ValidationIssue[] {
+  if (!isRecord(value) || ancestors.has(value)) return [];
+  ancestors.add(value);
+  const issues: ValidationIssue[] = [];
+
+  try {
+    // cmp-1 is `text.exists() or entry.exists() or section.exists()`: a
+    // Narrative without its div still exists. The missing div is its own
+    // finding (Narrative.div is required), as in the reference validator.
+    const hasText = isRecord(value.text) && Object.keys(value.text).length > 0;
+    const entries = Array.isArray(value.entry)
+      ? value.entry.filter(isRecord)
+      : [];
+    const subSections = Array.isArray(value.section)
+      ? value.section.filter(isRecord)
+      : [];
+
+    if (!hasText && entries.length === 0 && subSections.length === 0) {
+      issues.push(createValidationIssue({
+        code: 'cmp-1-violation',
+        path,
+        resourceType: 'Composition',
+        customMessage: 'cmp-1: A section must contain at least one of text, entry, or sub-section',
+        severityOverride: 'error',
+      }));
+    }
+
+    if (value.emptyReason !== undefined && value.emptyReason !== null && entries.length > 0) {
+      issues.push(createValidationIssue({
+        code: 'cmp-2-violation',
+        path,
+        resourceType: 'Composition',
+        customMessage: 'cmp-2: A section can only have an emptyReason if it has no entries',
+        severityOverride: 'error',
+      }));
+    }
+
+    subSections.forEach((section, index) => {
+      issues.push(...validateCompositionSection(
+        section,
+        `${path}.section[${index}]`,
+        ancestors,
+      ));
+    });
+    return issues;
+  } finally {
+    ancestors.delete(value);
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

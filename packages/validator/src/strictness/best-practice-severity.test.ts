@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
 import type { ValidationIssue } from '@records-fhir/validation-types';
-import { applyBestPracticeSeverity } from './best-practice-severity';
+import { describe, expect, it } from 'vitest';
+import { applyBestPracticeSeverity } from './strictness-filter';
 
 const issue = (code: string, severity: ValidationIssue['severity'], extra: Partial<ValidationIssue> = {}) =>
   ({ aspect: 'profile', code, severity, message: code, ...extra }) as ValidationIssue;

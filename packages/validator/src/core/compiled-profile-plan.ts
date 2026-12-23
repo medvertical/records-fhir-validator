@@ -1,12 +1,7 @@
-import type { ElementDefinition, StructureDefinition } from './structure-definition-types.js';
-import {
-  remapCompiledProfilePlan,
-  type CompiledProfilePlan,
-  type StructuralPlainElementMeta,
-} from './compiled-profile-plan-remap.js';
+import { remapCompiledProfilePlan, type CompiledProfilePlan, type ElementDefinition, type StructuralPlainElementMeta, type StructureDefinition } from './structure-definition-types.js';
+import { extractMinLength } from '../validators/deep-profile-constraint-utils.js';
 
 export type { CompiledProfilePlan, StructuralPlainElementMeta };
-import { extractMinLength } from '../validators/deep-profile-constraint-utils.js';
 
 const CHOICE_TYPE_SUFFIXES = [
   'String', 'Boolean', 'Integer', 'Decimal', 'DateTime', 'Date', 'Time', 'Instant',

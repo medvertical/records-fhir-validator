@@ -1,17 +1,7 @@
-import type { SliceDefinition } from './slice-types.js';
-import { splitResolveDiscriminatorPath } from './slice-discriminator-path.js';
 import { getFhirPathModel } from '../core/fhirpath-context.js';
-import {
-  getValueAtPath,
-  inferType,
-} from './slice-utils.js';
-import {
-  PRIMITIVE_TYPE_CODES,
-  isExtensionOnlyObject,
-  isRecord,
-  matchesComplexDatatypeShape,
-  matchesQuantityTypeShape,
-} from './slice-type-shapes.js';
+import type { SliceDefinition } from './slice-preparation-scope.js';
+import { isExtensionOnlyObject, isRecord, matchesComplexDatatypeShape, matchesQuantityTypeShape, PRIMITIVE_TYPE_CODES, splitResolveDiscriminatorPath } from './slice-type-shapes.js';
+import { getValueAtPath, inferType } from './slice-utils.js';
 
 export function matchResolvedTypeDiscriminator(
   resolvedElement: unknown,
@@ -153,6 +143,9 @@ export function typeCodeMatchesValue(expectedType: string | undefined, inferredT
       return /^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d+)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/.test(value);
     case 'time':
       return /^([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d+)?$/.test(value);
+    case 'integer64':
+      return /^(?:0|[-+]?[1-9]\d*)$/.test(value);
+    case 'base64Binary':
     case 'string':
     case 'code':
     case 'markdown':

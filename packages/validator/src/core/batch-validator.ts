@@ -1,35 +1,135 @@
-/**
- * Batch Validator
- * 
- * Handles batch validation orchestration.
- * Extracted from validator-engine.ts to comply with global.mdc guidelines.
- */
-
-import type {
-  ProfileApplicationSource,
-  ValidationAspectType,
-  ValidationIssue,
-  EngineValidationSettings as ValidationSettings,
-} from '@records-fhir/validation-types';
-import type { FhirClientLike } from './profile-loader-utils.js';
-import type { StructureDefinitionLoader } from './structure-definition-loader.js';
+import type { ProfileApplicationSource, ValidationAspectType, ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import type { ProfileCache } from '../cache/profile-cache.js';
+import { deduplicateResources, groupResourcesByProfile, isRecord, preloadProfiles, resourceIdOf, resourceTypeOf, type FhirClientLike, type ProfileWarmupCoordinator } from './profile-loader-utils.js';
 import type { SnapshotGenerator } from './snapshot-generator.js';
-import type { ReferenceResolver } from '../validators/slicing-validator.js';
-import { logger } from '../logger.js';
-import {
-  deduplicateResources,
-  groupResourcesByProfile,
-} from './batch-resource-planning.js';
-import { preloadProfiles } from './profile-batch-preloader.js';
+import type { StructureDefinitionLoader } from './structure-definition-loader.js';
 import { createValidationErrorIssue as _createValidationErrorIssue } from './validation-utils.js';
-import { operationalResourceReference } from '../utils/sensitive-logging-metadata.js';
-import { validationFailureMetadata } from '../utils/validation-execution-failure.js';
-import type { ProfileWarmupCoordinator } from './profile-warmup-coordinator.js';
-import { isRecord, resourceIdOf, resourceTypeOf } from './fhir-resource.js';
 import type { CustomRuleSelectedRelease } from '../custom-rules/applicability.js';
-import { createValidationSourceContext } from './validator-terminology-snapshot-context.js';
-import { createBatchedNotificationQueue } from './batch-notification-queue.js';
+import { logger } from '../logger.js';
+import { getProfileSource, type ProfileSourceContext } from '../persistence/index.js';
+import { operationalResourceReference, validationFailureMetadata } from '../utils/sensitive-logging-metadata.js';
+import type { ReferenceResolver } from '../validators/slicing-validator.js';
+
+const PROGRESS_NOTIFICATION_BATCH_SIZE = 8;
+const PROGRESS_NOTIFICATION_FLUSH_MS = 100;
+
+export interface BatchedNotificationQueue<T> {
+  enqueue: (resource: Record<string, unknown>, result: T) => void;
+  drain: () => Promise<void>;
+  cancel: () => Promise<void>;
+  getFailure: () => unknown;
+}
+
+/** Coalesce async per-resource callbacks so worker loops do not stall on per-item round-trips. */
+export function createBatchedNotificationQueue<T>(
+  notify: (resource: Record<string, unknown>, result: T) => void | Promise<void>,
+  shouldSkip: () => boolean,
+  onFailure: (error: unknown) => void,
+): BatchedNotificationQueue<T> {
+  const pending: Array<{ resource: Record<string, unknown>; result: T }> = [];
+  const inFlight = new Set<Promise<void>>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let failure: unknown;
+
+  const clearTimer = () => {
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    timer = undefined;
+  };
+
+  const flush = () => {
+    clearTimer();
+    if (pending.length === 0 || failure !== undefined || shouldSkip()) return;
+    const batch = pending.splice(0, pending.length);
+    const task = Promise.all(
+      batch.map(async ({ resource, result }) => {
+        if (failure !== undefined || shouldSkip()) return;
+        await notify(resource, result);
+      }),
+    )
+      .then(() => undefined, (error: unknown) => {
+        if (failure === undefined) failure = error;
+        onFailure(error);
+      })
+      .finally(() => {
+        inFlight.delete(task);
+      });
+    inFlight.add(task);
+  };
+
+  return {
+    enqueue(resource, result) {
+      if (failure !== undefined) throw failure;
+      pending.push({ resource, result });
+      if (pending.length >= PROGRESS_NOTIFICATION_BATCH_SIZE) {
+        flush();
+      } else if (timer === undefined) {
+        timer = setTimeout(() => {
+          timer = undefined;
+          flush();
+        }, PROGRESS_NOTIFICATION_FLUSH_MS);
+        timer.unref?.();
+      }
+    },
+    async drain() {
+      while (pending.length > 0 || inFlight.size > 0) {
+        if (pending.length > 0) flush();
+        if (inFlight.size > 0) await Promise.all(Array.from(inFlight));
+        if (failure !== undefined) throw failure;
+        if (shouldSkip()) {
+          pending.length = 0;
+          break;
+        }
+      }
+    },
+    async cancel() {
+      clearTimer();
+      pending.length = 0;
+      if (inFlight.size > 0) await Promise.allSettled(Array.from(inFlight));
+    },
+    getFailure: () => failure,
+  };
+}
+
+interface SourceOptions {
+  organizationId?: number; serverId?: number; fhirVersion?: 'R4' | 'R5' | 'R6'; settings?: unknown;
+}
+
+function readPinnedVersions(settings: Record<string, unknown> | undefined): Record<string, string> | undefined {
+  const packageDownload = isRecord(settings?.packageDownload) ? settings.packageDownload : undefined;
+  const raw = isRecord(packageDownload?.pinnedVersions) ? packageDownload.pinnedVersions : undefined;
+  if (!raw) return undefined;
+  const entries = Object.entries(raw).filter(
+    (entry): entry is [string, string] => typeof entry[0] === 'string' && entry[0].length > 0 && typeof entry[1] === 'string' && entry[1].length > 0,
+  );
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
+/** Every nested execution boundary carries the same immutable terminology identity. */
+export function createValidationSourceContext(options: SourceOptions): ProfileSourceContext {
+  const settings = isRecord(options.settings) ? options.settings : undefined;
+  const resolution = isRecord(settings?.terminologyResolution) ? settings.terminologyResolution : undefined;
+  const snapshot = resolution?.snapshot;
+  const sha256 = isRecord(snapshot) ? snapshot.sha256 : undefined;
+  if (snapshot !== undefined && (typeof sha256 !== 'string'
+    || !/^[a-f0-9]{64}$/.test(sha256))) throw new Error('Invalid terminology snapshot identity');
+  const pinnedVersions = readPinnedVersions(settings);
+  return { organizationId: options.organizationId, serverId: options.serverId, fhirVersion: options.fhirVersion ?? 'R4',
+    ...(typeof sha256 === 'string' ? { terminologySnapshotSha256: sha256 } : {}),
+    ...(pinnedVersions ? { pinnedVersions } : {}) };
+}
+
+/** Admission and source identity must be established before any terminology cache is consulted. */
+export async function resolveTerminologySourceContext(options: SourceOptions): Promise<ProfileSourceContext> {
+  const settings = options.settings as ValidationSettings | undefined;
+  const context = createValidationSourceContext(options);
+  if (settings?.terminologyResolution?.snapshot) {
+    const source = getProfileSource();
+    if (!source.assertTerminologySnapshot) throw new Error('The host does not support immutable terminology snapshots');
+    await source.assertTerminologySnapshot(settings, context);
+  }
+  return context;
+}
 
 export interface AppliedProfileBasis {
   profileUrl: string;
@@ -167,9 +267,15 @@ export async function executeBatchValidation<T = ValidationIssue[]>(
       const result = resultsMap.get(firstResource);
 
       if (result) {
-        // Copy issues to all duplicates
+        // Copy issues to all duplicates and emit per-resource notifications so
+        // streaming progress and persistence sinks observe every input resource.
         for (let i = 1; i < duplicates.length; i++) {
-          resultsMap.set(duplicates[i], result);
+          throwIfBatchStopped(options);
+          const duplicate = duplicates[i];
+          resultsMap.set(duplicate, result);
+          if (options.onResourceValidated && isRecord(duplicate)) {
+            await options.onResourceValidated(duplicate, result);
+          }
           fanoutCount++;
         }
       }
@@ -323,3 +429,19 @@ function formatAspectTimingBreakdown(result: unknown): string | null {
     .map((aspect) => `${aspect.name}=${aspect.time}ms/${aspect.issues} issues`)
     .join(', ');
 }
+
+/**
+ * Compatibility surface for batch helpers. Production callers should import
+ * the focused resource-planning, profile-preloading, or warmup module.
+ */
+export {
+  chunkArray,
+  deduplicateResources,
+  groupResourcesByProfile,
+  type DeduplicationResult,
+} from './profile-loader-utils.js';
+export { preloadProfiles } from './profile-loader-utils.js';
+export {
+  resetWarmupState,
+  warmupProfileCacheFromDatabase,
+} from './profile-loader-utils.js';

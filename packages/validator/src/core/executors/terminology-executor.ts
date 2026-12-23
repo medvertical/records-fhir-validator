@@ -1,26 +1,14 @@
-/**
- * Public facade for terminology resolution configuration and validation execution.
- *
- * Supplemental terminology-aspect validators are wired here rather than at a
- * fan-out call site, so every fan-out path inherits the same rule set.
- */
-
 import type { ValidationIssue } from '@records-fhir/validation-types';
+import type { TerminologyValidationPort } from './terminology-translation-rules.js';
+import { TerminologyValidationPipeline, type ReferencedStructureDefinitionLoad, type StructureDefinitionLoad, type TerminologyValidationContext } from './terminology-validation-pipeline.js';
+import type { SupportingResourceRegistry } from '../implementation-guide-conformance.js';
+import { resourceTypeOf } from '../profile-loader-utils.js';
+import { logger } from '../../logger.js';
 import type { ProfileSourceContext } from '../../persistence/index.js';
 import { deepBindingValidator } from '../../validators/deep-binding-validator.js';
-import { resourceTypeOf } from '../fhir-resource.js';
-import type { FHIRPathTerminologyResolver } from '../../validators/fhirpath-async-terminology.js';
+import type { FHIRPathTerminologyResolver } from '../../validators/fhirpath-functions.js';
 import { ValueSetCache } from '../../validators/valueset-cache.js';
 import { ValueSetValidator, type TerminologyResolutionConfig } from '../../validators/valueset-validator.js';
-import { logger } from '../../logger.js';
-import type { SupportingResourceRegistry } from '../supporting-resource-registry.js';
-import type { TerminologyValidationPort } from './terminology-validation-port.js';
-import {
-  TerminologyValidationPipeline,
-  type ReferencedStructureDefinitionLoad,
-  type StructureDefinitionLoad,
-  type TerminologyValidationContext,
-} from './terminology-validation-pipeline.js';
 
 export type { TerminologyValidationContext } from './terminology-validation-pipeline.js';
 

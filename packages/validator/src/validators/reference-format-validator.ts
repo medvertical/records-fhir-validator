@@ -1,20 +1,7 @@
-/**
- * Reference Format Validator
- * 
- * Validates FHIR Reference.reference string format:
- * - Relative: ResourceType/id
- * - Absolute: http(s)://server/ResourceType/id
- * - Contained: #localId
- * - URN: urn:uuid:xxxx or urn:oid:xxxx
- * 
- * This validator ensures reference strings are well-formed according to FHIR specification.
- */
-
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/index.js';
 import { logger } from '../logger.js';
-import { KNOWN_FHIR_RESOURCE_TYPES } from '../reference/reference-resource-types.js';
-import { isOtherSchemeAbsoluteUri } from '../reference/reference-url-parser.js';
+import { isOtherSchemeAbsoluteUri, KNOWN_FHIR_RESOURCE_TYPES } from '../reference/reference-resource-types.js';
 import { sensitiveValueMetadata } from '../utils/sensitive-logging-metadata.js';
 
 // ============================================================================

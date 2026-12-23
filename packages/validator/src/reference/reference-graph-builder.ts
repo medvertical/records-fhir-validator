@@ -82,12 +82,14 @@ function buildBundleGraph(
   // First pass: create nodes for all entries
   entries.forEach((entry, index) => {
     if (entry.resource) {
-      const nodeId = entry.fullUrl || `entry[${index}]`;
+      const resourceType = getString(entry.resource, 'resourceType');
+      const resourceId = getString(entry.resource, 'id');
+      const nodeId = entry.fullUrl || (resourceType && resourceId ? `${resourceType}/${resourceId}` : `entry[${index}]`);
       const references = extractReferenceStrings(entry.resource);
 
       nodes.set(nodeId, {
         id: nodeId,
-        resourceType: getString(entry.resource, 'resourceType'),
+        resourceType,
         references,
         depth: 0,
       });

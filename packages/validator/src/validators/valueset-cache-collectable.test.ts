@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CollectableDefinitionCache } from '../cache/collectable-definition-cache';
-import { createValidationDependencySnapshot } from '../validation-dependency-snapshot';
+import { CollectableDefinitionCache } from '../cache/bounded-lru-cache';
 import { setProfileSource } from '../persistence/profile-source';
+import { createValidationDependencySnapshot } from '../validation-dependency-snapshot';
 import { ValueSetCache } from './valueset-cache';
 import { ValueSetPackageLoader } from './valueset-package-loader';
 import { ValueSetPackageResourceAccess } from './valueset-package-resource-access';
-import { ValueSetValidator } from './valueset-validator';
 import type { CodeSystem } from './valueset-types';
+import { ValueSetValidator } from './valueset-validator';
 
 const system = 'https://example.test/CodeSystem/frozen';
 const canonical = 'https://example.test/ValueSet/frozen';

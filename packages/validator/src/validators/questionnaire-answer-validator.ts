@@ -1,13 +1,125 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/index.js';
+import { KNOWN_FHIR_RESOURCE_TYPES } from '../reference/reference-resource-types.js';
 import { validateQuestionnaireQuantityAnswer } from './questionnaire-quantity-answer.js';
-import {
-    validateQuestionnaireReferenceAnswer,
-    validateQuestionnaireUriAnswer,
-} from './questionnaire-reference-uri-answer.js';
-import type { AnswerOption, QuestionnaireItem, QuestionnaireResponseAnswer } from './questionnaire-types.js';
+import { validateQuestionnaireCodingAnswer, type AnswerOption, type QuestionnaireItem, type QuestionnaireResponseAnswer } from './terminology-api-client.js';
 import { ValueSetCache } from './valueset-cache.js';
-import { validateQuestionnaireCodingAnswer } from './questionnaire-coding-answer-validator.js';
+
+const REFERENCE_RESOURCE_EXT_URL = 'http://hl7.org/fhir/StructureDefinition/questionnaire-referenceResource';
+const LOWERCASE_UUID_RE = /^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * Validate a QuestionnaireResponse `valueReference` answer against URL syntax,
+ * valid FHIR resource types, and `questionnaire-referenceResource` constraints.
+ */
+export function validateQuestionnaireReferenceAnswer(
+  reference: Record<string, unknown>,
+  extensions: Array<Record<string, unknown>> | undefined,
+  answerPath: string,
+): ValidationIssue[] {
+  const ref = typeof reference.reference === 'string' ? reference.reference : undefined;
+  if (!ref) return [];
+
+  const issues: ValidationIssue[] = [];
+  const refPath = `${answerPath}.value.ofType(Reference)`;
+
+  if (ref.startsWith('#') || ref.startsWith('urn:')) {
+    return issues;
+  }
+
+  const invalidUrl = hasInvalidReferenceUrlSyntax(ref);
+  if (invalidUrl) {
+    issues.push(createValidationIssue({
+      code: 'qr-reference-invalid-url',
+      path: refPath,
+      resourceType: 'QuestionnaireResponse',
+      customMessage: `The reference '${ref}' is not a valid reference`,
+      severityOverride: 'error',
+    }));
+  }
+
+  const extractedType = extractReferenceResourceType(ref);
+  if (!extractedType) return issues;
+
+  if (!KNOWN_FHIR_RESOURCE_TYPES.has(extractedType)) {
+    issues.push(createValidationIssue({
+      code: 'qr-reference-invalid-type',
+      path: refPath,
+      resourceType: 'QuestionnaireResponse',
+      customMessage: `The resource type ${extractedType} in the reference ${ref} is not valid`,
+      severityOverride: 'error',
+    }));
+    return issues;
+  }
+
+  const allowedTypes = (extensions ?? [])
+    .filter(e => e?.url === REFERENCE_RESOURCE_EXT_URL && typeof e.valueCode === 'string')
+    .map(e => e.valueCode as string);
+  if (allowedTypes.length > 0 && !allowedTypes.includes(extractedType)) {
+    issues.push(createValidationIssue({
+      code: 'qr-reference-disallowed-type',
+      path: refPath,
+      resourceType: 'QuestionnaireResponse',
+      customMessage:
+        `The resource type '${extractedType}' in the reference ${ref} is not allowed ` +
+        `(allowed = ${allowedTypes.join(',')})`,
+      severityOverride: 'error',
+    }));
+  }
+
+  return issues;
+}
+
+/**
+ * Validate a QuestionnaireResponse `valueUri` answer for FHIR URI rules
+ * (such as lowercase RFC 4122 format for `urn:uuid:` URIs).
+ */
+export function validateQuestionnaireUriAnswer(
+  uri: string,
+  answerPath: string,
+): ValidationIssue[] {
+  if (!uri.startsWith('urn:uuid:')) return [];
+  if (LOWERCASE_UUID_RE.test(uri)) return [];
+  return [createValidationIssue({
+    code: 'qr-uri-invalid-uuid',
+    path: `${answerPath}.value.ofType(uri)`,
+    resourceType: 'QuestionnaireResponse',
+    customMessage: `UUIDs must be valid and lowercase (${uri.slice('urn:uuid:'.length)})`,
+    severityOverride: 'error',
+  })];
+}
+
+function hasInvalidReferenceUrlSyntax(ref: string): boolean {
+  if (/\s/.test(ref)) return true;
+  if (ref.includes('://')) {
+    try {
+      const parsed = new URL(ref);
+      return parsed.protocol !== 'http:' && parsed.protocol !== 'https:';
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractReferenceResourceType(ref: string): string | undefined {
+  const withoutFragmentOrQuery = ref.split(/[?#]/, 1)[0];
+  let pathPart = withoutFragmentOrQuery;
+  const schemeIdx = withoutFragmentOrQuery.indexOf('://');
+  if (schemeIdx >= 0) {
+    const slashAfterHost = withoutFragmentOrQuery.indexOf('/', schemeIdx + 3);
+    if (slashAfterHost < 0) return undefined;
+    pathPart = withoutFragmentOrQuery.slice(slashAfterHost + 1);
+  }
+
+  const segments = pathPart.split('/').filter(Boolean);
+  if (segments.length < 2) return undefined;
+
+  const historyIdx = segments.indexOf('_history');
+  const candidateIdx = historyIdx >= 2 ? historyIdx - 2 : segments.length - 2;
+  const candidate = segments[candidateIdx];
+  return /^[A-Z][A-Za-z0-9]*$/.test(candidate) ? candidate : undefined;
+}
 
 export function validateQuestionnaireAnswerTypes(
     answers: QuestionnaireResponseAnswer[],
@@ -198,7 +310,7 @@ function validateAnswerOption(
                 path: answerPath,
                 resourceType: 'QuestionnaireResponse',
                 customMessage:
-                    `The string value '${str}' matches an entry in the list of valid Codings, ` +
+                    'The string answer matches an entry in the list of valid Codings, ' +
                     'so this is probably an error',
                 severityOverride: 'warning',
             })];
@@ -208,12 +320,12 @@ function validateAnswerOption(
 
     if (options.some(opt => optionMatchesAnswer(opt, answer))) return [];
 
-    const desc = describeAnswerValue(answer, answerType);
+    const typeName = describeAnswerTypeName(answer, answerType);
     return [createValidationIssue({
         code: 'qr-invalid-option',
         path: answerPath,
         resourceType: 'QuestionnaireResponse',
-        customMessage: `The ${desc.typeName} ${desc.displayValue} is not in the set of permitted values`,
+        customMessage: `The ${typeName} answer is not in the set of permitted values`,
         severityOverride: 'error',
     })];
 }
@@ -244,20 +356,17 @@ function optionMatchesAnswer(
     return false;
 }
 
-function describeAnswerValue(
+function describeAnswerTypeName(
     answer: QuestionnaireResponseAnswer,
     answerType: string,
-): { typeName: string; displayValue: string } {
-    if (answer.valueCoding) {
-        const system = answer.valueCoding.system || '';
-        return { typeName: 'code', displayValue: `${system}::${answer.valueCoding.code ?? ''}` };
-    }
-    if (answer.valueInteger !== undefined) return { typeName: 'integer', displayValue: String(answer.valueInteger) };
-    if (answer.valueDate !== undefined) return { typeName: 'date', displayValue: answer.valueDate };
-    if (answer.valueTime !== undefined) return { typeName: 'time', displayValue: answer.valueTime };
-    if (answer.valueString !== undefined) return { typeName: 'string', displayValue: answer.valueString };
-    if (answer.valueReference) return { typeName: 'reference', displayValue: answer.valueReference.reference };
-    return { typeName: answerType, displayValue: '(unknown)' };
+): string {
+    if (answer.valueCoding) return 'code';
+    if (answer.valueInteger !== undefined) return 'integer';
+    if (answer.valueDate !== undefined) return 'date';
+    if (answer.valueTime !== undefined) return 'time';
+    if (answer.valueString !== undefined) return 'string';
+    if (answer.valueReference) return 'reference';
+    return answerType;
 }
 
 function validateExclusiveOptions(
@@ -278,10 +387,9 @@ function validateExclusiveOptions(
             ext => ext.url === exclusiveUrl && ext.valueBoolean === true,
         );
         if (isExclusive) {
-            const desc = describeAnswerValue(answer, getAnswerType(answer));
             const optionLabel = answer.valueCoding
                 ? `${answer.valueCoding.system || ''}#${answer.valueCoding.code ?? ''}`
-                : desc.displayValue;
+                : `(${describeAnswerTypeName(answer, getAnswerType(answer))})`;
             issues.push(createValidationIssue({
                 code: 'qr-exclusive-option',
                 path: `${basePath}[${i}]`,

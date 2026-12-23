@@ -1,40 +1,7 @@
-/**
- * Choice-Type Property Validator (narrow G3 scope)
- * -----------------------------------------------
- *
- * FHIR polymorphic `X[x]` elements (e.g. `value[x]` on Observation.value,
- * Group.characteristic.value, RiskAssessment.prediction.probability) may
- * only appear in the resource as `XType` where Type is one of the
- * allowed type codes from the StructureDefinition, capitalized.
- *
- * Two invalid runtime shapes:
- *
- *   1. Unsuffixed — `{ value: true }` where the SD declares `value[x]`.
- *      FHIR has no such property; the correct form is `valueBoolean`.
- *      (fhir-test-cases: group-choice-bad1)
- *
- *   2. Wrong suffix — `{ valueInteger: 1 }` where `value[x]`'s allowed
- *      types are CodeableConcept/boolean/Quantity/Range/Reference.
- *      Integer is not in the list.
- *      (fhir-test-cases: group-choice-bad2)
- *
- * This is the narrow portion of the wider "unrecognized property" check
- * (strategic-roadmap G3). We target the choice-type case because it has
- * clear semantics and the SD snapshot already carries the allowed list.
- *
- * Scope decisions:
- *   - Only emits for choice-type slots declared directly on the resource
- *     snapshot (not deep inside complex types the walker already covers).
- *   - Emits both a "property invalid" error (category `structure`) and a
- *     "value[x]: minimum required = 1, but only found 0" companion when
- *     the slot is required and no valid variant is present, matching the
- *     two-error shape Java uses for these cases.
- */
-
 import type { ValidationIssue } from '@records-fhir/validation-types';
-import type { StructureDefinition, ElementDefinition } from '../core/structure-definition-types.js';
+import { resourceTypeOf } from '../core/profile-loader-utils.js';
+import type { ElementDefinition, StructureDefinition } from '../core/structure-definition-types.js';
 import { createValidationIssue } from '../issues/index.js';
-import { resourceTypeOf } from '../core/fhir-resource.js';
 
 const UNIVERSAL_PRIMITIVE_KEYS = new Set([
   'id', 'extension', 'modifierExtension',

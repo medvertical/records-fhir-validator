@@ -1,6 +1,6 @@
 {
   "name": "@records-fhir/validator",
-  "version": "0.16.0",
+  "version": "0.16.5",
   "description": "Pure-TypeScript FHIR R4/R4B/R5/R6 validation engine. Validates resources against StructureDefinitions, terminology, references, and custom rules with no database required.",
   "type": "module",
   "license": "Apache-2.0",
@@ -16,19 +16,24 @@
     "url": "git+https://github.com/medvertical/records-fhir-validator.git",
     "directory": "packages/validator"
   },
-  "homepage": "https://github.com/medvertical/records-fhir-validator/tree/main/packages/validator#readme",
+  "homepage": "https://medvertical.com/validator",
   "keywords": [
     "fhir",
+    "hl7-fhir",
+    "fhir-validator",
     "validation",
     "fhirpath",
-    "fhir-validator",
+    "cli",
     "github-actions",
     "structuredefinition",
     "healthcare",
     "interoperability",
     "hl7",
+    "isik",
     "mii",
-    "ehds"
+    "ehds",
+    "us-core",
+    "cms-0057-f"
   ],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -90,7 +95,7 @@
   },
   "dependencies": {
     "@lhncbc/ucum-lhc": "^7.1.10",
-    "@records-fhir/validation-types": "0.6.0",
+    "@records-fhir/validation-types": "0.6.1",
     "date-fns": "^4.4.0",
     "fhirpath": "^4.11.0",
     "saxes": "^6.0.0",

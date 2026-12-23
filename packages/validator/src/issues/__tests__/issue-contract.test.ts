@@ -1,14 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import {
-  issueFingerprint,
-  issueMatchesAnchor,
-  issuePathMatchesPattern,
-  stableIssues,
-  summarizeIssueAnchors,
-  summarizeIssueFingerprints,
-  type ExpectedIssueAnchor,
-} from '../issue-contract';
 import type { ValidationIssue } from '@records-fhir/validation-types';
+import { describe, expect, it } from 'vitest';
+import { issueFingerprint, issueMatchesAnchor, issuePathMatchesPattern, stableIssues, summarizeIssueAnchors, summarizeIssueFingerprints, type ExpectedIssueAnchor } from '../issue-factory';
 
 const issue: ValidationIssue = {
   aspect: 'profile',

@@ -1,31 +1,9 @@
-/**
- * Validates referenced resources recursively with configurable depth limits.
- * Prevents infinite loops using circular reference detection.
- */
-
-import { CircularReferenceDetector } from './circular-reference-detector.js';
-import {
-  extractReferencesToValidate,
-  filterReferences,
-  getResourceIdentifier,
-  ResourceIdentityRegistry,
-  isTimeoutReached,
-  resolveBundleReference,
-  resolveContainedReference,
-  type ReferenceToValidate,
-} from './recursive-reference-helpers.js';
 import { logger } from '../logger.js';
-import { classifyReferenceRequestFailure } from './reference-request-failure.js';
-import {
-  createSafeRecursiveValidationConfig,
-  estimateRecursiveValidationCost,
-  getDefaultRecursiveValidationConfig,
-  type RecursiveValidationConfig,
-} from './recursive-reference-config.js';
-import { fetchReferenceWithinDeadline, ReferenceFetchTimeoutError, type ReferenceResourceFetcher } from './reference-fetch-deadline.js';
-import { ReferenceHierarchyTracker, type ReferenceHierarchyCycle } from './reference-hierarchy-cycles.js';
+import { CircularReferenceDetector } from './circular-reference-detector.js';
+import { createSafeRecursiveValidationConfig, estimateRecursiveValidationCost, extractReferencesToValidate, fetchReferenceWithinDeadline, filterReferences, getDefaultRecursiveValidationConfig, getResourceIdentifier, isTimeoutReached, ReferenceFetchTimeoutError, ReferenceHierarchyTracker, resolveBundleReference, resolveContainedReference, ResourceIdentityRegistry, type RecursiveValidationConfig, type ReferenceHierarchyCycle, type ReferenceResourceFetcher, type ReferenceToValidate } from './reference-resource-fetcher.js';
+import { classifyReferenceRequestFailure } from './reference-type-extractor.js';
 
-export type { RecursiveValidationConfig } from './recursive-reference-config.js';
+export type { RecursiveValidationConfig } from './reference-resource-fetcher.js';
 
 export interface RecursiveValidationContext {
   currentDepth: number;

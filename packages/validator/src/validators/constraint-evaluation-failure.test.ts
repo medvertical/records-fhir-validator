@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { handleConstraintEvaluationFailure } from './constraint-evaluation-engine';
 
 const logs = vi.hoisted(() => ({
   debug: vi.fn(),
@@ -6,8 +7,6 @@ const logs = vi.hoisted(() => ({
 }));
 
 vi.mock('../logger', () => ({ logger: logs }));
-
-import { handleConstraintEvaluationFailure } from './constraint-evaluation-failure';
 
 const constraint = {
   key: 'demo-1',

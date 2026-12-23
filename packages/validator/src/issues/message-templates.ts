@@ -1,4 +1,95 @@
-import { ValidationCode } from './message-catalog.js';
+import type { ValidationCode } from './codes/index.js';
+
+export function interpolateMessageTemplate(
+  template: string,
+  params: Record<string, unknown>,
+): string {
+  const supplied = new Map<string, string>();
+  for (const [key, value] of Object.entries(params)) {
+    supplied.set(`{${key}}`, String(value ?? ''));
+  }
+  const cleanedTemplate = stripUnfilledTemplatePlaceholders(template, supplied);
+  if (supplied.size === 0) return cleanedTemplate;
+
+  const pattern = new RegExp([...supplied.keys()].map(escapeRegExp).join('|'), 'g');
+  return cleanedTemplate.replace(pattern, match => supplied.get(match) ?? match);
+}
+
+/**
+ * Drop placeholders no caller supplied before substituting parameter values, so
+ * braces inside parameter values (e.g. UCUM annotations like `mm[Hg]{hg}`) are
+ * never misread as template syntax or truncated.
+ */
+function stripUnfilledTemplatePlaceholders(
+  template: string,
+  supplied: ReadonlyMap<string, string>,
+): string {
+  const masked = template.replace(PLACEHOLDER_GLOBAL, match =>
+    supplied.has(match) ? '_'.repeat(match.length) : match);
+  if (!PLACEHOLDER.test(masked)) return template;
+
+  const clauseMatch = DETAIL_CLAUSE_WITH_PLACEHOLDER.exec(masked);
+  const withoutDetailClause = clauseMatch ? template.slice(0, clauseMatch.index) : template;
+  const cleaned = withoutDetailClause
+    .replace(PLACEHOLDER_GLOBAL, match => supplied.has(match) ? match : '')
+    .replace(/\s{2,}/gu, ' ')
+    .replace(/\s+([,.;:])/gu, '$1')
+    .replace(/[\s,;:-]+$/u, '')
+    .trim();
+
+  return cleaned.length > 0 ? cleaned : template;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** A trailing detail clause, introduced by ":" or " - ", that still holds a placeholder. */
+const DETAIL_CLAUSE_WITH_PLACEHOLDER = /(?::|\s-)\s[^:]*\{[A-Za-z_]\w*\}.*$/u;
+const PLACEHOLDER = /\{[A-Za-z_]\w*\}/u;
+const PLACEHOLDER_GLOBAL = /\{[A-Za-z_]\w*\}/gu;
+
+/**
+ * Validation Message Catalog
+ *
+ * Central registry of all validation message codes with metadata.
+ * 
+ * REFACTORED: This file now re-exports from the modular codes/ directory.
+ * The codes are organized by aspect for better maintainability.
+ * 
+ * @see ./codes/index.ts for the implementation
+ */
+
+// Re-export types
+export type {
+    ValidationCodeMetadata,
+    ValidationCode,
+    TerminologyCode,
+    MetadataCode,
+    ReferenceCode,
+    StructuralCode,
+    ProfileCode,
+    BusinessRuleCode,
+} from './codes/index.js';
+
+// Re-export values
+export {
+    // Unified registry
+    ValidationCodes,
+
+    // Aspect-specific codes
+    TerminologyCodes,
+    MetadataCodes,
+    ReferenceCodes,
+    StructuralCodes,
+    ProfileCodes,
+    BusinessRuleCodes,
+
+    // Utility functions
+    resolveCode,
+    getCodeMetadata,
+    isKnownCode,
+} from './codes/index.js';
 
 export const MessageTemplates: Partial<Record<ValidationCode, string>> = {
     'narrative-textlink-target-unverified':
@@ -293,31 +384,31 @@ export const MessageTemplates: Partial<Record<ValidationCode, string>> = {
     'business-rule-violation':
         "Business rule violated: {message}",
     'business-value-out-of-range':
-        "Value {value} is out of acceptable range ({min}-{max})",
+        "Value is out of acceptable range ({min}-{max})",
     'business-negative-value':
-        "Value should not be negative: {value}",
+        "Value should not be negative",
     'business-invalid-effective-date':
-        "Invalid effective date: {date}",
+        "Invalid effective date format",
     'business-future-effective-date':
-        "Effective date is in the future: {date}",
+        "Effective date is in the future",
     'business-final-status-no-value':
         "Final status requires a value",
     'business-invalid-onset-date':
-        "Invalid onset date: {date}",
+        "Invalid onset date format",
     'business-future-onset-date':
-        "Onset date is in the future: {date}",
+        "Onset date is in the future",
     'business-invalid-birth-date':
-        "Invalid birth date: {date}",
+        "Invalid birth date format",
     'business-future-birth-date':
-        "Birth date is in the future: {date}",
+        "Birth date is in the future",
     'business-unreasonable-age':
         "Age is unreasonable: {age} years",
     'business-invalid-period-start':
-        "Invalid period start date: {date}",
+        "Invalid period start date format",
     'business-invalid-period-end':
-        "Invalid period end date: {date}",
+        "Invalid period end date format",
     'business-end-before-start':
-        "Period end ({end}) is before start ({start})",
+        "Period end date precedes period start date",
     'business-finished-status-no-end':
         "Finished status but no end date provided",
     'business-validation-error':
@@ -326,3 +417,30 @@ export const MessageTemplates: Partial<Record<ValidationCode, string>> = {
     'validation-error':
         "Validation error: {message}",
 };
+
+function ownTemplate(
+  table: Partial<Record<ValidationCode, string>>,
+  code: string,
+): string | undefined {
+  return Object.hasOwn(table, code) ? table[code as ValidationCode] : undefined;
+}
+
+export function formatMessage(
+  code: string,
+  params: Record<string, unknown> = {},
+): string {
+  const template = ownTemplate(MessageTemplates, code);
+  if (!template) return params.message ? String(params.message) : `Validation issue: ${code}`;
+  return interpolateMessageTemplate(template, params);
+}
+
+export const HumanReadableTemplates: Partial<Record<ValidationCode, string>> = {};
+
+export function getHumanReadableMessage(
+  code: string,
+  params: Record<string, unknown> = {},
+): string {
+  const template = ownTemplate(HumanReadableTemplates, code)
+    ?? ownTemplate(MessageTemplates, code);
+  return template ? interpolateMessageTemplate(template, params) : formatMessage(code, params);
+}

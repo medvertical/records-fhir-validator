@@ -1,10 +1,95 @@
-import type {
-  BundleEntry,
-  BundleReference,
-  FhirResourceRecord,
-  ResourceReference,
-} from './bundle-reference-types.js';
-import { assertFhirObjectTraversalCapacity } from '../utils/object-traversal-limit.js';
+import { assertFhirObjectTraversalCapacity } from '../utils/sensitive-logging-metadata.js';
+
+/**
+ * Bundle Reference Resolver Types
+ * 
+ * Extracted from bundle-reference-resolver.ts for maintainability.
+ */
+
+// ============================================================================
+// Bundle Entry Types
+// ============================================================================
+
+export type FhirResourceRecord = Record<string, unknown>;
+
+export interface BundleEntry {
+    fullUrl?: string;
+    resource?: FhirResourceRecord;
+    request?: {
+        method?: string;
+        url?: string;
+    };
+    response?: {
+        status: string;
+        location?: string;
+    };
+}
+
+// ============================================================================
+// Resolution Types
+// ============================================================================
+
+export type ResolutionMethod = 'fullUrl' | 'uuid' | 'relative' | 'contained' | 'external';
+
+export interface BundleReferenceResolutionResult {
+    resolved: boolean;
+    resource?: FhirResourceRecord;
+    entry?: BundleEntry;
+    errorMessage?: string;
+    originalReference: string;
+    resolutionMethod?: ResolutionMethod;
+}
+
+// ============================================================================
+// Validation Types
+// ============================================================================
+
+export type IssueSeverity = 'error' | 'warning' | 'info';
+
+export interface BundleIssue {
+    severity: IssueSeverity;
+    code: string;
+    message: string;
+    path?: string;
+    entryIndex?: number;
+    reference?: string;
+}
+
+export interface BundleValidationResult {
+    isValid: boolean;
+    issues: BundleIssue[];
+    totalEntries: number;
+    entriesWithIssues: number;
+}
+
+// ============================================================================
+// Reference Types
+// ============================================================================
+
+export interface BundleReference {
+    reference: string;
+    entryIndex: number;
+    fieldPath: string;
+    sourceResourceType?: string;
+}
+
+export interface ResourceReference {
+    reference: string;
+    fieldPath: string;
+}
+
+// ============================================================================
+// Statistics Types
+// ============================================================================
+
+export interface BundleStatistics {
+    totalEntries: number;
+    resourceTypes: Record<string, number>;
+    hasFullUrls: number;
+    hasUuidReferences: number;
+    hasRelativeReferences: number;
+    hasExternalReferences: number;
+}
 
 export function extractBundleEntries(bundle: unknown): BundleEntry[] {
   const bundleRecord = toRecord(bundle);
@@ -124,5 +209,16 @@ function isFhirExpression(record: FhirResourceRecord): boolean {
     || typeof record.expression === 'string'
     || typeof record.name === 'string'
     || typeof record.description === 'string'
+  );
+}
+
+export function extractReferencesFromResource(resource: unknown): string[] {
+  return findReferencesInResource(resource, '', { includeContained: true })
+    .map(({ reference }) => reference);
+}
+
+export function extractReferencesFromBundle(bundle: unknown): string[] {
+  return extractBundleEntries(bundle).flatMap(entry =>
+    entry.resource ? extractReferencesFromResource(entry.resource) : []
   );
 }

@@ -1,18 +1,135 @@
-/**
- * Recursive unknown-property walker for `detectUnknownElements`.
- * Descends through BackboneElement snapshot paths and complex datatype SDs.
- */
-
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import type { StructureDefinitionLoader } from '../structure-definition-loader.js';
+import type { ElementDefinition, StructureDefinition } from '../structure-definition-types.js';
+import { getResourceRawFormat } from '../../input/fhir-xml-node-converter.js';
 import { createValidationIssue } from '../../issues/index.js';
-import { buildSnapshotIndex, type SnapshotIndex } from './unknown-property-snapshot-index.js';
-import { createProfileUnreadable } from '../../issues/profile-completeness-issues.js';
-import { singleValuedArrayIssue, specialElementArrayIssue } from './json-array-shape-rules.js';
-import { referencesWithoutDisplay } from './reference-display-rules.js';
-import { getResourceRawFormat } from '../../input/raw-format.js';
+import { createProfileUnreadable } from '../../issues/issue-factory.js';
 
-export { buildSnapshotIndex, type SnapshotIndex } from './unknown-property-snapshot-index.js';
+const CHOICE_TYPE_SUFFIXES = [
+  'String', 'Boolean', 'Integer', 'Decimal', 'DateTime', 'Date', 'Time',
+  'Instant', 'Uri', 'Url', 'Canonical', 'Base64Binary', 'Code', 'Oid', 'Id',
+  'Markdown', 'UnsignedInt', 'PositiveInt', 'Integer64', 'Uuid', 'Quantity', 'Range',
+  'Ratio', 'RatioRange', 'Period', 'Coding', 'CodeableConcept', 'CodeableReference', 'Identifier', 'Reference',
+  'Attachment', 'Address', 'Age', 'Annotation', 'ContactPoint', 'Count',
+  'Distance', 'Duration', 'HumanName', 'Money', 'SampledData', 'Signature',
+  'Timing', 'ContactDetail', 'Contributor', 'DataRequirement', 'Expression',
+  'ParameterDefinition', 'RelatedArtifact', 'TriggerDefinition', 'UsageContext',
+  'Dosage', 'Meta', 'Availability', 'ExtendedContactDetail', 'VirtualServiceDetail',
+];
+
+interface PathInfo {
+  type?: string;
+  /** The base specification allows at most one value, so JSON has no array. */
+  singleValued?: boolean;
+}
+
+export interface SnapshotIndex {
+  knownPaths: Set<string>;
+  byPath: Map<string, PathInfo>;
+}
+
+export function buildSnapshotIndex(sd: StructureDefinition | undefined): SnapshotIndex {
+  const knownPaths = new Set<string>();
+  const byPath = new Map<string, PathInfo>();
+  for (const element of sd?.snapshot?.element || []) {
+    if (!element?.path || (typeof element.id === 'string' && element.id.includes(':'))) continue;
+    const type = element.type?.[0]?.code;
+    const singleValued = baseMax(element) === '1';
+    byPath.set(element.path, { type, singleValued });
+    if (!element.path.endsWith('[x]')) {
+      knownPaths.add(element.path);
+      continue;
+    }
+    const base = element.path.slice(0, -3);
+    knownPaths.add(base);
+    for (const suffix of choiceSuffixesForElement(element)) {
+      knownPaths.add(base + suffix);
+      byPath.set(base + suffix, { type: suffix, singleValued });
+    }
+  }
+  return { knownPaths, byPath };
+}
+
+function baseMax(element: ElementDefinition): unknown {
+  const base = element.base;
+  return typeof base === 'object' && base !== null ? (base as { max?: unknown }).max : undefined;
+}
+
+function choiceSuffixesForElement(element: ElementDefinition): string[] {
+  const suffixes = (Array.isArray(element.type) ? element.type : [])
+    .map((type) => typeof type?.code === 'string' ? typeCodeToChoiceSuffix(type.code) : null)
+    .filter((suffix): suffix is string => Boolean(suffix));
+  return suffixes.length > 0 ? Array.from(new Set(suffixes)) : CHOICE_TYPE_SUFFIXES;
+}
+
+function typeCodeToChoiceSuffix(typeCode: string): string {
+  const normalized = typeCode.includes('/') ? typeCode.slice(typeCode.lastIndexOf('/') + 1) : typeCode;
+  return normalized.charAt(0).toUpperCase() + normalized.slice(1);
+}
+
+const PATTERN_PATH = /element(?:\[\d+\])?\.pattern/;
+
+/**
+ * A Reference that neither points at a resource nor names one by identifier
+ * should at least say what it means; the reference validator warns when the
+ * display is missing too. Pattern values in ElementDefinitions are exempt.
+ */
+export function referencesWithoutDisplay(value: unknown, path: string): ValidationIssue[] {
+  if (PATTERN_PATH.test(path)) return [];
+  const items = Array.isArray(value)
+    ? value.map((item, index) => [item, `${path}[${index}]`] as const)
+    : [[value, path] as const];
+  return items
+    .filter(([item]) => lacksTargetAndDisplay(item))
+    .map(([, itemPath]) => createValidationIssue({
+      code: 'reference-without-display',
+      path: itemPath,
+      resourceType: itemPath.split('.')[0] ?? 'Unknown',
+    }));
+}
+
+function lacksTargetAndDisplay(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const reference = value as Record<string, unknown>;
+  const identifier = typeof reference.identifier === 'object' && reference.identifier !== null
+    ? reference.identifier as Record<string, unknown>
+    : undefined;
+  return !isNonEmptyString(reference.reference)
+    && !isNonEmptyString(identifier?.system)
+    && !isNonEmptyString(identifier?.value)
+    && !isNonEmptyString(reference.display);
+}
+
+function isNonEmptyString(value: unknown): boolean {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+/**
+ * An element the base specification defines as single-valued must not be a
+ * JSON array, even one holding a single item; the reference validator
+ * reports "The property identifier must be an Object, not an Array". A
+ * profile can only narrow a repeating element to one value, which stays an
+ * array, so the base cardinality decides.
+ */
+export function singleValuedArrayIssue(path: string, primitive: boolean): ValidationIssue {
+  const property = path.split('.').pop() ?? path;
+  const expected = primitive ? 'a JSON primitive' : 'an Object';
+  return createValidationIssue({
+    code: 'structural-validation-error',
+    path,
+    resourceType: path.split('.')[0] ?? 'Unknown',
+    customMessage: `The property ${property} must be ${expected}, not an Array (at ${path})`,
+    severityOverride: 'error',
+  });
+}
+
+/** Resource-level elements the walker exempts from the snapshot lookup. */
+const SINGLE_VALUED_SPECIAL_KEYS = new Set(['id', 'meta', 'implicitRules', 'language', 'text']);
+
+export function specialElementArrayIssue(key: string, value: unknown, path: string): ValidationIssue | null {
+  if (!SINGLE_VALUED_SPECIAL_KEYS.has(key) || !Array.isArray(value)) return null;
+  return singleValuedArrayIssue(path, key !== 'meta' && key !== 'text');
+}
 
 const NON_DOMAIN_RESOURCE_TYPES = new Set(['Bundle', 'Parameters', 'Binary']);
 const SPECIAL_RESOURCE_KEYS = new Set([
@@ -79,7 +196,7 @@ export async function detectUnknownProperties(
   if (index.knownPaths.size <= 1 && index.knownPaths.has(resourceType)) {
     return [];
   }
-  if (hasSparseTopLevelSnapshot(resource, index, resourceType)) {
+  if (!deps && hasSparseTopLevelSnapshot(resource, index, resourceType)) {
     return [];
   }
 
@@ -92,19 +209,27 @@ export async function detectUnknownProperties(
 function hasSparseTopLevelSnapshot(resource: unknown, index: SnapshotIndex, resourceType: string): boolean {
   if (!isObjectRecord(resource)) return false;
 
+  const prefix = `${resourceType}.`;
+  let snapshotTopLevelPaths = 0;
+  for (const path of index.knownPaths) {
+    if (!path.startsWith(prefix)) continue;
+    const remainder = path.slice(prefix.length);
+    if (!remainder || remainder.includes('.')) continue;
+    if (SPECIAL_RESOURCE_KEYS.has(remainder)) continue;
+    snapshotTopLevelPaths += 1;
+    // A full FHIR resource snapshot defines many top-level paths; never skip
+    // unknown-property detection when the snapshot itself is populated.
+    if (snapshotTopLevelPaths > 2) return false;
+  }
+
   let knownNonSpecialKeys = 0;
   let missingNonSpecialKeys = 0;
-
   for (const key of Object.keys(resource)) {
     if (SPECIAL_RESOURCE_KEYS.has(key) || key.startsWith('_')) continue;
     const path = `${resourceType}.${key}`;
-    if (index.knownPaths.has(path)) {
-      knownNonSpecialKeys += 1;
-    } else {
-      missingNonSpecialKeys += 1;
-    }
+    if (index.knownPaths.has(path)) knownNonSpecialKeys += 1;
+    else missingNonSpecialKeys += 1;
   }
-
   return missingNonSpecialKeys >= 3 && knownNonSpecialKeys <= 1;
 }
 

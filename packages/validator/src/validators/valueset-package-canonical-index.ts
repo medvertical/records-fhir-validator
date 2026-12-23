@@ -1,19 +1,10 @@
-import { promises as fs, Dirent } from 'fs';
-import * as path from 'path';
-import { logger } from '../logger.js';
-import { reportUnreadablePackageStore } from '../package/package-store-diagnostics.js';
+import { Dirent, promises as fs } from 'node:fs';
+import * as path from 'node:path';
 import { preparedPackageCatalog } from '../core/package-catalog-preparation.js';
-import {
-  readPackageDeclarations,
-  type CanonicalDeclaration,
-} from './valueset-package-canonical-reader.js';
-import {
-  canonicalIndexFingerprint,
-  clearCanonicalIndexFile,
-  readCanonicalIndex,
-  writeCanonicalIndex,
-  type CanonicalIndexFingerprint,
-} from './valueset-canonical-index-store.js';
+import { logger } from '../logger.js';
+import { reportUnreadablePackageStore } from '../package/canonical-pin-store.js';
+import { canonicalIndexFingerprint, clearCanonicalIndexFile, readCanonicalIndex, writeCanonicalIndex, type CanonicalIndexFingerprint } from './valueset-canonical-index-store.js';
+import { readPackageDeclarations, type CanonicalDeclaration } from './valueset-types.js';
 
 /**
  * Which packages can hold a given ValueSet or CodeSystem canonical.

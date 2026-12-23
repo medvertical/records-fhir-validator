@@ -1,28 +1,10 @@
-import { ReferenceCircuitBreaker } from './reference-circuit-breaker.js';
-import {
-  createReferenceHttpClient,
-  resolveBatchCheckConfig,
-  type BatchCheckConfig,
-  type ReferenceHttpClient,
-  type ResolvedBatchCheckConfig,
-} from './reference-http-client.js';
-import { ReferenceCheckCache } from './reference-check-cache.js';
-import { summarizeReferenceBatch } from './reference-batch-result.js';
 import { logger } from '../logger.js';
-import {
-  extractBundleReferenceBatch,
-  extractResourceReferenceBatch,
-  parseReferenceBatch,
-} from './reference-batch-input.js';
-import type {
-  BatchCheckResult,
-  ParsedReferenceCheck,
-  ReferenceExistenceCheck,
-} from './reference-batch-types.js';
-import { executeReferenceProbe } from './reference-probe-execution.js';
+import { extractReferencesFromBundle, extractReferencesFromResource } from './bundle-reference-finder.js';
+import { ReferenceCircuitBreaker } from './reference-circuit-breaker.js';
+import { createReferenceHttpClient, executeReferenceProbe, normalizeReferenceMaxConcurrent, parseReference, ReferenceCheckCache, resolveBatchCheckConfig, type BatchCheckConfig, type BatchCheckResult, type ParsedReferenceCheck, type ReferenceExistenceCheck, type ReferenceHttpClient, type ResolvedBatchCheckConfig } from './reference-type-extractor.js';
 
-export type { BatchCheckConfig } from './reference-http-client.js';
-export type { BatchCheckResult, ReferenceExistenceCheck } from './reference-batch-types.js';
+export type { BatchCheckConfig } from './reference-type-extractor.js';
+export type { BatchCheckResult, ReferenceExistenceCheck } from './reference-type-extractor.js';
 
 export class BatchedReferenceChecker {
   private cache = new ReferenceCheckCache();
@@ -48,7 +30,7 @@ export class BatchedReferenceChecker {
     references: string[],
     config?: Partial<BatchCheckConfig>
   ): Promise<BatchCheckResult> {
-    const fullConfig = { ...this.config, ...config };
+    const fullConfig = resolveBatchCheckConfig({ ...this.config, ...config });
     const startTime = Date.now();
 
     logger.info(`[BatchedReferenceChecker] Checking ${references.length} references (max concurrent: ${fullConfig.maxConcurrent})`);
@@ -59,9 +41,16 @@ export class BatchedReferenceChecker {
     const results: ReferenceExistenceCheck[] = [];
     let cacheHits = 0;
 
+    const httpClient = config && (
+      config.headers !== undefined
+      || config.timeoutMs !== undefined
+      || config.followRedirects !== undefined
+    ) ? createReferenceHttpClient(fullConfig) : this.httpClient;
+
     for (const ref of parsedRefs) {
+      const cacheKey = referenceCacheKey(ref.reference, fullConfig.baseUrl);
       if (fullConfig.enableCache) {
-        const cached = this.cache.get(ref.reference, fullConfig.cacheTtlMs);
+        const cached = this.cache.get(cacheKey, fullConfig.cacheTtlMs);
         if (cached) {
           results.push({
             reference: ref.reference,
@@ -82,7 +71,8 @@ export class BatchedReferenceChecker {
 
     const uncachedResults = await this.checkReferencesInParallel(
       uncachedRefs,
-      fullConfig
+      fullConfig,
+      httpClient,
     );
 
     results.push(...uncachedResults);
@@ -103,15 +93,16 @@ export class BatchedReferenceChecker {
   private async checkReferencesInParallel(
     refs: ParsedReferenceCheck[],
     config: ResolvedBatchCheckConfig,
+    httpClient: ReferenceHttpClient,
   ): Promise<ReferenceExistenceCheck[]> {
     const results: ReferenceExistenceCheck[] = [];
-    const maxConcurrent = config.maxConcurrent;
+    const maxConcurrent = normalizeReferenceMaxConcurrent(config.maxConcurrent, 10);
 
     for (let i = 0; i < refs.length; i += maxConcurrent) {
       const chunk = refs.slice(i, i + maxConcurrent);
 
       const chunkResults = await Promise.all(
-        chunk.map(ref => this.checkWithDeduplication(ref.reference, ref.parseResult, config))
+        chunk.map(ref => this.checkWithDeduplication(ref.reference, ref.parseResult, config, httpClient))
       );
       results.push(...chunkResults);
     }
@@ -123,23 +114,26 @@ export class BatchedReferenceChecker {
     reference: string,
     parseResult: ParsedReferenceCheck['parseResult'],
     config: ResolvedBatchCheckConfig,
+    httpClient: ReferenceHttpClient,
   ): Promise<ReferenceExistenceCheck> {
-    let pendingCheck = this.pendingChecks.get(reference);
+    const cacheKey = referenceCacheKey(reference, config.baseUrl);
+    let pendingCheck = this.pendingChecks.get(cacheKey);
 
     if (!pendingCheck) {
       pendingCheck = executeReferenceProbe({
         reference,
+        cacheKey,
         parseResult,
         config,
-        httpClient: this.httpClient,
+        httpClient,
         cache: this.cache,
         circuitBreaker: this.circuitBreaker,
       })
         .finally(() => {
-          this.pendingChecks.delete(reference);
+          this.pendingChecks.delete(cacheKey);
         });
 
-      this.pendingChecks.set(reference, pendingCheck);
+      this.pendingChecks.set(cacheKey, pendingCheck);
     } else {
       logger.debug('[BatchedReferenceChecker] Reusing in-flight reference check');
     }
@@ -242,10 +236,64 @@ export class BatchedReferenceChecker {
 
 }
 
+function referenceCacheKey(reference: string, baseUrl?: string): string {
+  return baseUrl ? `${baseUrl}|${reference}` : reference;
+}
+
 export function getBatchedReferenceChecker(config?: Partial<BatchCheckConfig>): BatchedReferenceChecker {
   return new BatchedReferenceChecker(config);
 }
 
 export function resetBatchedReferenceChecker(): void {
   // Compatibility no-op: checker instances and their caches are caller-owned.
+}
+
+function parseReferenceBatch(references: string[]): ParsedReferenceCheck[] {
+  return references.map(reference => ({
+    reference,
+    parseResult: parseReference(reference),
+  }));
+}
+
+function extractResourceReferenceBatch(resource: unknown): string[] {
+  return extractReferencesFromResource(resource);
+}
+
+function extractBundleReferenceBatch(bundle: unknown): string[] {
+  return extractReferencesFromBundle(bundle);
+}
+
+interface ReferenceBatchSummary {
+  existCount: number;
+  notExistCount: number;
+  failedCount: number;
+  cacheHitCount: number;
+  totalTimeMs: number;
+  averageResponseTimeMs: number;
+}
+
+function summarizeReferenceBatch(
+  results: Array<{ exists: boolean; errorMessage?: string; responseTimeMs?: number }>,
+  cacheHitCount: number,
+  startTimeMs: number,
+): ReferenceBatchSummary {
+  const totalTimeMs = Date.now() - startTimeMs;
+  const existCount = results.filter(result => result.exists).length;
+  const notExistCount = results.filter(result => !result.exists && !result.errorMessage).length;
+  const failedCount = results.filter(result => result.errorMessage).length;
+  const responseTimes = results
+    .filter(result => result.responseTimeMs !== undefined && result.responseTimeMs > 0)
+    .map(result => result.responseTimeMs!);
+  const averageResponseTimeMs = responseTimes.length > 0
+    ? responseTimes.reduce((sum, time) => sum + time, 0) / responseTimes.length
+    : 0;
+
+  return {
+    existCount,
+    notExistCount,
+    failedCount,
+    cacheHitCount,
+    totalTimeMs,
+    averageResponseTimeMs,
+  };
 }

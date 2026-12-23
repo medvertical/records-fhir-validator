@@ -1,16 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
-
+import { validateCodeAgainstRemoteValueSet, type TerminologyValueSetOperationsContext } from './terminology-api-client-runtime';
 import type { TerminologyResolutionConfig } from './valueset-types';
-import {
-  type TerminologyValueSetOperationsContext,
-  validateCodeAgainstRemoteValueSet,
-} from './terminology-valueset-operations';
 
 const requestMocks = vi.hoisted(() => ({
   execute: vi.fn(),
 }));
 
-vi.mock('./terminology-valueset-validate-code-request', () => ({
+vi.mock('./terminology-valueset-validate-code-request', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./terminology-valueset-validate-code-request')>()),
   executeValueSetValidateCodeRequest: requestMocks.execute,
 }));
 

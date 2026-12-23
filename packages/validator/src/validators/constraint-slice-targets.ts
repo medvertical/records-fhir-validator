@@ -1,14 +1,7 @@
-import type { ElementDefinition } from '../core/structure-definition-types.js';
 import type { ValidationTarget } from '../business-rules/element-validation-targets.js';
-import { getEvaluationContext } from './constraint-path-utils.js';
-import {
-  extractFixedEntry,
-  extractPatternEntry,
-  getValueAtPath,
-  inferType,
-  matchesPattern,
-  valueCanIdentifyFixedSlice,
-} from './slice-utils.js';
+import type { ElementDefinition } from '../core/structure-definition-types.js';
+import { getEvaluationContext } from './fhirpath-memberof-precheck.js';
+import { extractFixedEntry, extractPatternEntry, getValueAtPath, inferType, matchesPattern, valueCanIdentifyFixedSlice } from './slice-utils.js';
 
 interface SliceMatchContext {
   resource: unknown;

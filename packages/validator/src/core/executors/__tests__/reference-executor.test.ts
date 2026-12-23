@@ -1,18 +1,6 @@
-/**
- * Unit Tests for Reference Executor
- * 
- * Task 18.6: Add missing tests to reach coverage gates
- * 
- * Tests reference validation:
- * - Reference resolution
- * - Contained resource validation
- * - Bundle reference validation
- * - Reference integrity checking
- */
-
-import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { ReferenceExecutor, type ReferenceValidationContext } from '../reference-executor';
 import type { ValidationIssue } from '@records-fhir/validation-types';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ReferenceExecutor, type ReferenceValidationContext } from '../profile-executor';
 
 // Mock dependencies
 vi.mock('../../../reference/reference-validator-refactored', () => ({

@@ -1,10 +1,7 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/index.js';
-import {
-  HL7_CONCEPT_PROPERTY_NAMESPACE,
-  codeSystemHasCode,
-  getCachedCodeSystem,
-} from './terminology-resource-utils.js';
+import { isSafeRegexPattern, MAX_SAFE_REGEX_INPUT_LENGTH } from '../utils/safe-regex.js';
+import { codeSystemHasCode, getCachedCodeSystem, HL7_CONCEPT_PROPERTY_NAMESPACE } from './conceptmap-resource-validator.js';
 import type { ValueSetCache } from './valueset-cache.js';
 
 type FhirRecord = Record<string, unknown>;
@@ -161,7 +158,7 @@ function validateReservedNestedConcepts(
   const issues: ValidationIssue[] = [];
   for (const node of walkWithDepth(codeSystem.concept, 'CodeSystem.concept')) {
     const code = getString(node.concept.code);
-    if (!code || (!node.hasParent && !node.hasChildren)) continue;
+    if (!code || code.length > MAX_SAFE_REGEX_INPUT_LENGTH || (!node.hasParent && !node.hasChildren)) continue;
     if (!patterns.some(regex => regex.test(code))) continue;
     issues.push(createValidationIssue({
       code: 'tx-codesystem-supplement-reserved-nested',
@@ -190,7 +187,7 @@ export function extractReservedCodePatterns(codeSystem: unknown): RegExp[] {
       const subRec = toRecord(sub);
       if (subRec?.url !== 'reservedCodeSpace') continue;
       const raw = getString(subRec.valueString);
-      if (!raw) continue;
+      if (!raw || !isSafeRegexPattern(raw)) continue;
       try {
         patterns.push(new RegExp(`^(?:${raw})$`));
       } catch {

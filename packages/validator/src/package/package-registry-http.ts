@@ -1,11 +1,5 @@
 import { logger } from '../logger.js';
-import {
-  isAllowedPackageTarballUrl,
-  packageErrorMetadata,
-  packageReferenceMetadata,
-} from './package-artifact-policy.js';
-import { isPackageManifestFor, readResponseBodyBounded } from './package-registry-response.js';
-import type { PackageInfo, PackageManifest } from './package-registry-types.js';
+import { isAllowedPackageTarballUrl, isPackageManifestFor, packageErrorMetadata, packageReferenceMetadata, readResponseBodyBounded, type PackageInfo, type PackageManifest } from './package-artifact-policy.js';
 
 const MAX_MANIFEST_BYTES = 10 * 1024 * 1024;
 const USER_AGENT = 'Records-FHIR-Validator/1.0';
@@ -23,31 +17,33 @@ export async function fetchManifestFromRegistry(input: {
       registry: input.registryName,
       timeoutMs: input.timeoutMs,
     });
-    const response = await fetchWithTimeout(
+    return await withFetchTimeout(
       `${input.registryUrl}/${encodeURIComponent(input.packageId)}`,
       input.timeoutMs,
       { Accept: 'application/json', 'User-Agent': USER_AGENT },
+      async (response, signal) => {
+        if (!response.ok) {
+          if (response.status === 404) return null;
+          throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+        }
+        const buffer = await readResponseBodyBounded(response, MAX_MANIFEST_BYTES, signal);
+        if (!buffer) {
+          logger.warn('[PackageRegistry] Registry manifest exceeds size limit');
+          return null;
+        }
+        const manifest = JSON.parse(buffer.toString('utf8')) as unknown;
+        if (!isPackageManifestFor(manifest, input.packageId)) {
+          logger.warn('[PackageRegistry] Registry returned an invalid package manifest');
+          return null;
+        }
+        logger.info('[PackageRegistry] Package manifest fetched', {
+          ...packageReferenceMetadata(input.packageId),
+          registry: input.registryName,
+          durationMs: Date.now() - startedAt,
+        });
+        return manifest;
+      },
     );
-    if (!response.ok) {
-      if (response.status === 404) return null;
-      throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-    }
-    const buffer = await readResponseBodyBounded(response, MAX_MANIFEST_BYTES);
-    if (!buffer) {
-      logger.warn('[PackageRegistry] Registry manifest exceeds size limit');
-      return null;
-    }
-    const manifest = JSON.parse(buffer.toString('utf8')) as unknown;
-    if (!isPackageManifestFor(manifest, input.packageId)) {
-      logger.warn('[PackageRegistry] Registry returned an invalid package manifest');
-      return null;
-    }
-    logger.info('[PackageRegistry] Package manifest fetched', {
-      ...packageReferenceMetadata(input.packageId),
-      registry: input.registryName,
-      durationMs: Date.now() - startedAt,
-    });
-    return manifest;
   } catch (error: unknown) {
     logger.warn('[PackageRegistry] Package manifest request failed', {
       ...packageReferenceMetadata(input.packageId),
@@ -71,30 +67,36 @@ export async function downloadPackageArtifact(input: {
   }
   try {
     logger.info('[PackageRegistry] Downloading package tarball', packageReferenceMetadata(packageId, version));
-    const response = await fetchWithTimeout(tarballUrl, input.timeoutMs, { 'User-Agent': USER_AGENT });
-    if (!response.ok) throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-    const declaredLength = Number(response.headers.get('content-length'));
-    if (Number.isFinite(declaredLength) && declaredLength > input.maxBytes) {
-      logger.warn('[PackageRegistry] Package tarball exceeds download limit', {
-        ...packageReferenceMetadata(packageId, version),
-        declaredBytes: declaredLength,
-        maxBytes: input.maxBytes,
-      });
-      return null;
-    }
-    const buffer = await readResponseBodyBounded(response, input.maxBytes);
-    if (!buffer) {
-      logger.warn('[PackageRegistry] Package tarball exceeded streaming limit', {
-        ...packageReferenceMetadata(packageId, version),
-        maxBytes: input.maxBytes,
-      });
-      return null;
-    }
-    logger.info('[PackageRegistry] Package tarball downloaded', {
-      ...packageReferenceMetadata(packageId, version),
-      bytes: buffer.length,
-    });
-    return buffer;
+    return await withFetchTimeout(
+      tarballUrl,
+      input.timeoutMs,
+      { 'User-Agent': USER_AGENT },
+      async (response, signal) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+        const declaredLength = Number(response.headers.get('content-length'));
+        if (Number.isFinite(declaredLength) && declaredLength > input.maxBytes) {
+          logger.warn('[PackageRegistry] Package tarball exceeds download limit', {
+            ...packageReferenceMetadata(packageId, version),
+            declaredBytes: declaredLength,
+            maxBytes: input.maxBytes,
+          });
+          return null;
+        }
+        const buffer = await readResponseBodyBounded(response, input.maxBytes, signal);
+        if (!buffer) {
+          logger.warn('[PackageRegistry] Package tarball exceeded streaming limit', {
+            ...packageReferenceMetadata(packageId, version),
+            maxBytes: input.maxBytes,
+          });
+          return null;
+        }
+        logger.info('[PackageRegistry] Package tarball downloaded', {
+          ...packageReferenceMetadata(packageId, version),
+          bytes: buffer.length,
+        });
+        return buffer;
+      },
+    );
   } catch (error: unknown) {
     logger.error('[PackageRegistry] Package tarball download failed', {
       ...packageReferenceMetadata(packageId, version),
@@ -104,15 +106,21 @@ export async function downloadPackageArtifact(input: {
   }
 }
 
-async function fetchWithTimeout(
+async function withFetchTimeout<T>(
   url: string,
   timeoutMs: number,
   headers: Record<string, string>,
-): Promise<Response> {
+  consume: (response: Response, signal: AbortSignal) => Promise<T>,
+): Promise<T> {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  const timeoutId = setTimeout(
+    () => controller.abort(new Error(`Registry request timed out after ${timeoutMs}ms`)),
+    timeoutMs,
+  );
+  timeoutId.unref?.();
   try {
-    return await fetch(url, { signal: controller.signal, redirect: 'error', headers });
+    const response = await fetch(url, { signal: controller.signal, redirect: 'error', headers });
+    return await consume(response, controller.signal);
   } finally {
     clearTimeout(timeoutId);
   }

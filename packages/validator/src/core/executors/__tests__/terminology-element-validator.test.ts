@@ -1,12 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-
-import { ValueSetCache } from '../../../validators/valueset-cache';
-import { UcumCodeValidator } from '../../../validators/ucum-validator';
-import type { ElementDefinition, StructureDefinition } from '../../structure-definition-types';
+import { createTerminologyValidationPortMock } from './terminology-validation-port.test-support';
+import { TerminologySlicePlanCache } from '../terminology-binding-selection';
 import { CodeSystemReferenceLookupCache } from '../terminology-code-system-reference-rules';
 import { validateTerminologyElement } from '../terminology-element-validator';
-import { TerminologySlicePlanCache } from '../terminology-slice-plan-cache';
-import { createTerminologyValidationPortMock } from './terminology-validation-port.test-support';
+import type { ElementDefinition, StructureDefinition } from '../../structure-definition-types';
+import { UcumCodeValidator } from '../../../validators/ucum-validator';
+import { ValueSetCache } from '../../../validators/valueset-cache';
 
 const dependencyPinMocks = vi.hoisted(() => ({
   pinBinding: vi.fn(async <T>(binding: T) => binding),

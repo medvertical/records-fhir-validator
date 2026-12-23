@@ -1,14 +1,99 @@
-/**
- * Validation Utilities
- * 
- * Shared utilities for validation operations.
- * Extracted from validator-engine.ts to comply with global.mdc guidelines.
- */
-
-import type { ValidationIssue } from '@records-fhir/validation-types';
-import { withoutElementLevelBindingDuplicates } from './binding-issue-repeat-dedupe.js';
+import { computeValidationIssueId, dedupeTerminologyBindingEvidence, type TerminologyBindingEvidence, type ValidationIssue } from '@records-fhir/validation-types';
 import { normalizeChoiceTypePath } from './choice-type-path.js';
 import { getPrimitiveSidecar, resolveFhirSegmentValue } from './fhir-primitive-sidecar.js';
+import { declaredProfileMinimumIndex } from './prepared-profile-attribution.js';
+import { isPreparedProfileDefinition } from './prepared-profile-definitions.js';
+import type { ElementDefinition, StructureDefinition } from './structure-definition-types.js';
+import { carryPatientNarrativeOrigins, reconcilePatientNarrativeIssues } from './validation-issue-dedupe-rule-predicates.js';
+import { dedupeIssuesWithTrace } from './validation-issue-dedupe.js';
+import { createValidationIssue } from '../issues/index.js';
+
+export function createValidationErrorIssue(
+  aspect: ValidationIssue['aspect'],
+  code: string,
+  message: string,
+  details?: Record<string, unknown>,
+  path?: string,
+): ValidationIssue {
+  return createCoreValidationIssue(aspect, 'error', code, message, details, path);
+}
+
+export function createValidationInfoIssue(
+  aspect: ValidationIssue['aspect'],
+  code: string,
+  message: string,
+  details?: Record<string, unknown>,
+  path?: string,
+): ValidationIssue {
+  return createCoreValidationIssue(aspect, 'info', code, message, details, path);
+}
+
+export function createValidationWarningIssue(
+  aspect: ValidationIssue['aspect'],
+  code: string,
+  message: string,
+  details?: Record<string, unknown>,
+  path?: string,
+): ValidationIssue {
+  return createCoreValidationIssue(aspect, 'warning', code, message, details, path);
+}
+
+function createCoreValidationIssue(
+  aspect: ValidationIssue['aspect'],
+  severity: 'error' | 'info' | 'warning',
+  code: string,
+  message: string,
+  details?: Record<string, unknown>,
+  path?: string,
+): ValidationIssue {
+  const normalizedPath = path ?? '';
+  return {
+    id: computeValidationIssueId({
+      aspect,
+      severity,
+      code,
+      message,
+      path: normalizedPath,
+      details,
+    }),
+    aspect,
+    severity,
+    code,
+    message,
+    path: normalizedPath,
+    timestamp: new Date(),
+    ...(details && { details }),
+  };
+}
+
+const REPEAT_INDEX = /\[\d+\]/g;
+
+/**
+ * A slice-scoped binding check names the element (`Patient.identifier.type`),
+ * not the repeat it judged. When the same finding also stands at a repeat's
+ * own path (`Patient.identifier[0].type`), the element-level copy says it
+ * twice; a finding of another value set keeps its own message and stays.
+ */
+export function withoutElementLevelBindingDuplicates(issues: ValidationIssue[]): ValidationIssue[] {
+  const atRepeats = new Set(issues
+    .filter(issue => isBindingFinding(issue) && isRepeatPath(issue.path))
+    .map(issue => findingKey(issue, (issue.path ?? '').replace(REPEAT_INDEX, ''))));
+  if (atRepeats.size === 0) return issues;
+  return issues.filter(issue => !(isBindingFinding(issue) && issue.path && !isRepeatPath(issue.path)
+    && atRepeats.has(findingKey(issue, issue.path))));
+}
+
+function isBindingFinding(issue: ValidationIssue): boolean {
+  return (issue.code?.startsWith('terminology-binding-') ?? false) || issue.code === 'terminology-system-undetermined';
+}
+
+function isRepeatPath(path: string | undefined): boolean {
+  return /\[\d+\]/.test(path ?? '');
+}
+
+function findingKey(issue: ValidationIssue, path: string): string {
+  return `${issue.code}\u0000${issue.message}\u0000${path}`;
+}
 
 /**
  * Helper: Get value at FHIRPath-like path
@@ -95,12 +180,6 @@ function isPrimitiveValueOrPrimitiveArray(value: unknown): boolean {
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
-
-export {
-  createValidationErrorIssue,
-  createValidationInfoIssue,
-  createValidationWarningIssue,
-} from './core-validation-issue.js';
 
 export {
   dedupeExactIssues,
@@ -340,4 +419,442 @@ function uniqueStrings(values: Array<string | null | undefined>): string[] {
 function withoutRemoteBudgetSingleCodeDetails(details: Record<string, unknown>): Record<string, unknown> {
   const { code: _code, display: _display, ...aggregateDetails } = details;
   return aggregateDetails;
+}
+
+export interface AspectResult {
+  aspect: string;
+  issues: ValidationIssue[];
+  evidenceIssues?: ValidationIssue[];
+  bindingEvidence?: TerminologyBindingEvidence[];
+  validationTime: number;
+  isValid: boolean;
+}
+
+export interface MultiAspectValidateResult {
+  isValid: boolean;
+  aspects: AspectResult[];
+  structureDef?: StructureDefinition;
+}
+
+export type ValidateOneFn = (
+  resource: unknown,
+  profileUrl: string,
+  fhirVersion: 'R4' | 'R5' | 'R6',
+  recursionDepth: number,
+  enclosingBundle?: Record<string, unknown>,
+  /** Suppress the reference target-profile-conformance pass to prevent cycles. */
+  skipTargetProfileConformance?: boolean,
+  /** Resource that owns the contained[] collection for sibling #reference resolution. */
+  containingResource?: Record<string, unknown>,
+  /** Additional profiles reuse the primary profile's descendant validation. */
+  skipEmbeddedValidation?: boolean,
+) => Promise<MultiAspectValidateResult>;
+
+export function normalizeIssuesByAspect(
+  aspects: AspectResult[], definition?: StructureDefinition, fhirVersion?: 'R4' | 'R5' | 'R6',
+): AspectResult[] {
+  const combined = carryPatientNarrativeOrigins(aspects.map(aspect => aspect.issues), aspects.flatMap(aspect => aspect.issues));
+  const deduped = dedupeIssuesWithTrace(reconcilePatientNarrativeIssues(combined, definition, fhirVersion));
+  const dedupeRules = new Map(deduped.suppressions.map(({ issue, ruleId }) => [evidenceIdentity(issue), ruleId]));
+  const suppressedIssues = suppressRedundantBindingWarnings(deduped.issues);
+  const keepIssues = new Set(suppressedIssues);
+
+  const normalizedByAspect = new Map<string, AspectResult>();
+  const ensureAspect = (aspect: AspectResult): AspectResult => {
+    const existing = normalizedByAspect.get(aspect.aspect);
+    if (existing) {
+      if (aspect.bindingEvidence !== undefined) {
+        existing.bindingEvidence = dedupeTerminologyBindingEvidence([
+          ...(existing.bindingEvidence ?? []),
+          ...aspect.bindingEvidence,
+        ]);
+      }
+      return existing;
+    }
+    const next: AspectResult = {
+      ...aspect,
+      issues: [],
+      evidenceIssues: [],
+      ...(aspect.bindingEvidence !== undefined
+        ? { bindingEvidence: dedupeTerminologyBindingEvidence(aspect.bindingEvidence) }
+        : {}),
+      isValid: true,
+    };
+    normalizedByAspect.set(aspect.aspect, next);
+    return next;
+  };
+
+  for (const aspect of aspects) {
+    ensureAspect(aspect);
+  }
+
+  for (const aspect of aspects) {
+    for (const issue of aspect.evidenceIssues ?? aspect.issues) {
+      const name = issue.aspect || aspect.aspect;
+      const target = ensureAspect({
+        ...aspect,
+        aspect: name,
+        ...(name === aspect.aspect ? {} : { bindingEvidence: undefined }),
+      });
+      target.evidenceIssues?.push(withDedupeEvidence(issue, dedupeRules.get(evidenceIdentity(issue))));
+    }
+  }
+
+  for (const aspect of aspects) {
+    for (const issue of aspect.issues) {
+      if (!keepIssues.has(issue)) continue;
+      const targetAspectName = typeof issue.aspect === 'string' && issue.aspect.length > 0
+        ? issue.aspect
+        : aspect.aspect;
+      const targetAspect = normalizedByAspect.get(targetAspectName)
+        ?? ensureAspect({
+          aspect: targetAspectName,
+          issues: [],
+          validationTime: 0,
+          isValid: true,
+        });
+      targetAspect.issues.push(issue);
+    }
+  }
+
+  return Array.from(normalizedByAspect.values()).map(aspect => {
+    const issues = aggregateRemoteCodeSystemBudgetIssues(aspect.issues);
+    return {
+      ...aspect,
+      issues,
+      isValid: issues.every(issue => issue.severity !== 'error' && issue.severity !== 'fatal'),
+    };
+  });
+}
+
+function evidenceIdentity(issue: ValidationIssue): string {
+  // Advisor governance copies issues; object identity alone loses the link.
+  // Exact paths and context keep unrelated Bundle/contained findings separate.
+  return JSON.stringify([issue.id, issue.aspect, issue.code, issue.path, issue.profile,
+    issue.definitionProfile, issue.resourceType, issue.schemaVersion, issue.details]);
+}
+
+function withDedupeEvidence(issue: ValidationIssue, ruleId: string | undefined): ValidationIssue {
+  if (!ruleId) return issue;
+  return {
+    ...issue, rawSeverity: issue.rawSeverity ?? issue.severity, rawMessage: issue.rawMessage ?? issue.message,
+    disposition: 'suppressed',
+    advisoryApplications: [...(issue.advisoryApplications ?? []), {
+      ruleId: `builtin-dedupe:${ruleId}`, action: 'suppress', priority: 0,
+      reason: 'Redundant diagnostic; a more specific finding is retained.', before: issue.severity, after: 'suppressed',
+    }],
+  };
+}
+
+/**
+ * Shared relabeling for findings produced by a silently substituted profile SD
+ * (code-inferred or declared): structural findings move to the profile aspect,
+ * provenance lands in details, and the identity hash is recomputed. The
+ * finding itself — code, message, path, severity — never changes.
+ */
+export function relabelProfileImposedIssue(
+  issue: ValidationIssue,
+  profileUrl: string,
+  provenance: Record<string, unknown>,
+): ValidationIssue {
+  const relabeled: ValidationIssue = {
+    ...issue,
+    aspect: issue.aspect === 'structural' ? 'profile' : issue.aspect,
+    profile: issue.profile ?? profileUrl,
+    details: withProfileProvenanceDetails(issue.details, { ...provenance, profileAttribution: 'rule' }),
+  };
+  return { ...relabeled, id: computeIssueIdentity(relabeled) };
+}
+
+/** Best-practice hints are labeled structural but do not stem from the profile. */
+export function isBestPracticeIssue(issue: ValidationIssue): boolean {
+  const structuredDetails = typeof issue.details === 'object' && issue.details !== null
+    ? issue.details
+    : undefined;
+  return structuredDetails?.bestPractice === true
+    || (Array.isArray(issue.tags) && issue.tags.includes('best-practice'));
+}
+
+export function withProfileProvenanceDetails(
+  details: ValidationIssue['details'],
+  provenance: Record<string, unknown>,
+): Record<string, unknown> {
+  const structuredDetails = typeof details === 'object' && details !== null
+    ? details
+    : typeof details === 'string' ? { text: details } : {};
+  return { ...structuredDetails, ...provenance };
+}
+
+export function computeIssueIdentity(issue: ValidationIssue): string {
+  return computeValidationIssueId({
+    aspect: issue.aspect,
+    severity: issue.severity,
+    code: issue.code,
+    path: issue.path,
+    resourceType: issue.resourceType,
+    message: issue.message,
+    profile: issue.profile,
+    ruleId: issue.ruleId,
+    details: issue.details,
+  });
+}
+
+export function getDeclaredProfiles(resource: unknown): string[] {
+  if (!isRecord(resource) || !isRecord(resource.meta)) return [];
+  const rawProfiles = resource.meta.profile;
+  const profiles = typeof rawProfiles === 'string'
+    ? [rawProfiles]
+    : Array.isArray(rawProfiles)
+      ? rawProfiles.filter((profile): profile is string => typeof profile === 'string')
+      : [];
+
+  return [...new Set(profiles.filter(profile => profile.trim().length > 0))];
+}
+
+export function getPrimaryDeclaredProfile(resource: unknown): string | undefined {
+  return getDeclaredProfiles(resource)[0];
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * The applied profile counts as a declared substitution only when the resource
+ * itself asked for it via meta.profile. Explicit run profiles that differ from
+ * the declaration and code-inferred selections are attributed elsewhere.
+ */
+export function resolveDeclaredProfileSubstitution(
+  resource: unknown,
+  appliedProfileUrl: string,
+): string | null {
+  return getPrimaryDeclaredProfile(resource) === appliedProfileUrl ? appliedProfileUrl : null;
+}
+
+/**
+ * Re-home constraint findings produced by validating against a declared
+ * meta.profile SD. The silent base-SD substitution otherwise surfaces
+ * profile-imposed minimums as "structural" claims that read as base-spec
+ * statements. Only provably profile-tightened findings move — the snapshot's
+ * ElementDefinition.base cardinality is the discriminator — so genuine
+ * base-SD violations keep their structural label. No signpost is emitted:
+ * the user declared the profile, so the selection needs no explanation.
+ */
+export function applyDeclaredProfileAttribution(
+  issues: ValidationIssue[],
+  profileUrl: string,
+  structureDef: StructureDefinition,
+): ValidationIssue[] {
+  return relabelDeclaredProfileIssues(issues, profileUrl, buildElementIndex(structureDef));
+}
+
+/** Multi-aspect variant: relabels the collected aspect buckets in place. */
+export function applyDeclaredProfileAttributionToAspectResults(
+  collectedAspects: AspectResult[],
+  profileUrl: string,
+  structureDef: StructureDefinition,
+): void {
+  const elementIndex = buildElementIndex(structureDef);
+  for (const result of collectedAspects) {
+    result.issues = relabelDeclaredProfileIssues(result.issues, profileUrl, elementIndex);
+    if (result.evidenceIssues) {
+      result.evidenceIssues = relabelDeclaredProfileIssues(result.evidenceIssues, profileUrl, elementIndex);
+    }
+  }
+}
+
+type SnapshotElementIndex = ReadonlyMap<string, ElementDefinition>;
+
+function relabelDeclaredProfileIssues(
+  issues: ValidationIssue[],
+  profileUrl: string,
+  elementIndex: SnapshotElementIndex,
+): ValidationIssue[] {
+  return issues.map(issue => isDeclaredProfileImposedFinding(issue, profileUrl, elementIndex)
+    ? relabelProfileImposedIssue(issue, profileUrl, {
+      profileSource: 'declared',
+      declaredProfileUrl: profileUrl,
+    })
+    : issue);
+}
+
+function isDeclaredProfileImposedFinding(
+  issue: ValidationIssue,
+  profileUrl: string,
+  elementIndex: SnapshotElementIndex,
+): boolean {
+  if (issue.aspect !== 'structural' || issue.code !== 'structural-cardinality-min') return false;
+  if (issue.profile !== undefined && issue.profile !== profileUrl) return false;
+  if (isBestPracticeIssue(issue)) return false;
+  if (hasSliceProvenance(issue)) return true;
+  return isProfileTightenedMinimum(issue, elementIndex);
+}
+
+/** Slice minimums always stem from the profile's slicing definition. */
+function hasSliceProvenance(issue: ValidationIssue): boolean {
+  const structuredDetails = typeof issue.details === 'object' && issue.details !== null
+    ? issue.details
+    : undefined;
+  return typeof structuredDetails?.sliceName === 'string'
+    || typeof issue.target?.sliceName === 'string';
+}
+
+/**
+ * A minimum is profile-imposed only when the snapshot element tightened the
+ * inherited base cardinality. Unknown paths or missing base metadata stay
+ * structural — under-attribution is safer than claiming base-spec findings.
+ */
+function isProfileTightenedMinimum(
+  issue: ValidationIssue,
+  elementIndex: SnapshotElementIndex,
+): boolean {
+  if (!issue.path) return false;
+  const element = elementIndex.get(normalizeChoiceTypePath(issue.path));
+  if (!element) return false;
+  const baseMin = readBaseMin(element);
+  return baseMin !== undefined && (element.min ?? 0) > baseMin;
+}
+
+function readBaseMin(element: ElementDefinition): number | undefined {
+  const inheritedBase = element.base;
+  if (typeof inheritedBase !== 'object' || inheritedBase === null) return undefined;
+  const min = (inheritedBase as Record<string, unknown>).min;
+  return typeof min === 'number' ? min : undefined;
+}
+
+function buildElementIndex(structureDef: StructureDefinition): SnapshotElementIndex {
+  return declaredProfileMinimumIndex(structureDef.snapshot?.element ?? [], isPreparedProfileDefinition(structureDef));
+}
+
+export async function validateBundleEntryAlternativeProfiles(params: {
+  entryResource: Record<string, unknown>;
+  resourceType: string;
+  alternativeProfiles: readonly string[];
+  fhirVersion: 'R4' | 'R5' | 'R6';
+  recursionDepth: number;
+  bundle: Record<string, unknown>;
+  validateOne: ValidateOneFn;
+  shouldStop?: () => boolean;
+}): Promise<{ profileUrl: string; result: MultiAspectValidateResult }> {
+  const {
+    entryResource, resourceType, alternativeProfiles, fhirVersion, recursionDepth, bundle, validateOne,
+  } = params;
+  const attempts: Array<{ profileUrl: string; result: MultiAspectValidateResult }> = [];
+
+  for (const profileUrl of alternativeProfiles) {
+    const result = await validateOne(entryResource, profileUrl, fhirVersion, recursionDepth + 1, bundle);
+    if (result.isValid) {
+      return { profileUrl, result };
+    }
+    attempts.push({ profileUrl, result });
+  }
+
+  const first = attempts[0];
+  const combinedErrors: ValidationIssue[] = [];
+  for (const attempt of attempts) {
+    const label = formatAttemptLabel(attempt.profileUrl, attempt.result);
+    for (const aspect of attempt.result.aspects) {
+      for (const issue of aspect.issues) {
+        if (issue.severity !== 'error' && issue.severity !== 'fatal') continue;
+        combinedErrors.push({
+          ...issue,
+          message: `${issue.message} (validating against ${label})`,
+          details: {
+            ...(typeof issue.details === 'object' && issue.details !== null ? issue.details : {}),
+            alternativeProfile: attempt.profileUrl,
+          },
+        });
+      }
+    }
+  }
+
+  const choiceList = alternativeProfiles.join(', ');
+  const summaryIssues: ValidationIssue[] = [
+    createValidationIssue({
+      code: 'bundle-entry-no-profile-match',
+      path: resourceType,
+      resourceType,
+      customMessage: `The entry resource did not match any of the allowed profiles (Type ${resourceType}: ${choiceList})`,
+      severityOverride: 'error',
+    }),
+    createValidationIssue({
+      code: 'bundle-entry-profile-choice-unmatched',
+      path: resourceType,
+      resourceType,
+      customMessage: `Unable to find a match for the specified profile among choices: ${choiceList}`,
+      severityOverride: 'error',
+    }),
+  ];
+
+  const mergedAspect: AspectResult = {
+    aspect: 'structural',
+    issues: [...summaryIssues, ...combinedErrors],
+    evidenceIssues: [...summaryIssues, ...combinedErrors],
+    validationTime: attempts.reduce((sum, a) => sum + a.result.aspects.reduce((s, x) => s + x.validationTime, 0), 0),
+    isValid: false,
+  };
+
+  return {
+    profileUrl: first.profileUrl,
+    result: {
+      ...first.result,
+      isValid: false,
+      aspects: [mergedAspect],
+    },
+  };
+}
+
+export async function validateSingleEntryAlternativeProfiles(params: {
+  resourceType: string;
+  alternativeProfiles: readonly string[];
+  validateProfile: (profileUrl: string) => Promise<ValidationIssue[]>;
+}): Promise<{ profileUrl: string; issues: ValidationIssue[] }> {
+  const { resourceType, alternativeProfiles, validateProfile } = params;
+  const attempts: Array<{ profileUrl: string; issues: ValidationIssue[] }> = [];
+
+  for (const profileUrl of alternativeProfiles) {
+    const issues = await validateProfile(profileUrl);
+    if (issues.every(i => i.severity !== 'error' && i.severity !== 'fatal')) {
+      return { profileUrl, issues };
+    }
+    attempts.push({ profileUrl, issues });
+  }
+
+  const choiceList = alternativeProfiles.join(', ');
+  const combined: ValidationIssue[] = [
+    createValidationIssue({
+      code: 'bundle-entry-no-profile-match',
+      path: resourceType,
+      resourceType,
+      customMessage: `The entry resource did not match any of the allowed profiles (Type ${resourceType}: ${choiceList})`,
+      severityOverride: 'error',
+    }),
+    createValidationIssue({
+      code: 'bundle-entry-profile-choice-unmatched',
+      path: resourceType,
+      resourceType,
+      customMessage: `Unable to find a match for the specified profile among choices: ${choiceList}`,
+      severityOverride: 'error',
+    }),
+  ];
+  for (const attempt of attempts) {
+    for (const issue of attempt.issues) {
+      if (issue.severity !== 'error' && issue.severity !== 'fatal') continue;
+      combined.push({
+        ...issue,
+        message: `${issue.message} (validating against ${attempt.profileUrl})`,
+        details: {
+          ...(typeof issue.details === 'object' && issue.details !== null ? issue.details : {}),
+          alternativeProfile: attempt.profileUrl,
+        },
+      });
+    }
+  }
+  return { profileUrl: alternativeProfiles[0], issues: combined };
+}
+
+function formatAttemptLabel(profileUrl: string, result: MultiAspectValidateResult): string {
+  const sd = result.structureDef;
+  const ver = sd?.version ? `${profileUrl}|${sd.version}` : profileUrl;
+  return sd?.name ? `${ver} [${sd.name}]` : ver;
 }

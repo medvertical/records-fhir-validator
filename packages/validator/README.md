@@ -16,6 +16,14 @@ to validate currency membership. The npm package ships no currency inventory.
 [![FHIR](https://img.shields.io/badge/FHIR-R4%20%7C%20R4B%20%7C%20R5%20%7C%20R6-blue)](#fhir-version-routing-r4b)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](./LICENSE)
 
+## Documentation & Online Surfaces
+
+- **Validator overview & benchmarks:** [medvertical.com/validator](https://medvertical.com/validator)
+- **Free online FHIR validator (browser UI, zero persistence):** [validator.records.medvertical.com](https://validator.records.medvertical.com)
+- **Free stateless HTTP `$validate` API (synthetic payloads, zero persistence):** `POST https://validator.records.medvertical.com/api/public-validator/fhir/$validate?fhirVersion=R4` ([IG catalog](https://validator.records.medvertical.com/api/public-validator/catalog))
+- **TypeScript guide & CLI:** [medvertical.com/developers/validator](https://medvertical.com/developers/validator) · [medvertical.com/developers/cli](https://medvertical.com/developers/cli)
+- **Continuous FHIR validation & data quality platform:** [MedVertical Records](https://medvertical.com/records)
+
 ## Two-Minute Quickstart
 
 Before installing, add this override to your application's root `package.json`:

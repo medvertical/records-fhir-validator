@@ -1,7 +1,7 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
-import { createValidationIssue } from '../issues/index.js';
-import { numberSource } from '../input/number-source.js';
 import { observeLiveConformanceInput } from '../core/profile-conformance-reuse.js';
+import { numberSource } from '../input/fhir-xml-node-converter.js';
+import { createValidationIssue } from '../issues/index.js';
 
 export function validateElementValueBounds(
   value: unknown,
@@ -27,7 +27,7 @@ export function validateElementValueBounds(
           path,
           resourceType: 'Unknown',
           profile: profileUrl,
-          customMessage: `Value ${formatValue(value)} is ${relation} ${formatValue(bound)}`,
+          customMessage: `Value is ${relation} allowed bound ${formatValue(bound)}`,
           severityOverride: 'error',
         }));
       }
@@ -75,9 +75,10 @@ function compareOrderedValues(
       return undefined;
     }
 
-    // Use exact lexical decimal comparison when both quantities share the same
-    // unit (no UCUM rescaling needed) and at least one carries a raw lexeme.
+    // Use exact lexical decimal comparison only when both quantities share the
+    // same unit (no UCUM rescaling) and at least one carries a raw lexeme.
     if (actualQuantityComparable === boundQuantityComparable
+      && (actual.code ?? actual.unit) === (bound.code ?? bound.unit)
       && typeof actual.value === 'number' && typeof bound.value === 'number') {
       const actualLex = numberSource(actual, 'value', actual.value);
       const boundLex = numberSource(bound, 'value', bound.value);
@@ -274,7 +275,7 @@ function haveCompatibleQuantityUnits(actual: unknown, bound: unknown): boolean {
     );
   }
 
-  return true;
+  return actualCode === undefined && boundCode === undefined;
 }
 
 function toComparableQuantityValue(value: unknown): number | undefined {
@@ -302,11 +303,14 @@ function normalizeUcumQuantity(
   };
 
   if (typeof code === 'string' &&
-      code in massFactorToGram &&
-      typeof value.value === 'number') {
+      Object.hasOwn(massFactorToGram, code) &&
+      typeof value.value === 'number' &&
+      Number.isFinite(value.value)) {
+    const normalized = value.value * massFactorToGram[code];
+    if (!Number.isFinite(normalized)) return undefined;
     return {
       dimension: 'mass-g',
-      value: value.value * massFactorToGram[code],
+      value: normalized,
     };
   }
 

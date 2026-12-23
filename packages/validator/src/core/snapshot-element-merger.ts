@@ -1,12 +1,13 @@
-import { cloneSnapshotElements, copySnapshotTypeSource, copySnapshotTargetProfileSource, mergeTypeProfileRootConstraints, snapshotTypeProfileKey } from './snapshot-type-profile-authority.js';
-import type { ElementDefinition } from './structure-definition-types.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { cloneSnapshotElements, copySnapshotTargetProfileSource, copySnapshotTypeSource, mergeTypeProfileRootConstraints, snapshotTypeProfileKey } from './profile-reference-package-inventory.js';
+import type { ElementDefinition, StructureDefinition } from './structure-definition-types.js';
+import { recordProfilePackageProvenance } from '../package/canonical-pin-context.js';
+import { getProfileSource, type ProfileSourceContext } from '../persistence/profile-source.js';
 
 export class SnapshotElementMerger {
   merge(
-    baseElements: ElementDefinition[],
-    differentialElements: ElementDefinition[],
-    applyConstraints: boolean,
-    typeProfiles: ReadonlyMap<string, ElementDefinition[]> = new Map(),
+    baseElements: ElementDefinition[], differentialElements: ElementDefinition[],
+    applyConstraints: boolean, typeProfiles: ReadonlyMap<string, ElementDefinition[]> = new Map(),
   ): ElementDefinition[] {
     const differential = this.normalizeDifferential(differentialElements);
     const snapshot = this.mergeElements(baseElements, differential, typeProfiles);
@@ -47,87 +48,66 @@ export class SnapshotElementMerger {
     }
   }
 
-  /**
-   * Element order is part of a snapshot's meaning: slices are declared in
-   * order, `ordered`/`openAtEnd` slicing is judged against it, and the base
-   * resource lists elements depth-first. Elements the differential adds are
-   * therefore placed where the depth-first walk puts them, at the end of
-   * their parent's subtree, instead of sorting the whole snapshot by path.
-   */
+  /** Place added elements depth-first within their parent subtree instead of sorting by path. */
   private mergeElements(
-    baseElements: ElementDefinition[],
-    differentialElements: ElementDefinition[],
+    baseElements: ElementDefinition[], differentialElements: ElementDefinition[],
     typeProfiles: ReadonlyMap<string, ElementDefinition[]>,
   ): ElementDefinition[] {
     const mergedElements = cloneSnapshotElements(baseElements);
     const differentialIds = differentialElements.flatMap(element => (element.id ? [element.id] : []));
-    const diffBindingIds = new Set(
-      differentialElements
-        .filter(element => element.binding !== undefined)
-        .map(element => element.id ?? element.path)
-        .filter((id): id is string => Boolean(id)),
-    );
-
+    const diffBindingIds = new Set(differentialElements.flatMap(e => (e.binding !== undefined && (e.id ?? e.path) ? [e.id ?? e.path!] : [])));
     for (let index = 0; index < mergedElements.length; index++)
       this.expandTypeProfile(mergedElements, index, typeProfiles, differentialIds, diffBindingIds);
-
     for (const diffElement of differentialElements) {
       if (!diffElement.path) continue;
       const isSliceInstance = Boolean(diffElement.sliceName);
       const isSliceScopedChild = this.isSliceScopedElement(diffElement);
-
-      // A slice's child the base (or a type profile) already holds is refined, not repeated.
       const existingIndex = isSliceInstance
         ? this.findExistingSliceIndex(mergedElements, diffElement)
         : isSliceScopedChild
           ? mergedElements.findIndex(element => element.id === diffElement.id)
           : this.findUnslicedIndex(mergedElements, diffElement.path);
       const index = existingIndex >= 0 ? existingIndex : this.insertionIndex(mergedElements, diffElement);
-      if (existingIndex >= 0) {
-        mergedElements[existingIndex] = this.mergeElementProperties(mergedElements[existingIndex], diffElement);
-      } else {
-        mergedElements.splice(index, 0, { ...diffElement });
-      }
+      if (existingIndex >= 0) mergedElements[existingIndex] = this.mergeElementProperties(mergedElements[existingIndex], diffElement);
+      else mergedElements.splice(index, 0, this.seedAddedElement(mergedElements, diffElement, isSliceInstance, isSliceScopedChild));
       this.expandTypeProfile(mergedElements, index, typeProfiles, differentialIds, diffBindingIds);
     }
-
     return mergedElements;
   }
 
-  /**
-   * An element constrained to a profiled type inherits root-level constraints
-   * from that type profile (maxLength, constraints, bindings) and takes that
-   * profile's child elements once the differential walks into it, as the
-   * reference validator's snapshot generator does.
-   */
+  private seedAddedElement(
+    elements: ElementDefinition[], diffElement: ElementDefinition, isSliceInstance: boolean, isSliceScopedChild: boolean,
+  ): ElementDefinition {
+    if (!isSliceInstance && !isSliceScopedChild) return { ...diffElement };
+    const baseIndex = this.findUnslicedIndex(elements, diffElement.path!);
+    if (baseIndex < 0) return { ...diffElement };
+    const seed = cloneSnapshotElements([elements[baseIndex]])[0];
+    if (isSliceInstance) { delete seed.slicing; seed.min = 0; }
+    seed.id = diffElement.id;
+    if (diffElement.sliceName !== undefined) seed.sliceName = diffElement.sliceName;
+    return this.mergeElementProperties(seed, diffElement);
+  }
+
+  /** Inherit root constraints and child elements from a profiled type once the differential walks into it. */
   private expandTypeProfile(
-    elements: ElementDefinition[],
-    index: number,
-    typeProfiles: ReadonlyMap<string, ElementDefinition[]>,
-    differentialIds: readonly string[],
-    diffBindingIds: ReadonlySet<string>,
+    elements: ElementDefinition[], index: number, typeProfiles: ReadonlyMap<string, ElementDefinition[]>,
+    differentialIds: readonly string[], diffBindingIds: ReadonlySet<string>,
   ): void {
     const element = elements[index];
     const profile = element.type?.length === 1 && element.type[0].profile?.length === 1 ? element.type[0].profile[0] : undefined;
     const profileKey = snapshotTypeProfileKey(element);
     const profileElements = profileKey ? typeProfiles.get(profileKey) ?? (profile ? typeProfiles.get(profile) : undefined) : undefined;
     const id = element.id ?? element.path;
-    if (!profileElements || profileElements.length === 0 || !id || !element.path || !element.path.includes('.')) return;
+    if (!profileElements?.length || !id || !element.path?.includes('.')) return;
     const root = profileElements[0];
     const rootId = root.id ?? root.path;
     if (!rootId || !root.path) return;
     mergeTypeProfileRootConstraints(element, root, profile, diffBindingIds.has(id));
-    if (profileElements.length < 2) return;
-    if (!differentialIds.some(candidate => candidate.startsWith(`${id}.`))) return;
-    if (elements.some(candidate => candidate.id?.startsWith(`${id}.`))) return;
+    if (profileElements.length < 2 || !differentialIds.some(c => c.startsWith(`${id}.`)) || elements.some(c => c.id?.startsWith(`${id}.`))) return;
     const children = cloneSnapshotElements(profileElements.slice(1)).flatMap(child => {
       if (!child.path?.startsWith(`${root.path}.`)) return [];
       const childId = child.id ?? child.path;
-      return [{
-        ...child,
-        id: `${id}${childId.slice(rootId.length)}`,
-        path: `${element.path}${child.path.slice(root.path.length)}`,
-      }];
+      return [{ ...child, id: `${id}${childId.slice(rootId.length)}`, path: `${element.path}${child.path.slice(root.path.length)}` }];
     });
     elements.splice(index + 1, 0, ...children);
   }
@@ -140,10 +120,17 @@ export class SnapshotElementMerger {
   private insertionIndex(elements: ElementDefinition[], diffElement: ElementDefinition): number {
     const path = diffElement.path!;
     if (diffElement.sliceName) {
-      // A new slice follows the sliced element, its own children and the
-      // slices already present, which all share the sliced path.
-      const slicedIndex = this.findUnslicedIndex(elements, path);
-      if (slicedIndex >= 0) return this.subtreeEnd(elements, slicedIndex, pathMember(path)) + 1;
+      const scope = this.sliceParentScope(diffElement);
+      if (scope.includes(':')) {
+        const scopedIndex = elements.findIndex(element => element.id === scope);
+        if (scopedIndex >= 0) return this.subtreeEnd(elements, scopedIndex, idMember(scope)) + 1;
+        const parentId = scope.slice(0, scope.lastIndexOf('.'));
+        const parentIndex = elements.findIndex(element => element.id === parentId);
+        if (parentIndex >= 0) return this.subtreeEnd(elements, parentIndex, idMember(parentId)) + 1;
+      } else {
+        const slicedIndex = this.findUnslicedIndex(elements, path);
+        if (slicedIndex >= 0) return this.subtreeEnd(elements, slicedIndex, pathMember(path)) + 1;
+      }
     }
     if (this.isSliceScopedElement(diffElement) && diffElement.id) {
       const parentId = diffElement.id.slice(0, diffElement.id.lastIndexOf('.'));
@@ -156,7 +143,6 @@ export class SnapshotElementMerger {
     return elements.length;
   }
 
-  /** Last index of the contiguous run that starts at `start` and stays within the subtree. */
   private subtreeEnd(
     elements: ElementDefinition[],
     start: number,
@@ -168,21 +154,26 @@ export class SnapshotElementMerger {
   }
 
   normalizeDifferential(elements: ElementDefinition[]): ElementDefinition[] {
-    let activeSlice: { path: string; name: string; id: string } | null = null;
+    const activeSlices: Array<{ path: string; id: string }> = [];
     return elements.map(source => {
       const element = { ...source };
+      if (element.path) {
+        while (activeSlices.length > 0 && !element.path.startsWith(`${activeSlices.at(-1)!.path}.`)) {
+          activeSlices.pop();
+        }
+      }
       if (element.sliceName && element.path) {
-        const id = element.id || `${element.path}:${element.sliceName}`;
-        activeSlice = { path: element.path, name: element.sliceName, id };
+        const parent = activeSlices.at(-1);
+        const id = element.id || (parent
+          ? `${parent.id}${element.path.slice(parent.path.length)}:${element.sliceName}`
+          : `${element.path}:${element.sliceName}`);
+        activeSlices.push({ path: element.path, id });
         element.id = id;
         return element;
       }
-      if (activeSlice && element.path?.startsWith(`${activeSlice.path}.`) && !element.id) {
-        element.id = `${activeSlice.id}${element.path.slice(activeSlice.path.length)}`;
-        return element;
-      }
-      if (activeSlice && element.path && !element.path.startsWith(`${activeSlice.path}.`)) {
-        activeSlice = null;
+      if (activeSlices.length > 0 && element.path && !element.id) {
+        const parent = activeSlices.at(-1)!;
+        element.id = `${parent.id}${element.path.slice(parent.path.length)}`;
       }
       return element;
     });
@@ -286,10 +277,10 @@ function pathMember(rootPath: string): (element: ElementDefinition) => boolean {
   return element => element.path === rootPath || Boolean(element.path?.startsWith(prefix));
 }
 
-// Children of a slice carry the slice id as prefix; a reslice uses `/`.
+// Children of a slice carry the slice id as prefix; nested slices use `:` and reslices use `/`.
 function idMember(rootId: string): (element: ElementDefinition) => boolean {
   return element => typeof element.id === 'string'
-    && (element.id.startsWith(`${rootId}.`) || element.id.startsWith(`${rootId}/`));
+    && (element.id.startsWith(`${rootId}.`) || element.id.startsWith(`${rootId}:`) || element.id.startsWith(`${rootId}/`));
 }
 
 function mergeExtensions(
@@ -341,4 +332,107 @@ function mergeTypes(baseTypes?: ElementType[], diffTypes?: ElementType[]): Eleme
     return mergedType;
   });
   return merged.length > 0 ? merged : baseTypes;
+}
+
+const checks = new AsyncLocalStorage<{ sha256: string; failure?: Error }>();
+
+/** A caught nested lookup failure cannot turn a changed immutable basis into completed evidence. */
+export function recordSnapshotExecutionFailure(error: Error, context: ProfileSourceContext): void {
+  const state = checks.getStore();
+  if (context.terminologySnapshotSha256 && state?.sha256 === context.terminologySnapshotSha256) state.failure ??= error;
+}
+
+export async function withSnapshotProfileLookup(request: string, context: ProfileSourceContext | undefined,
+  parent: { url?: string; version?: string } | undefined, load: (selectedRequest: string) => Promise<StructureDefinition | null>) {
+  try {
+    if (!context?.terminologySnapshotSha256) return load(request);
+    const source = getProfileSource();
+    const unavailable = await source.isSnapshotProfileUnavailable?.(request, context, parent);
+    const captured = unavailable ? undefined : parent
+      ? await source.findSnapshotReferencedProfile?.(request, context, parent)
+      : await source.findSnapshotProfile?.(request, context);
+    if (captured?.packageEdition) {
+      const { name, version } = captured.packageEdition;
+      recordProfilePackageProvenance(captured.profile, `${name}#${version}`);
+    }
+    const selectedRequest = !parent && !unavailable && !captured
+      ? await source.pinSnapshotProfileRequest?.(request, context) ?? request : request;
+    return await checkSnapshotProfile(request, unavailable ? null : captured?.profile ?? await load(selectedRequest), context, parent);
+  } catch (error: unknown) {
+    const state = checks.getStore();
+    if (context?.terminologySnapshotSha256 && state?.sha256 === context.terminologySnapshotSha256) {
+      state.failure ??= error instanceof Error ? error : new Error('Snapshot profile lookup failed');
+    }
+    throw error;
+  }
+}
+
+/** Profile-load failures are sometimes converted to issues. A scope violation must still fail the whole operation. */
+export async function withSnapshotProfileChecks<T>(context: ProfileSourceContext, operation: () => Promise<T>, resources?: readonly unknown[]): Promise<T> {
+  const sha256 = context.terminologySnapshotSha256;
+  if (!sha256) return operation();
+  const previous = checks.getStore();
+  const state = previous?.sha256 === sha256 ? previous : { sha256 };
+  return checks.run(state, async () => {
+    if (resources) {
+      try {
+        const source = getProfileSource();
+        if (!source.assertSnapshotProfileClaims) throw new Error('The host does not support snapshot profile claim checks');
+        await source.assertSnapshotProfileClaims(collectSnapshotProfileClaims(resources), context);
+      } catch (error: unknown) {
+        state.failure ??= error instanceof Error ? error : new Error('Snapshot profile claim check failed');
+        throw state.failure;
+      }
+    }
+    const result = await operation();
+    if (state.failure) throw state.failure;
+    return result;
+  });
+}
+
+/** Only canonical identities leave the transient clinical input traversal. */
+export function collectSnapshotProfileClaims(resources: readonly unknown[]): string[] {
+  const claims = new Set<string>();
+  let nodes = 0;
+  const add = (value: unknown) => {
+    if (typeof value !== 'string' || !value || value.length > 2560) throw new Error('Invalid snapshot profile claim');
+    claims.add(value);
+    if (claims.size > 5000) throw new Error('Snapshot profile claims exceed limit');
+  };
+  const visit = (value: unknown, depth: number): void => {
+    if (!value || typeof value !== 'object') return;
+    if (depth > 80 || ++nodes > 1_000_000) throw new Error('Snapshot profile claim traversal exceeds limit');
+    if (Array.isArray(value)) { for (const entry of value) visit(entry, depth + 1); return; }
+    const record = value as Record<string, unknown>;
+    if (typeof record.resourceType === 'string') add(`http://hl7.org/fhir/StructureDefinition/${record.resourceType}`);
+    if (record.meta && typeof record.meta === 'object' && !Array.isArray(record.meta)) {
+      const profile = (record.meta as Record<string, unknown>).profile;
+      if (Array.isArray(profile)) profile.forEach(add);
+    }
+    for (const key of ['extension', 'modifierExtension']) if (Array.isArray(record[key])) {
+      for (const extension of record[key]) if (extension && typeof extension === 'object' && !Array.isArray(extension)) {
+        const url = (extension as Record<string, unknown>).url;
+        if (typeof url === 'string' && /^(?:https?:\/\/|urn:)/.test(url)) add(url);
+      }
+    }
+    for (const entry of Object.values(record)) visit(entry, depth + 1);
+  };
+  for (const resource of resources) visit(resource, 0);
+  return [...claims];
+}
+
+export async function checkSnapshotProfile(request: string, profile: StructureDefinition | null,
+  context: ProfileSourceContext | undefined, parent?: { url?: string; version?: string }): Promise<StructureDefinition | null> {
+  if (!context?.terminologySnapshotSha256) return profile;
+  try {
+    const source = getProfileSource();
+    if (!source.assertSnapshotProfile) throw new Error('The host does not support snapshot profile scope checks');
+    await source.assertSnapshotProfile(request, profile, context, parent);
+    return profile;
+  } catch (error: unknown) {
+    const failure = error instanceof Error ? error : new Error('Snapshot profile scope check failed');
+    const state = checks.getStore();
+    if (state?.sha256 === context.terminologySnapshotSha256) state.failure ??= failure;
+    throw failure;
+  }
 }

@@ -1,12 +1,13 @@
-import { describe, expect, it, vi } from 'vitest';
 import { createDefaultEngineValidationSettings as createDefaultValidationSettings } from '@records-fhir/validation-types';
-import { validateRecordsAspects, type RecordsBatchValidationContext } from '../validator-batch-validation.js';
+import { describe, expect, it, vi } from 'vitest';
+import { validateRecordsAspects, type RecordsBatchValidationContext } from '../validator-engine.js';
 
 const loadProfile = vi.hoisted(() => vi.fn(async (_loader, _generator, profileUrl: string, resourceType: string) => ({
   structureDef: { resourceType: 'StructureDefinition', type: resourceType, url: profileUrl, snapshot: { element: [] } },
   declaredProfileUrl: profileUrl, usedBaseFallback: false,
 })));
-vi.mock('../profile-loader-utils', () => ({
+vi.mock('../profile-loader-utils', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../profile-loader-utils')>()),
   loadProfileOrBase: loadProfile,
   loadProfileWithSnapshot: vi.fn(async () => undefined),
   createProfileFallbackIssue: vi.fn(), createProfileResourceTypeMismatchIssue: vi.fn(),

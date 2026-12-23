@@ -1,29 +1,365 @@
-import { carryPatientNarrativeOrigins, recordPatientNarrativeOrigins } from './patient-narrative-issue-reconciliation.js';
+import { computeValidationIssueId, dedupeTerminologyBindingEvidence, type TerminologyBindingEvidence, type ValidationIssue, type EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
+import type { AdvisorRule } from '../advisor/index.js';
+import { BatchValidationAbortedError } from './batch-validator.js';
+import { withIssuesSchemaVersion } from './context-questionnaire-resolution.js';
+import type { MultiAspectResourceContext } from './multi-aspect-resource-preparation.js';
+import type { TerminologyDisplayReconciler } from './executors/terminology-translation-rules.js';
+import { validateDeclaredProfiles, type MultiAspectDeps } from './multi-aspect-bundle-entry-validation.js';
+import { createProfileConformanceCheck, type ProfileConformanceCycleTracker } from './multi-aspect-profile-conformance.js';
+import { loadExtensionTargetDefinition, targetProfileResolver, validateReferenceTargetProfileConformance } from './multi-aspect-target-profile-conformance.js';
+import { observeLiveConformanceInput, type ProfileConformanceReuse } from './profile-conformance-reuse.js';
+import { carryPatientNarrativeOrigins, recordPatientNarrativeOrigins } from './validation-issue-dedupe-rule-predicates.js';
+import { createValidationErrorIssue, getDeclaredProfiles, getPrimaryDeclaredProfile, getValueAtPath, withProfileProvenanceDetails, type AspectResult, type ValidateOneFn } from './validation-utils.js';
+import type { CustomRuleSelectedRelease } from '../custom-rules/applicability.js';
 import type { ProfileSourceContext } from '../persistence/index.js';
-import {
-  dedupeTerminologyBindingEvidence,
-  type TerminologyBindingEvidence,
-  type ValidationIssue,
-  type EngineValidationSettings as ValidationSettings,
-} from '@records-fhir/validation-types';
+import type { FhirResourceRecord } from '../reference/bundle-reference-finder.js';
+import type { ReferenceResourceFetcher } from '../reference/reference-resource-fetcher.js';
+import { applyStrictnessByIssueAspect, governValidationIssues } from '../strictness/index.js';
+import { awaitAllDrained } from '../utils/sensitive-logging-metadata.js';
+import type { ValidationPackPolicyConfig } from '../validation-pack/validation-pack-routing.js';
 import { validateBestPractices } from '../validators/best-practice-validator.js';
 import { loadConceptMapCodeSystems } from '../validators/conceptmap-resource-validator.js';
-import { loadValueSetFilterCodeSystems } from '../validators/valueset-compose-filter-validator.js';
+import { validateValueSetIncludeSystemOids } from '../validators/hl7-registrar-packages.js';
 import type { ReferenceTargetValidator } from '../validators/reference-target-validator.js';
 import type { SDFHIRPathExecutor } from '../validators/sd-fhirpath-executor.js';
-import { loadExtensionTargetDefinition, targetProfileResolver, validateReferenceTargetProfileConformance } from './multi-aspect-target-profile-conformance.js';
-import { createProfileConformanceCheck } from './multi-aspect-profile-conformance.js';
-import { observeLiveConformanceInput, type ProfileConformanceReuse } from './profile-conformance-reuse.js';
-import type { ProfileConformanceCycleTracker } from './profile-conformance-cycle.js';
-import type { MultiAspectDeps } from './multi-aspect-dependencies.js';
-import type { MultiAspectResourceContext } from './multi-aspect-resource-preparation.js';
-import type { AspectResult, ValidateOneFn } from './multi-aspect-types.js';
-import type { createMultiAspectRunner } from './multi-aspect-runner.js';
-import { getValueAtPath } from './validation-utils.js';
-import type { ReferenceResourceFetcher } from '../reference/reference-fetch-deadline.js';
-import { validateValueSetIncludeSystemOids } from '../validators/valueset-include-oid-rule.js';
-import type { CustomRuleSelectedRelease } from '../custom-rules/applicability.js';
-import type { TerminologyDisplayReconciler } from './executors/terminology-validation-evidence-port.js';
+import { loadValueSetFilterCodeSystems } from '../validators/valueset-compose-filter-validator.js';
+
+export function rebaseContainedIssue(
+  issue: ValidationIssue,
+  parentResourceType: string,
+  containedResource: FhirResourceRecord,
+  containedIndex: number,
+): ValidationIssue {
+  const containedResourceType = containedResource.resourceType as string;
+  const originalPath = issue.path || '';
+  const containedPrefix = `${parentResourceType}.contained[${containedIndex}]`;
+  const rebasedPath = originalPath === containedResourceType
+    ? containedPrefix
+    : originalPath.startsWith(`${containedResourceType}.`)
+      ? `${containedPrefix}.${originalPath.slice(containedResourceType.length + 1)}`
+      : originalPath ? `${containedPrefix}.${originalPath}` : containedPrefix;
+  const existingDetails = issue.details && typeof issue.details === 'object' ? issue.details : {};
+
+  return {
+    ...issue,
+    path: rebasedPath,
+    resourceType: parentResourceType,
+    details: {
+      ...existingDetails,
+      containedResourceType,
+      ...(containedResource.id ? { containedResourceId: containedResource.id } : {}),
+      originalPath,
+    },
+  };
+}
+
+/**
+ * dom-6 asks the resource validated for narrative; the reference validator
+ * exempts a contained one (`(%rootResource != $this) or text.div.exists()`).
+ */
+export function isContainedNarrativeAdvice(issue: ValidationIssue): boolean {
+  return issue.code === 'dom-6';
+}
+
+export function isResolvedContainedReferenceIssue(
+  issue: ValidationIssue,
+  containingResource: unknown,
+): boolean {
+  const details = issue.details && typeof issue.details === 'object' ? issue.details : undefined;
+  // A contained resource names its siblings with #id; only the container
+  // lists them.
+  const containedId = issue.code === 'contained-unresolved-canonical'
+    ? String(details?.reference ?? '').replace(/^#/, '')
+    : issue.code === 'reference-contained-unresolved' || issue.code === 'reference-ref1-invariant'
+      ? details?.containedId
+      : undefined;
+  if (typeof containedId !== 'string' || !containedId || !isRecord(containingResource)) return false;
+  return Array.isArray(containingResource.contained) &&
+    containingResource.contained.some(candidate =>
+      isRecord(candidate) && candidate.id === containedId
+    );
+}
+
+interface ContainedValidationOptions {
+  recursionDepth: number;
+  maxDepth: number;
+  validate(
+    resource: FhirResourceRecord,
+    profileUrl: string,
+    recursionDepth: number,
+    skipEmbeddedValidation?: boolean,
+  ): Promise<ValidationIssue[]>;
+}
+
+export async function validateContainedResourceTree(
+  resource: unknown,
+  options: ContainedValidationOptions,
+): Promise<ValidationIssue[]> {
+  if (
+    !isRecord(resource) ||
+    !Array.isArray(resource.contained) ||
+    options.recursionDepth >= options.maxDepth
+  ) {
+    return [];
+  }
+
+  const parentResourceType = typeof resource.resourceType === 'string'
+    ? resource.resourceType
+    : 'Resource';
+  const nested = await awaitAllDrained(resource.contained.map(async (candidate, index) => {
+    if (!isRecord(candidate) || typeof candidate.resourceType !== 'string') return [];
+
+    const declared = getDeclaredProfiles(candidate);
+    const profiles = declared.length ? declared : [`http://hl7.org/fhir/StructureDefinition/${candidate.resourceType}`];
+    const issues: ValidationIssue[] = [];
+    for (const [index, profile] of profiles.entries()) {
+      issues.push(...await options.validate(candidate, profile, options.recursionDepth + 1, index > 0));
+    }
+    return issues
+      .filter(issue =>
+        issue.aspect !== 'metadata' &&
+        !isContainedNarrativeAdvice(issue) &&
+        !isResolvedContainedReferenceIssue(issue, resource)
+      )
+      .map(issue => rebaseContainedIssue(issue, parentResourceType, candidate, index));
+  }));
+
+  return nested.flat();
+}
+
+function isRecord(value: unknown): value is FhirResourceRecord {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function attachAppliedProfile(issue: ValidationIssue, appliedProfile: string): ValidationIssue {
+  if (issue.profile || !appliedProfile) return issue;
+  return {
+    ...issue,
+    profile: appliedProfile,
+    details: withProfileProvenanceDetails(issue.details, { profileAttribution: 'validation-context' }),
+    id: computeValidationIssueId({
+      aspect: issue.aspect,
+      severity: issue.severity,
+      code: issue.code,
+      path: issue.path,
+      resourceType: issue.resourceType,
+      message: issue.message,
+      profile: appliedProfile,
+      ruleId: issue.ruleId,
+      details: issue.details,
+    }),
+  };
+}
+
+export async function appendContainedResourceValidationResults(
+  parentResource: Record<string, unknown>,
+  fhirVersion: 'R4' | 'R5' | 'R6',
+  recursionDepth: number,
+  validateOne: ValidateOneFn,
+  parentAspects: AspectResult[],
+  enclosingBundle: Record<string, unknown> | undefined,
+  shouldStop: (() => boolean) | undefined,
+): Promise<void> {
+  const containedResources = Array.isArray(parentResource.contained) ? parentResource.contained : [];
+  const targets = containedResources
+    .map((candidate, index) => {
+      if (!candidate || typeof candidate !== 'object') return null;
+      const resource = candidate as Record<string, unknown>;
+      if (typeof resource.resourceType !== 'string') return null;
+      return {
+        index,
+        resource,
+        resourceType: resource.resourceType,
+        profileUrl: getPrimaryDeclaredProfile(resource)
+          ?? `http://hl7.org/fhir/StructureDefinition/${resource.resourceType}`,
+      };
+    })
+    .filter((target): target is {
+      index: number;
+      resource: Record<string, unknown>;
+      resourceType: string;
+      profileUrl: string;
+    } => target !== null);
+
+  const results = await awaitAllDrained(targets.map(async target => {
+    if (shouldStop?.()) throw new BatchValidationAbortedError();
+    const result = await validateDeclaredProfiles(
+      validateOne,
+      shouldStop,
+      target.resource,
+      target.profileUrl,
+      fhirVersion,
+      recursionDepth + 1,
+      enclosingBundle,
+      false,
+      parentResource,
+    );
+    if (shouldStop?.()) throw new BatchValidationAbortedError();
+    return { ...target, result };
+  }));
+
+  const parentResourceType = typeof parentResource.resourceType === 'string'
+    ? parentResource.resourceType
+    : 'Resource';
+  for (const target of results) {
+    const prefix = `${parentResourceType}.contained[${target.index}]`;
+    for (const childAspect of target.result.aspects) {
+      mergeContainedAspect(parentAspects, childAspect, parentResource, {
+        prefix, parentResourceType, resourceType: target.resourceType, resource: target.resource,
+      });
+    }
+  }
+}
+
+function mergeContainedAspect(
+  parentAspects: AspectResult[],
+  childAspect: AspectResult,
+  parentResource: Record<string, unknown>,
+  target: { prefix: string; parentResourceType: string; resourceType: string; resource: Record<string, unknown> },
+): void {
+  if (childAspect.aspect === 'metadata') return;
+  const rewrite = (issues: ValidationIssue[]) => issues
+    .filter(issue => !isContainedNarrativeAdvice(issue) && !isResolvedContainedReferenceIssue(issue, parentResource))
+    .map(issue => rewriteContainedIssue(
+      issue, target.prefix, target.parentResourceType, target.resourceType, target.resource,
+    ));
+  const rewrittenIssues = rewrite(childAspect.issues);
+  const rewrittenEvidence = rewrite(childAspect.evidenceIssues ?? childAspect.issues);
+  const rewrittenBindings = (childAspect.bindingEvidence ?? []).map(entry => ({
+    ...entry,
+    path: entry.path.startsWith(`${target.resourceType}.`)
+      ? `${target.prefix}.${entry.path.slice(target.resourceType.length + 1)}`
+      : `${target.prefix}.${entry.path}`,
+  }));
+  if (rewrittenIssues.length === 0 && rewrittenEvidence.length === 0 && rewrittenBindings.length === 0) return;
+
+  let parentAspect = parentAspects.find(aspect => aspect.aspect === childAspect.aspect);
+  if (!parentAspect) {
+    parentAspect = { aspect: childAspect.aspect, issues: [], evidenceIssues: [], validationTime: 0, isValid: true };
+    parentAspects.push(parentAspect);
+  }
+  parentAspect.evidenceIssues ??= [...parentAspect.issues];
+  parentAspect.issues.push(...rewrittenIssues);
+  parentAspect.evidenceIssues.push(...rewrittenEvidence);
+  if (rewrittenBindings.length > 0) {
+    parentAspect.bindingEvidence = [...(parentAspect.bindingEvidence ?? []), ...rewrittenBindings];
+  }
+  parentAspect.validationTime += childAspect.validationTime;
+  parentAspect.isValid = parentAspect.issues.every(issue =>
+    issue.severity !== 'error' && issue.severity !== 'fatal'
+  );
+}
+
+function rewriteContainedIssue(
+  issue: ValidationIssue,
+  prefix: string,
+  parentResourceType: string,
+  containedResourceType: string,
+  containedResource: Record<string, unknown>,
+): ValidationIssue {
+  const originalPath = issue.path || '';
+  const path = originalPath === containedResourceType
+    ? prefix
+    : originalPath.startsWith(`${containedResourceType}.`)
+      ? `${prefix}.${originalPath.slice(containedResourceType.length + 1)}`
+      : originalPath ? `${prefix}.${originalPath}` : prefix;
+  const existingDetails = issue.details && typeof issue.details === 'object' ? issue.details : {};
+  const rewritten: ValidationIssue = {
+    ...issue,
+    path,
+    resourceType: parentResourceType,
+    details: {
+      ...existingDetails,
+      containedResourceType,
+      ...(typeof containedResource.id === 'string' ? { containedResourceId: containedResource.id } : {}),
+      originalPath,
+    },
+  };
+  if (issue.expression) {
+    rewritten.expression = issue.expression === containedResourceType
+      ? prefix
+      : issue.expression.startsWith(`${containedResourceType}.`)
+        ? `${prefix}.${issue.expression.slice(containedResourceType.length + 1)}`
+        : `${prefix}.${issue.expression}`;
+  }
+  rewritten.id = computeValidationIssueId(rewritten);
+  return rewritten;
+}
+
+interface MultiAspectRunnerOptions {
+  advisorRules: AdvisorRule[];
+  attributeIssues?: (issues: ValidationIssue[], executor: string) => ValidationIssue[];
+  aspectSeverityFor: Parameters<typeof applyStrictnessByIssueAspect>[2];
+  bestPracticeSeverity: ValidationSettings['bestPracticeSeverity'];
+  collectedAspects: AspectResult[];
+  fhirVersion: 'R4' | 'R5' | 'R6';
+  forPublication: boolean;
+  profileUrl: string;
+  strictness: Parameters<typeof applyStrictnessByIssueAspect>[1];
+  throwIfStopped: () => void;
+  validationPackPolicy?: ValidationPackPolicyConfig;
+}
+
+/** Apply the common stop, policy, schema, timing, and failure contract for one aspect. */
+export function createMultiAspectRunner(options: MultiAspectRunnerOptions) {
+  return async (name: string, validate: () => Promise<ValidationIssue[]>): Promise<void> => {
+    const {
+      advisorRules,
+      attributeIssues,
+      aspectSeverityFor,
+      bestPracticeSeverity,
+      collectedAspects,
+      fhirVersion,
+      forPublication,
+      profileUrl,
+      strictness,
+      throwIfStopped,
+      validationPackPolicy,
+    } = options;
+    throwIfStopped();
+    // Elapsed times must remain valid when the host adjusts its wall clock.
+    const aspectStart = performance.now();
+    try {
+      const returned = await validate();
+      const validated = returned.map(issue => attachAppliedProfile(issue, profileUrl));
+      const attributed = attributeIssues ? attributeIssues(validated, name) : validated;
+      throwIfStopped();
+      const governed = governValidationIssues(attributed, {
+        advisorRules,
+        aspectSeverityFor,
+        bestPracticeSeverity,
+        fallbackAspect: name,
+        forPublication,
+        strictness,
+        validationPackPolicy,
+      });
+      throwIfStopped();
+      const issues = withIssuesSchemaVersion(governed.resultIssues, fhirVersion);
+      const evidenceIssues = withIssuesSchemaVersion(governed.evidenceIssues, fhirVersion);
+      throwIfStopped();
+      carryPatientNarrativeOrigins([returned], issues);
+      collectedAspects.push({
+        aspect: name,
+        issues,
+        evidenceIssues,
+        validationTime: performance.now() - aspectStart,
+        isValid: issues.every(issue => issue.severity !== 'error' && issue.severity !== 'fatal'),
+      });
+    } catch (error: unknown) {
+      if (error instanceof BatchValidationAbortedError) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      collectedAspects.push({
+        aspect: name,
+        issues: withIssuesSchemaVersion(
+          [createValidationErrorIssue(name, 'internal-error', message)],
+          fhirVersion,
+        ),
+        validationTime: performance.now() - aspectStart,
+        isValid: false,
+      });
+    }
+  };
+}
 
 interface ExecuteSelectedAspectsOptions {
   deps: MultiAspectDeps;

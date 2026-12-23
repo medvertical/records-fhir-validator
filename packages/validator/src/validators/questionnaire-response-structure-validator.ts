@@ -1,21 +1,11 @@
-import { createValidationIssue } from '../issues/index.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
+import { createValidationIssue } from '../issues/index.js';
 import { validateQuestionnaireAnswerTypes } from './questionnaire-answer-validator.js';
-import {
-  buildQuestionnaireAnswerMap,
-  buildScopedQuestionnaireAnswerMap,
-  flattenQuestionnaireScopeChain,
-  isQuestionnaireItemEnabled,
-  validateScopedGroupRequiredItems,
-} from './questionnaire-enable-when.js';
-import type {
-  QuestionnaireItem,
-  QuestionnaireResponseAnswer,
-  QuestionnaireResponseItem,
-} from './questionnaire-types.js';
+import { buildQuestionnaireAnswerMap, buildScopedQuestionnaireAnswerMap, flattenQuestionnaireScopeChain, isQuestionnaireItemEnabled, validateScopedGroupRequiredItems } from './questionnaire-enable-when.js';
+import { visitQuestionnaireResponseItems } from './questionnaire-quantity-answer.js';
+import { normalizeQuestionnaireItem } from './questionnaire-sdc-expressions.js';
+import type { QuestionnaireItem, QuestionnaireResponseAnswer, QuestionnaireResponseItem } from './terminology-api-client.js';
 import type { ValueSetCache } from './valueset-cache.js';
-import { visitQuestionnaireResponseItems } from './questionnaire-response-traversal.js';
-import { normalizeQuestionnaireItem } from './questionnaire-item-normalization.js';
 
 export function buildQuestionnaireItemMap(
   items: unknown[],
@@ -203,8 +193,9 @@ function checkRequiredHierarchy(
     visited.add(rec);
     const question = normalizeQuestionnaireItem(rec);
     if (!question) continue;
+    if (!isQuestionnaireItemEnabled(question, answerMap)) continue;
     const isPresent = presentLinkIds.has(question.linkId);
-    if (question.required && !isPresent && question.type !== 'display' && isQuestionnaireItemEnabled(question, answerMap)) {
+    if (question.required && !isPresent && question.type !== 'display') {
       pushRequiredItemIssue(question, issues);
     }
     if (Array.isArray(question.item) && (question.type !== 'group' || (!isPresent && question.required))) {

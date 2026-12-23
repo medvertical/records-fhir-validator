@@ -1,11 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-
 import type { StructureDefinition } from '../../core/structure-definition-types';
-import type { ElementRulesValidator } from '../element-rules-validator';
-import type { ExtensionValidationContext } from '../extension-types';
+import type { ElementRulesValidator } from '../deep-profile-validator';
+import type { ExtensionValidationContext } from '../extension-universal-rules';
+import { validateExtensionValueElements } from '../extension-value-profile-validation';
 import type { TypeValidator } from '../type-validator';
 import type { ValueSetValidator } from '../valueset-validator';
-import { validateExtensionValueElements } from '../extension-value-profile-validation';
 
 // Stands in for the release of a value set the definition's own package ships.
 vi.mock('../../core/executors/terminology-binding-dependency-pins', () => ({

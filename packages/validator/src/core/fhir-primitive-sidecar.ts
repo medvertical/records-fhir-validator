@@ -1,14 +1,58 @@
-/**
- * FHIR JSON represents primitive element metadata in underscore sibling
- * properties (for example `value` + `_value`). A primitive element can be
- * clinically present through the sidecar alone when it carries an extension
- * such as data-absent-reason.
- */
+const FHIR_CHOICE_TYPE_SUFFIXES = [
+  'Address', 'Age', 'Annotation', 'Attachment', 'Availability',
+  'Base64Binary', 'Boolean', 'Canonical', 'Code', 'CodeableConcept',
+  'CodeableReference', 'Coding', 'ContactDetail', 'ContactPoint', 'Contributor',
+  'Count', 'DataRequirement', 'Date', 'DateTime', 'Decimal', 'Distance',
+  'Dosage', 'Duration', 'Expression', 'ExtendedContactDetail', 'Extension',
+  'HumanName', 'Id', 'Identifier', 'Instant', 'Integer', 'Integer64',
+  'Markdown', 'Meta', 'Money', 'Oid', 'ParameterDefinition', 'Period',
+  'PositiveInt', 'Quantity', 'Range', 'Ratio', 'RatioRange', 'Reference',
+  'RelatedArtifact', 'RelativeTime', 'SampledData', 'Signature', 'String',
+  'Time', 'Timing', 'TriggerDefinition', 'UnsignedInt', 'Uri', 'Url',
+  'UsageContext', 'Uuid', 'VirtualServiceDetail',
+] as const;
 
-import {
-  findChoiceSidecarProperty,
-  findConcreteChoiceProperty,
-} from './fhir-choice-property.js';
+const SORTED_FHIR_CHOICE_TYPE_SUFFIXES = [...FHIR_CHOICE_TYPE_SUFFIXES]
+  .sort((left, right) => right.length - left.length);
+
+export interface ConcreteChoiceProperty {
+  baseName: string;
+  typeSuffix: string;
+}
+
+export function splitConcreteChoiceProperty(key: string): ConcreteChoiceProperty | null {
+  if (!/[A-Z]/.test(key)) return null;
+  for (const typeSuffix of SORTED_FHIR_CHOICE_TYPE_SUFFIXES) {
+    if (!key.endsWith(typeSuffix) || key.length === typeSuffix.length) continue;
+    const baseName = key.slice(0, -typeSuffix.length);
+    if (/^[A-Za-z][A-Za-z0-9]*$/.test(baseName)) {
+      return { baseName, typeSuffix };
+    }
+  }
+  return null;
+}
+
+export function isConcreteChoiceProperty(key: string, baseName: string): boolean {
+  return key.startsWith(baseName) && splitConcreteChoiceProperty(key)?.baseName === baseName;
+}
+
+export function isChoiceSidecarProperty(key: string, baseName: string): boolean {
+  return key.startsWith('_') && isConcreteChoiceProperty(key.slice(1), baseName);
+}
+
+export function findConcreteChoiceProperty(
+  container: Record<string, unknown>,
+  baseName: string,
+): string | undefined {
+  return Object.keys(container).find(key => isConcreteChoiceProperty(key, baseName));
+}
+
+export function findChoiceSidecarProperty(
+  container: Record<string, unknown>,
+  baseName: string,
+): string | undefined {
+  return Object.keys(container).find(key => isChoiceSidecarProperty(key, baseName));
+}
 
 const PRIMITIVE_SIDECAR_VALUE = Symbol.for('records.fhirPrimitiveSidecarValue');
 const PRIMITIVE_SIDECAR_TYPE = Symbol.for('records.fhirPrimitiveSidecarType');
@@ -172,4 +216,37 @@ function markPrimitiveSidecarValue(sidecar: unknown, primitiveType?: string): un
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function normalizeFhirReferenceKey(reference: string): string | null {
+  if (!reference || reference.startsWith('#')) return null;
+
+  const path = extractReferencePath(reference);
+  if (!path) return null;
+
+  const segments = path
+    .split('/')
+    .map(segment => segment.trim())
+    .filter(Boolean);
+  if (segments.length < 2) return null;
+
+  const historyIndex = segments.indexOf('_history');
+  if (historyIndex >= 2) {
+    return `${segments[historyIndex - 2]}/${segments[historyIndex - 1]}`;
+  }
+
+  return `${segments[segments.length - 2]}/${segments[segments.length - 1]}`;
+}
+
+function extractReferencePath(reference: string): string | null {
+  try {
+    if (/^https?:\/\//i.test(reference)) {
+      return new URL(reference).pathname;
+    }
+  } catch {
+    return null;
+  }
+
+  const withoutQuery = reference.split('?')[0]?.split('#')[0] ?? '';
+  return withoutQuery || null;
 }

@@ -1,17 +1,11 @@
-import type { EngineValidationSettings as ValidationSettings, ValidationIssue } from '@records-fhir/validation-types';
+import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import { logger } from '../logger.js';
-import type { ExtractedReference } from './reference-extracted-validation.js';
-import {
-  buildRecursiveReferenceIssues,
-  buildReferencePathsByValue,
-} from './reference-recursive-issues.js';
-import { createReferenceResourceFetcher } from './reference-resource-fetcher.js';
-import type { ReferenceResourceFetcher } from './reference-fetch-deadline.js';
-import { getRecursiveValidationConfig } from './reference-validation-args.js';
-import type { ReferenceValidatorDependencies } from './reference-validator-dependencies.js';
-import { createReferenceValidationIssue } from './reference-utils.js';
+import type { ExtractedReference } from './parameters-reference-validation.js';
+import { getRecursiveValidationConfig } from './reference-contained-validation.js';
+import { createReferenceResourceFetcher, type ReferenceResourceFetcher } from './reference-resource-fetcher.js';
+import { buildRecursiveReferenceIssues, buildReferencePathsByValue, createReferenceValidationIssue, type ReferenceValidatorDependencies } from './reference-type-constraint-validator.js';
 
-export type { ReferenceResourceFetcher } from './reference-fetch-deadline.js';
+export type { ReferenceResourceFetcher } from './reference-resource-fetcher.js';
 
 /** Owns optional recursive resolution and its operational failure mapping. */
 export class ReferenceValidationRuntime {

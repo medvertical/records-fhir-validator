@@ -1,11 +1,87 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { serialize } from 'node:v8';
 import { currentPreparedPackageBasis, onPreparedPackageBasisClosed } from '../core/package-catalog-preparation.js';
-import { definitionSourceIdentity } from '../core/profile-definition-metadata.js';
-import { PreparedProfileDefinitions, preparedProfileBasis, preparedProfileDefinitionKey } from '../core/prepared-profile-definitions.js';
+import { definitionSourceIdentity, preparedProfileBasis, preparedProfileDefinitionKey, PreparedProfileDefinitions } from '../core/prepared-profile-definitions.js';
+import type { ElementDefinition, FhirVersionFamily, SlicingDiscriminator, StructureDefinition } from '../core/structure-definition-types.js';
+import type { ProfileIdentity } from '../package/canonical-pin-context.js';
 import { isFullValidationDependencySnapshotActive } from '../validation-dependency-snapshot.js';
-import type { StructureDefinition } from '../core/structure-definition-types.js';
-import type { TypeProfileResolver } from './slice-types.js';
+
+export type { SlicingDiscriminator, ElementDefinition } from '../core/structure-definition-types.js';
+
+/**
+ * Resolves an in-memory FHIR reference for slicing discriminators.
+ *
+ * Keeping this contract with the other shared slicing types prevents policy
+ * helpers from depending on the concrete `SlicingValidator` implementation.
+ */
+export type ReferenceResolver = (reference: string) => unknown | null;
+
+/** The referencing profile's issued package context selects the dependency release. */
+export type TypeProfileResolver = (
+  profileUrl: string,
+  fhirVersion?: FhirVersionFamily,
+  referencingProfile?: ProfileIdentity,
+) => Promise<StructureDefinition | null>;
+
+export type ResolvedCodeElementMatch = (
+  | { state: 'matched'; slice: SliceDefinition; matchedSlices: SliceDefinition[] }
+  | { state: 'nonmember' | 'unknown'; slice: null }
+  | { state: 'ambiguous'; slice: null; possibleSlices: SliceDefinition[]; conflictingSlices: SliceDefinition[]; certainAncestorSlices: SliceDefinition[] }
+) & { hasUnresolvedCodeMetadata: boolean; unknownSlices: SliceDefinition[] };
+
+export interface ResolvedCodeDiscriminatorEvidence {
+  fixedValues: unknown[];
+  patterns: unknown[];
+  complete: boolean;
+}
+
+export interface SliceMatchRecord {
+  readonly element: unknown;
+  readonly index: number;
+}
+
+export type SliceMatchRecorder = (
+  profile: StructureDefinition,
+  rootResource: unknown,
+  matchesBySliceId: ReadonlyMap<string, readonly SliceMatchRecord[]>,
+) => void;
+
+export interface SliceDefinition {
+  sliceName: string;
+  elementId?: string;
+  /** Invocation-local TYPE membership from the selected target definition, not conformance. */
+  resolvedTypeEvidence?: (element: unknown) => 'matched' | 'nonmember' | 'unknown';
+  validatedProfileConformance?: (value: unknown, profiles: string[]) => boolean | undefined;
+  /** Scoped explicit conformance evidence; declaration/type fallbacks do not populate it. */
+  validatedProfileConformanceEvidence?: (value: unknown, profiles: string[]) => boolean | undefined;
+  path: string;
+  min: number;
+  max: string;
+  discriminator?: SlicingDiscriminator[];
+  pattern?: unknown;
+  fixed?: unknown;
+  patternKind?: string;
+  fixedKind?: string;
+  type?: Array<{ code: string; profile?: string[]; targetProfile?: string[] }>;
+  resolvedCodeDiscriminators?: Map<string, ResolvedCodeDiscriminatorEvidence>;
+  /** Constraints declared on this slice before merging individual profile alternatives. */
+  localProfileDiscriminatorElements?: ElementDefinition[];
+  childPatterns?: Map<string, unknown>;
+  childFixed?: Map<string, unknown>;
+  childMin?: Map<string, number>;
+  childMax?: Map<string, number>;
+  childTypes?: Map<string, Array<{ code: string; profile?: string[]; targetProfile?: string[] }>>;
+  childBindingValueSets?: Map<string, string>;
+  childBindingCodes?: Map<string, Set<string>>;
+  nestedElements?: ElementDefinition[];
+  bindingValueSet?: string;
+  bindingCodes?: Set<string>;
+  /**
+   * The profile gives this slice a `$this` pattern or value discriminator but
+   * no pattern, fixed value or required binding, so it can claim no element.
+   */
+  undiscriminated?: true;
+}
 
 type Resolutions = Map<string, { profile: StructureDefinition; key: string; bytes: number }>;
 interface PreparationScope {
@@ -17,6 +93,7 @@ interface PreparationScope {
 }
 const active = new AsyncLocalStorage<PreparationScope>();
 const activeMustSupportSeverity = new AsyncLocalStorage<'warning' | 'information'>();
+const activeSliceMatchRecorder = new AsyncLocalStorage<SliceMatchRecorder | undefined>();
 let verifiedScopes = new WeakMap<object, PreparationScope>();
 let generation = 0;
 const resolverGenerations = new WeakMap<TypeProfileResolver, number>();
@@ -31,6 +108,21 @@ export function withSlicingMustSupportSeverity<T>(
 
 export function currentSlicingMustSupportSeverity(): 'warning' | 'information' | undefined {
   return activeMustSupportSeverity.getStore();
+}
+
+export function withSliceMatchRecorder<T>(
+  recorder: SliceMatchRecorder | undefined,
+  operation: () => Promise<T>,
+): Promise<T> {
+  return activeSliceMatchRecorder.run(recorder, operation);
+}
+
+export function recordResolvedSliceMatches(
+  profile: StructureDefinition,
+  rootResource: unknown,
+  matchesBySliceId: ReadonlyMap<string, readonly SliceMatchRecord[]>,
+): void {
+  activeSliceMatchRecorder.getStore()?.(profile, rootResource, matchesBySliceId);
 }
 
 export function clearSlicingPreparationScopes(resolver?: TypeProfileResolver | null): void {
@@ -113,4 +205,44 @@ export async function resolvePreparedTypeProfile(
     scope.bytes += bytes - (concurrent?.bytes ?? 0);
   }
   return prepared;
+}
+
+export function extractPatternEntry(
+  element: unknown,
+): { key: string; value: unknown } | undefined {
+  if (!isObjectRecord(element)) return undefined;
+  if (element.pattern !== undefined) return { key: 'pattern', value: element.pattern };
+  const key = Object.keys(element).find(k => k.startsWith('pattern') && k !== 'pattern');
+  return key ? { key, value: element[key] } : undefined;
+}
+
+export function extractFixedEntry(
+  element: unknown,
+): { key: string; value: unknown } | undefined {
+  if (!isObjectRecord(element)) return undefined;
+  if (element.fixed !== undefined) return { key: 'fixed', value: element.fixed };
+  const key = Object.keys(element).find(k => k.startsWith('fixed') && k !== 'fixed');
+  return key ? { key, value: element[key] } : undefined;
+}
+
+export function extractFixedFromElement(element: unknown): unknown {
+  const entry = extractFixedEntry(element);
+  return entry?.value;
+}
+
+export function extractPatternFromElement(element: unknown): unknown {
+  const entry = extractPatternEntry(element);
+  return entry?.value;
+}
+
+export function extractFixedValue(elementDef: unknown): unknown {
+  return extractFixedFromElement(elementDef);
+}
+
+export function extractPatternValue(elementDef: unknown): unknown {
+  return extractPatternFromElement(elementDef);
+}
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

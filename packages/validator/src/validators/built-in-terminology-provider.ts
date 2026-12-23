@@ -1,14 +1,79 @@
-import { createHash } from 'node:crypto';
 import type SnapshotShape from './unm49-provider-snapshot.json';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { getProfileSource, getProfileSourceCaptureScope } from '../persistence/profile-source.js';
+import { captureValidationDependency } from '../validation-dependency-snapshot.js';
+import { normalizeKnownCodeSystemCanonical, verifiedCodeSystemResult, type CodeSystemValidationResult } from './code-system-validation-evidence.js';
+import { assessTerminologyLabels, displayUnverifiedMessage, type LocalDisplayAssessment } from './terminology-api-cache.js';
+import { isCodeSystemForRequestedRelease } from './terminology-api-client.js';
+import type { FhirVersion } from './terminology-server-capabilities-probe.js';
+import type { ValueSetCache } from './valueset-cache.js';
+import { hasUnknownTerminologyModifiers } from './valueset-package-search.js';
+import { versionedCacheKey, type CodeSystem, type ValueSetComposeInclude } from './valueset-types.js';
+
+export interface CurrencyProviderSnapshot {
+  readonly kind: 'provider-snapshot';
+  readonly canonical: 'urn:iso:std:iso:4217';
+  readonly businessVersion: null;
+  readonly language: 'en';
+  readonly coverage: 'listed-currency-codes-only';
+  readonly sources: ReadonlyArray<Readonly<Record<string, string>>>;
+  readonly rows: ReadonlyArray<readonly [string, readonly string[]]>;
+}
+export const currencyCanonical = 'urn:iso:std:iso:4217';
+export const currencyProviderIdentity = 'SIX:ISO4217:2a8fd0c65463f6a9efac0e015e626c5860f47e330d9b68728705140d722ca0a6';
+const acceptedInventorySha256 = currencyProviderIdentity.split(':')[2];
+const verifiedInventories = new WeakSet<CurrencyProviderSnapshot>();
+const sourceInventories = new WeakMap<object, CurrencyProviderSnapshot>();
+
+export function isCurrencyProviderSnapshot(value: unknown): value is CurrencyProviderSnapshot {
+  try {
+    return value !== null && typeof value === 'object' && !Array.isArray(value)
+      && (verifiedInventories.has(value as CurrencyProviderSnapshot)
+        || createHash('sha256').update(JSON.stringify(value)).digest('hex') === acceptedInventorySha256);
+  } catch { return false; }
+}
+/** The source publication date is not a terminology business edition or a completeness assertion. */
+export function currencyProviderSnapshot(value: unknown): CurrencyProviderSnapshot | null {
+  if (value === null || typeof value !== 'object') return null;
+  const retained = sourceInventories.get(value);
+  if (retained) return retained;
+  let snapshot: unknown;
+  try { snapshot = structuredClone(value); } catch { return null; }
+  if (!isCurrencyProviderSnapshot(snapshot)) return null;
+  for (const row of snapshot.rows) { Object.freeze(row[1]); Object.freeze(row); }
+  for (const source of snapshot.sources) Object.freeze(source);
+  Object.freeze(snapshot.sources); Object.freeze(snapshot.rows);
+  Object.freeze(snapshot);
+  verifiedInventories.add(snapshot);
+  sourceInventories.set(value, snapshot);
+  return snapshot;
+}
+export function currencyCodeMembership(selected: CurrencyProviderSnapshot, code: string): true | null {
+  return isCurrencyProviderSnapshot(selected) && selected.rows.some(row => row[0] === code) ? true : null;
+}
+export function assessCurrencyDisplay(selected: CurrencyProviderSnapshot, code: string, display: string, language?: string): LocalDisplayAssessment {
+  const labels = isCurrencyProviderSnapshot(selected) ? selected.rows.find(row => row[0] === code)?.[1] : undefined;
+  return labels ? assessTerminologyLabels({ code, system: selected.canonical },
+    labels.map(value => ({ value, language: selected.language })), display, language, labels[0])
+    : { outcome: 'unverified', displays: [] };
+}
+export function validateCurrencyCode(selected: CurrencyProviderSnapshot, code: string, display?: string, language?: string): CodeSystemValidationResult | null {
+  if (currencyCodeMembership(selected, code) !== true) return null;
+  const expected = selected.rows.find(row => row[0] === code)?.[1][0];
+  const assessment = display ? assessCurrencyDisplay(selected, code, display, language) : undefined;
+  if (assessment?.outcome === 'unverified') return verifiedCodeSystemResult({ valid: true, display: expected,
+    reason: 'display-unverified', displayLanguage: language, issues: [{ severity: 'warning', code: 'display-unverified',
+      message: displayUnverifiedMessage({ system: selected.canonical, code, display }, language), source: 'local-code-system' }] });
+  if (assessment?.outcome === 'mismatch') {
+    const message = `Wrong Display Name '${display}' for ${selected.canonical}#${code}. Valid display is '${expected}'`;
+    return verifiedCodeSystemResult({ valid: false, reason: 'display-mismatch', display: expected, message,
+      issues: [{ severity: 'error', code: 'invalid-display', message, source: 'local-code-system' }] });
+  }
+  return verifiedCodeSystemResult({ valid: true, display: expected });
+}
+
 const rawSnapshot: typeof SnapshotShape = createRequire(import.meta.url)('./unm49-provider-snapshot.json');
-import type { CodeSystem, ValueSetComposeInclude } from './valueset-types.js';
-import type { CodeSystemValidationResult } from './terminology-api-types.js';
-import { verifiedCodeSystemResult } from './code-system-validation-evidence.js';
-import { assessTerminologyLabels, displayUnverifiedMessage, type LocalDisplayAssessment } from './valueset-display-authority.js';
-import { hasUnknownTerminologyModifiers } from './valueset-concept-filter-membership.js';
-import { assessCurrencyDisplay, currencyCanonical, currencyCodeMembership, currencyProviderIdentity, currencyProviderSnapshot,
-  isCurrencyProviderSnapshot, validateCurrencyCode, type CurrencyProviderSnapshot } from './iso4217-provider.js';
 
 type Filter = NonNullable<ValueSetComposeInclude['filter']>[number];
 interface Unm49ProviderSnapshot {
@@ -97,4 +162,38 @@ export function validateProviderCode(snapshot: ProviderSnapshot, code: string, d
       issues: [{ severity: 'error', code: 'invalid-display', message, source: 'local-code-system' }] });
   }
   return verifiedCodeSystemResult({ valid: true, display: expected });
+}
+
+export type CodeSystemLookup = { codeSystem: CodeSystem | null; blocked: boolean };
+
+/** Selected definitions and failed selection take precedence over built-in providers. */
+export async function resolveLocalTerminologyAuthority(
+    cache: ValueSetCache, system: string, fhirVersion: FhirVersion | undefined, requestedVersion: string | undefined, preferredMajor: string | undefined,
+    load: (canonical: string, version: string | undefined) => Promise<CodeSystemLookup>,
+): Promise<LocalTerminologyAuthority | null> {
+    const [url, pipedVersion] = system.split('|');
+    if (pipedVersion && requestedVersion && pipedVersion !== requestedVersion) return null;
+    const version = requestedVersion ?? pipedVersion;
+    const canonical = normalizeKnownCodeSystemCanonical(url);
+    const contextVersion = fhirVersion ?? cache.sourceContexts.context()?.fhirVersion;
+    const key = versionedCacheKey(canonical, version, contextVersion);
+    const cached = [cache.getCodeSystem(key), cache.getCodeSystemFile(key),
+        ...(version ? [cache.getCodeSystem(`${canonical}|${version}`), cache.getCodeSystemFile(`${canonical}|${version}`)] : []),
+        cache.getCodeSystem(canonical), cache.getCodeSystemFile(canonical)]
+        .find(candidate => candidate && normalizeKnownCodeSystemCanonical(candidate.url) === canonical
+            && (!version || candidate.version === version) && isCodeSystemForRequestedRelease(canonical, candidate, preferredMajor, version));
+    if (cached) return { kind: 'code-system', codeSystem: cached };
+    const selection = await load(canonical, version);
+    if (selection.codeSystem) return normalizeKnownCodeSystemCanonical(selection.codeSystem.url) === canonical
+        && (!version || selection.codeSystem.version === version) && isCodeSystemForRequestedRelease(canonical, selection.codeSystem, preferredMajor, version)
+        ? { kind: 'code-system', codeSystem: selection.codeSystem } : null;
+    if (selection.blocked) return null;
+    const scopeKey = cache.contextKey(providerLookupKey);
+    return captureValidationDependency('terminology', 'loadBuiltInTerminologyProvider',
+        [canonical, version, contextVersion, scopeKey], async () => {
+            const currencyInventory = canonical === currencyCanonical && version === undefined
+                ? getProfileSource().getCurrencyTerminologyInventory?.() : undefined;
+            const snapshot = builtInProviderSnapshot(canonical, version, currencyInventory);
+            return snapshot ? { kind: 'provider' as const, snapshot, scopeKey } : null;
+        }, getProfileSourceCaptureScope(), getProfileSourceCaptureScope);
 }

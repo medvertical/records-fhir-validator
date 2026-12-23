@@ -1,7 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
 import type { EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
+import { describe, expect, it, vi } from 'vitest';
+import type { MultiAspectDeps } from '../multi-aspect-bundle-entry-validation';
 import { buildMultiAspectValidateCallback } from '../multi-aspect-validate-callback';
-import type { MultiAspectDeps } from '../multi-aspect-dependencies';
 
 vi.mock('../profile-loader-utils', async importOriginal => ({
   ...await importOriginal<typeof import('../profile-loader-utils')>(),

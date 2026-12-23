@@ -1,18 +1,10 @@
 import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
-import { ReferenceTypeExtractor } from './reference-type-extractor.js';
-import { validateContainedReferenceIssues } from './reference-contained-validation.js';
-import { getRecursiveValidationConfig } from './reference-validation-args.js';
-import type { BatchCheckConfig } from './reference-http-client.js';
-import type { RecursiveValidationConfig } from './recursive-reference-validator.js';
-import {
-  createReferenceValidatorDependencies,
-  type ReferenceValidatorDependencies,
-} from './reference-validator-dependencies.js';
-import {
-  ReferenceValidationWorkflow,
-  type ReferenceResourceFetcher,
-} from './reference-validation-workflow.js';
 import type { ParametersReferenceContext } from './parameters-reference-validation.js';
+import type { RecursiveValidationConfig } from './recursive-reference-validator.js';
+import { getRecursiveValidationConfig, validateContainedReferenceIssues } from './reference-contained-validation.js';
+import { ReferenceValidationWorkflow, type ReferenceResourceFetcher } from './reference-field-definitions.js';
+import { createReferenceValidatorDependencies, type ReferenceValidatorDependencies } from './reference-type-constraint-validator.js';
+import { ReferenceTypeExtractor, type BatchCheckConfig } from './reference-type-extractor.js';
 
 export class ReferenceValidator {
   private referenceTypeExtractor: ReferenceTypeExtractor;

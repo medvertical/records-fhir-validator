@@ -1,16 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
-
+import { executeRemoteSubsumption, type TerminologySubsumptionOperationContext } from './terminology-api-client-runtime';
 import type { TerminologyResolutionConfig } from './valueset-types';
-import {
-  executeRemoteSubsumption,
-  type TerminologySubsumptionOperationContext,
-} from './terminology-subsumption-operation';
 
 const requestMocks = vi.hoisted(() => ({
   execute: vi.fn(),
 }));
 
-vi.mock('./terminology-subsumes-request', () => ({
+vi.mock('./terminology-subsumes-request', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./terminology-subsumes-request')>()),
   executeSubsumesRequest: requestMocks.execute,
 }));
 

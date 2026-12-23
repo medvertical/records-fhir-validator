@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-
+import { resolveMaxScopedValidatorInstances } from './public-validation-api';
 import { resolveScopedProfileCacheMaxEntries } from './validator-singleton';
-import { resolveMaxScopedValidatorInstances } from './validator-singleton-defaults';
 
 const ORIGINAL_CACHE_SIZE = process.env.VALIDATION_SCOPED_PROFILE_CACHE_MAX_ENTRIES;
 

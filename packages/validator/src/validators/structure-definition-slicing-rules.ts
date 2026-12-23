@@ -73,7 +73,11 @@ async function validateDiscriminatorPaths(
   const sdCache = new Map<string, StructureDefinition | null>();
   const loadSd = async (url: string): Promise<StructureDefinition | null> => {
     if (sdCache.has(url)) return sdCache.get(url) ?? null;
-    const loaded = await sdLoader.loadProfile(url, fhirVersion).catch(() => null);
+    const loaded = await (
+      typeof sdLoader.loadReferencedProfile === 'function'
+        ? sdLoader.loadReferencedProfile(url, sd, fhirVersion)
+        : sdLoader.loadProfile(url, fhirVersion)
+    ).catch(() => null);
     sdCache.set(url, loaded);
     return loaded;
   };

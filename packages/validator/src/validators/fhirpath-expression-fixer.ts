@@ -1,3 +1,102 @@
+import type { ValidationIssue } from '@records-fhir/validation-types';
+import fhirpath from 'fhirpath';
+import { getValidationTargets } from '../business-rules/element-validation-targets.js';
+import { getInvariantFhirPathModel } from '../core/fhirpath-context.js';
+import { observeFHIRPathConformanceInputs } from '../core/profile-conformance-reuse.js';
+import { isFhirResource } from '../core/profile-loader-utils.js';
+import type { Constraint, FhirVersionFamily, StructureDefinition } from '../core/structure-definition-types.js';
+import { createValidationIssue } from '../issues/index.js';
+import { FhirPathDecimalInput, rewritePrimitiveComparisons, withDecimalSourceGuards } from './fhirpath-as-operator-rewrite.js';
+import { getEvaluationContext, resourceAncestorPath } from './fhirpath-memberof-precheck.js';
+
+export type ConstraintResultStatus = 'passed' | 'failed' | 'non-boolean';
+
+export interface ClassifiedConstraintResult {
+  status: ConstraintResultStatus;
+  resultTypes: string[];
+}
+
+interface ConstraintResultContext {
+  constraint: Constraint;
+  elementPath: string;
+  resourceType: string;
+  profileUrl: string;
+}
+
+interface InterpretedConstraintResult {
+  passed: boolean | null;
+  issue: ValidationIssue | null;
+}
+
+/**
+ * FHIR invariants must evaluate to `true`. An empty collection is not
+ * success: in three-valued FHIRPath logic `value.matches(…)` on an identifier
+ * without a value, or arithmetic over a non-numeric digit, yields empty, and
+ * the reference validator reports the invariant as failed. Arbitrary truthy
+ * JavaScript values are not Booleans.
+ */
+export function classifyConstraintResult(result: unknown): ClassifiedConstraintResult {
+  if (result === true) return { status: 'passed', resultTypes: ['boolean'] };
+  if (result === false) return { status: 'failed', resultTypes: ['boolean'] };
+
+  if (Array.isArray(result)) {
+    if (result.length === 0) return { status: 'failed', resultTypes: [] };
+    const resultTypes = [...new Set(result.map(resultType))];
+    if (resultTypes.length === 1 && resultTypes[0] === 'boolean') {
+      return {
+        status: result.every(Boolean) ? 'passed' : 'failed',
+        resultTypes,
+      };
+    }
+    return { status: 'non-boolean', resultTypes };
+  }
+
+  return {
+    status: 'non-boolean',
+    resultTypes: [resultType(result)],
+  };
+}
+
+export function interpretConstraintResult(
+  result: unknown,
+  { constraint, elementPath, resourceType, profileUrl }: ConstraintResultContext,
+): InterpretedConstraintResult {
+  const classification = classifyConstraintResult(result);
+  if (classification.status !== 'non-boolean') {
+    return {
+      passed: classification.status === 'passed',
+      issue: null,
+    };
+  }
+
+  return {
+    passed: null,
+    issue: createValidationIssue({
+      code: 'profile-constraint-evaluation-error',
+      path: elementPath,
+      resourceType,
+      profile: profileUrl,
+      customMessage: `Constraint '${constraint.key}' did not return a Boolean result`,
+      severityOverride: 'information',
+      aspectOverride: 'profile',
+      ruleId: constraint.key,
+      details: {
+        expression: constraint.expression,
+        constraintKey: constraint.key,
+        resultTypes: classification.resultTypes,
+        validationComplete: false,
+        validationStatus: 'incomplete',
+      },
+    }),
+  };
+}
+
+function resultType(value: unknown): string {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'array';
+  return typeof value;
+}
+
 /**
  * Core corrections the HL7 reference validator applies to invariant expressions
  * that were published wrongly in the core specifications
@@ -165,4 +264,172 @@ export function fixKnownInvariantExpression(
     return `probability.empty() or (${R4_RAS_2_FUNCTION_FORM})`;
   }
   return EXPRESSION_FIXES.get(expression) ?? expression;
+}
+
+/**
+ * A boundary field belongs to its containing resource; descendants belong to
+ * the embedded resource. Inlined type-profile root rules opt into the embedded
+ * resource only after matching the referenced profile's root constraint.
+ * Undefined when the path does not start at the root.
+ */
+export function focusResourceOf(
+  root: unknown,
+  path: string,
+  includeSelf = false,
+  readContext: (path: string) => unknown = ancestor => getEvaluationContext(root, ancestor),
+): unknown {
+  if (!isFhirResource(root) || (path !== root.resourceType && !path.startsWith(`${root.resourceType}.`))) return undefined;
+  if (includeSelf && path.includes('.')) {
+    const self = readContext(path);
+    if (isFhirResource(self)) return self;
+  }
+  const ancestor = resourceAncestorPath(readContext, path);
+  return ancestor?.includes('.') ? readContext(ancestor) : root;
+}
+
+/** The indexed occurrence proves which embedded resource owns this exact datatype. */
+export function focusResourceForDatatype(value: unknown, root: unknown, elementPath?: string) {
+  if (!isFhirResource(root)) return undefined;
+  if (!elementPath) return root;
+  const resources = new Set(getValidationTargets(root, elementPath)
+    .filter(target => target.value === value)
+    .map(target => focusResourceOf(root, target.fullPath))
+    .filter(isFhirResource));
+  return resources.size === 1 ? [...resources][0] : undefined;
+}
+
+/** A datatype keeps its explicit owner; a resource can contain another resource. */
+export function constraintFocusResource(
+  resource: unknown,
+  rootResource: unknown,
+  path: string,
+  explicitFocus: unknown,
+  includeSelf = false,
+  readContext?: (path: string) => unknown,
+): unknown {
+  if (explicitFocus !== undefined && explicitFocus !== resource) return explicitFocus;
+  return resource === rootResource || explicitFocus === resource
+    ? focusResourceOf(resource, path, includeSelf, readContext) ?? explicitFocus
+    : explicitFocus;
+}
+
+export interface SliceProfileConformanceContext {
+  fhirVersion?: FhirVersionFamily;
+  rootResource?: unknown;
+  elementPath?: string;
+}
+
+const CORE_INVARIANT = /^(?:ele|ext|dom|txt|ref|qty|per|rng|rat|sqty|ts|tim|dos|cpt|att|cnt|ctc|ide|inv)-\d+$/;
+
+/** An unevaluated invariant cannot prove conformance or rejection. */
+export function satisfiesProfileInvariants(
+  value: Record<string, unknown>,
+  profile: Pick<StructureDefinition, 'snapshot'>,
+  context: SliceProfileConformanceContext,
+  valuesAtElementPath: (projectedRootValue: unknown, root: string, elementPath: string) => unknown[],
+): boolean | undefined {
+  const elements = profile.snapshot?.element ?? [];
+  const root = elements[0]?.path ?? '';
+  const rootResource = isFhirResource(context.rootResource) ? context.rootResource : undefined;
+  const resource = isFhirResource(value) ? value : focusResourceForDatatype(value, context.rootResource, context.elementPath);
+  const decimalInput = new FhirPathDecimalInput(context.fhirVersion ?? 'R4', root);
+  const projectedRoot = decimalInput.project(rootResource);
+  const projectedResource = decimalInput.project(resource);
+  const projectedValue = decimalInput.project(value);
+  // Missing variables stay unbound: FHIRPath then throws and this prepass retains U.
+  const environment = {
+    ...(projectedResource ? { resource: projectedResource } : {}),
+    ...(projectedRoot ? { rootResource: projectedRoot } : {}),
+  };
+  let unknown = false;
+  for (const element of elements) for (const constraint of element.constraint ?? []) {
+    if (constraint.severity !== 'error' || !constraint.expression || CORE_INVARIANT.test(constraint.key)) continue;
+    for (const instance of valuesAtElementPath(projectedValue, root, element.path)) {
+      try {
+        // The type lets FHIRPath resolve primitive sidecar extensions such as CH EPR's family qualifier.
+        observeFHIRPathConformanceInputs(constraint.expression);
+        const rewritten = rewritePrimitiveComparisons(
+          fixKnownInvariantExpression(constraint.expression, constraint.key, context.fhirVersion ?? 'R4'),
+        );
+        const expression = isRecord(instance) ? { base: element.path, expression: rewritten } : rewritten;
+        const { status } = classifyConstraintResult(fhirpath.evaluate(
+          instance as object, expression, environment, getInvariantFhirPathModel(context.fhirVersion ?? 'R4'),
+          { preciseMath: true, userInvocationTable: withDecimalSourceGuards(undefined, context.fhirVersion ?? 'R4') },
+        ));
+        if (status === 'failed') return false;
+        unknown ||= status === 'non-boolean';
+      } catch {
+        unknown = true;
+      }
+    }
+  }
+  return unknown ? undefined : true;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function codingMatchesBindingCodes(
+  element: unknown,
+  bindingCodes: Set<string>,
+): boolean {
+  return codingMatchesBindingCodesInternal(element, bindingCodes, new WeakSet<object>());
+}
+
+function codingMatchesBindingCodesInternal(
+  element: unknown,
+  bindingCodes: Set<string>,
+  visited: WeakSet<object>,
+): boolean {
+  // A discriminator path ending at a repeating element (e.g. `systemType.coding`)
+  // resolves to the raw Coding array; any repetition in the ValueSet selects
+  // the slice, matching HL7 validator behaviour.
+  if (Array.isArray(element)) {
+    if (visited.has(element)) return false;
+    visited.add(element);
+    return element.some(item =>
+      codingMatchesBindingCodesInternal(item, bindingCodes, visited)
+    );
+  }
+  // Primitive `code` / `string` elements (e.g. Bundle.entry.request.method)
+  // discriminate via their required binding when the slice carries no
+  // fixed/pattern. The instance value has no system, so bare-code entries
+  // match directly and system-qualified expansion entries match on the code
+  // part — the binding itself implies the system.
+  if (typeof element === 'string') {
+    if (bindingCodes.has(element)) return true;
+    for (const bindingCode of bindingCodes) {
+      const separator = bindingCode.lastIndexOf('|');
+      if (separator !== -1 && bindingCode.slice(separator + 1) === element) return true;
+    }
+    return false;
+  }
+  if (!isObjectRecord(element)) return false;
+  if (visited.has(element)) return false;
+  visited.add(element);
+  if (Array.isArray(element.coding)) {
+    return element.coding.some(coding =>
+      codingMatchesBindingCodesInternal(coding, bindingCodes, visited)
+    );
+  }
+  const { system, code } = element;
+  if (typeof system === 'string' && typeof code === 'string') {
+    if (bindingCodes.has(`${system}|${code}`)) return true;
+
+    // ValueSet expansions in package files historically carried both
+    // `system|code` and bare `code` entries. For a system-qualified Coding,
+    // never let a bare duplicate from another CodeSystem select the slice.
+    for (const bindingCode of bindingCodes) {
+      if (bindingCode.includes('|')) return false;
+    }
+
+    return bindingCodes.has(code);
+  }
+  if (typeof code === 'string') return bindingCodes.has(code);
+  return false;
+}
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

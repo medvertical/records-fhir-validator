@@ -130,9 +130,12 @@ export class AttachmentValidator {
     }
 
     private looksLikeAttachment(obj: Record<string, unknown>): boolean {
+        if (obj.resourceType === 'Binary') return false;
         const hasContent = typeof obj.data === 'string' || typeof obj.url === 'string';
+        const hasSize = typeof obj.size === 'number'
+            || (typeof obj.size === 'string' && /^\d+$/.test(obj.size));
         const hasAttachmentMarker =
-            typeof obj.size === 'number' ||
+            hasSize ||
             typeof obj.contentType === 'string' ||
             typeof obj.title === 'string' ||
             typeof obj.hash === 'string' ||
@@ -187,25 +190,23 @@ export class AttachmentValidator {
         const { data, size, hash } = attachment;
         if (typeof data !== 'string') return [];
 
-        const compactData = data.replace(/\s/g, '');
-        if (!isStrictValidBase64(compactData)) {
-            return []; // Let base64 format validation report invalid content without cascading size/hash errors
-        }
-
-        let decodedData: Buffer;
-        try {
-            decodedData = Buffer.from(compactData, 'base64');
-        } catch {
-            return []; // Let base64 format validation report separately
-        }
-
-        const issues: ValidationIssue[] = [];
         const statedSize = typeof size === 'number'
             ? size
             : typeof size === 'string' && /^\d+$/.test(size)
                 ? Number(size)
                 : undefined;
-        if (statedSize !== undefined && decodedData.length !== statedSize) {
+        const needsHash = typeof hash === 'string';
+        if (statedSize === undefined && !needsHash) return [];
+
+        const compactData = data.replace(/\s/g, '');
+        if (!isStrictValidBase64(compactData)) {
+            return []; // Let base64 format validation report invalid content without cascading size/hash errors
+        }
+
+        const padding = compactData.endsWith('==') ? 2 : compactData.endsWith('=') ? 1 : 0;
+        const decodedLength = (compactData.length / 4) * 3 - padding;
+        const issues: ValidationIssue[] = [];
+        if (statedSize !== undefined && decodedLength !== statedSize) {
             issues.push(createValidationIssue({
                 code: 'structural-attachment-size-mismatch',
                 // Java emits the error at the Attachment element itself
@@ -214,17 +215,23 @@ export class AttachmentValidator {
                 path,
                 resourceType: path.split('.')[0],
                 customMessage:
-                    `Stated Attachment Size ${statedSize} does not match actual attachment size ${decodedData.length}`,
+                    `Stated Attachment Size ${statedSize} does not match actual attachment size ${decodedLength}`,
                 severityOverride: 'error',
                 details: {
                     statedSize,
-                    actualSize: decodedData.length,
+                    actualSize: decodedLength,
                     fieldPath: path,
                 },
             }));
         }
 
-        if (typeof hash === 'string') {
+        if (needsHash) {
+            let decodedData: Buffer;
+            try {
+                decodedData = Buffer.from(compactData, 'base64');
+            } catch {
+                return issues;
+            }
             const statedHash = Buffer.from(hash, 'base64');
             const actualHash = createHash('sha1').update(decodedData).digest();
             if (!statedHash.equals(actualHash)) {

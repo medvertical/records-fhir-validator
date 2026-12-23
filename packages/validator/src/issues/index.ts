@@ -28,14 +28,14 @@ export {
 export {
     createBindingUnverified,
     createValueSetUnavailable,
-} from './terminology-completeness-issues.js';
+} from './issue-factory.js';
 
 export {
     type FixSuggestion,
     FixSuggestions,
     getFixSuggestion,
     formatFixSuggestion,
-} from './fix-suggestions.js';
+} from './fix-applier.js';
 
 export {
     applyFixPatch,
@@ -51,4 +51,4 @@ export {
     summarizeIssueFingerprints,
     type ExpectedIssueAnchor,
     type StableIssueSummaryOptions,
-} from './issue-contract.js';
+} from './issue-factory.js';

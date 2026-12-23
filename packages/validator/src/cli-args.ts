@@ -1,8 +1,168 @@
-import { splitPatterns } from './cli-file-matching.js';
-import type { CliOptions } from './cli-types.js';
+import { readdirSync, statSync } from 'node:fs';
+import { join, relative, resolve, sep } from 'node:path';
+import { loadAdvisorRulesFromFile, loadCompiledPackArchive, loadCompiledPackFromFile, type CliRecordExecutionContext, type CliValidateRequest } from './cli-config-loaders.js';
+import type { CliOptions } from './cli-worker-pool.js';
+import { RecordsValidator } from './core/validator-engine.js';
 import type { PublicFhirVersion } from './index.js';
 import { isSafePackageId, isSafePackageVersion } from './package/package-artifact-policy.js';
-import { isCalendarDate } from './validators/profile-business-date.js';
+import { buildRecordsConfigFromPack, createOutsideValidityIssue, createPackRoutingRejectionIssue, resolveCandidateDependencyLists, type CompiledDependencyList, type CompiledValidationPack } from './validation-pack/minimal-zip-reader.js';
+import { isCalendarDate } from './validators/fhirpath-sandbox.js';
+import { probeAndApplyServerCapabilities } from './validators/terminology-server-capabilities-probe.js';
+
+export interface CliFileFilterOptions {
+  include: string[];
+  exclude: string[];
+}
+
+export function splitPatterns(value: string): string[] {
+  return value
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+const FHIR_INPUT_EXTENSIONS = [".json", ".xml", ".ndjson"] as const;
+const MAX_WALK_DEPTH = 64;
+
+export function* walkFhirInput(
+  path: string,
+  visited: Set<string> = new Set(),
+  depth = 0,
+): Generator<string> {
+  if (depth > MAX_WALK_DEPTH) return;
+  const resolved = resolve(path);
+  const stats = statSync(resolved);
+  if (stats.isFile()) {
+    if (FHIR_INPUT_EXTENSIONS.some((extension) => resolved.endsWith(extension)))
+      yield resolved;
+    return;
+  }
+  if (!stats.isDirectory()) return;
+  const dirKey = `${stats.dev}:${stats.ino}`;
+  if (visited.has(dirKey)) return;
+  visited.add(dirKey);
+  try {
+    for (const entry of readdirSync(resolved)) {
+      yield* walkFhirInput(join(resolved, entry), visited, depth + 1);
+    }
+  } finally {
+    visited.delete(dirKey);
+  }
+}
+
+function normalizePathForGlob(path: string): string {
+  const normalized = path.split(sep).join("/");
+  return normalized.startsWith("./") ? normalized.slice(2) : normalized;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[|\\{}()[\]^$+?.]/g, "\\$&");
+}
+
+function collapseGlobWildcards(pattern: string): string {
+  return pattern
+    .replace(/\*{3,}/g, "**")
+    .replace(/(?:\*\*\/)+/g, "**/");
+}
+
+export function globToRegExp(glob: string): RegExp {
+  const normalized = collapseGlobWildcards(normalizePathForGlob(glob));
+  let source = "";
+  for (let i = 0; i < normalized.length; i++) {
+    const char = normalized[i];
+    const next = normalized[i + 1];
+    if (char === "*" && next === "*") {
+      i++;
+      if (normalized[i + 1] === "/") {
+        source += "(?:.*/)?";
+        i++;
+      } else {
+        source += ".*";
+      }
+      continue;
+    }
+    if (char === "*") {
+      source += "[^/]*";
+      continue;
+    }
+    if (char === "?") {
+      source += "[^/]";
+      continue;
+    }
+    source += escapeRegExp(char);
+  }
+  return new RegExp(`^${source}$`);
+}
+
+/** Linear-time glob matcher (no catastrophic regex backtracking). */
+export function matchesGlob(value: string, glob: string): boolean {
+  const text = normalizePathForGlob(value);
+  const pattern = collapseGlobWildcards(normalizePathForGlob(glob));
+  const memo = new Map<number, boolean>();
+  const stride = text.length + 1;
+
+  const matchFrom = (pi: number, ti: number): boolean => {
+    const key = pi * stride + ti;
+    const cached = memo.get(key);
+    if (cached !== undefined) return cached;
+
+    let matched = false;
+    if (pi === pattern.length) {
+      matched = ti === text.length;
+    } else if (pattern[pi] === "*" && pattern[pi + 1] === "*") {
+      if (pattern[pi + 2] === "/") {
+        // `**/` matches zero or more directory prefixes ending in `/`.
+        matched = matchFrom(pi + 3, ti);
+        if (!matched) {
+          let slash = text.indexOf("/", ti);
+          while (slash !== -1 && !matched) {
+            matched = matchFrom(pi + 3, slash + 1);
+            slash = text.indexOf("/", slash + 1);
+          }
+        }
+      } else {
+        // `**` matches any sequence including `/`.
+        matched = matchFrom(pi + 2, ti) || (ti < text.length && matchFrom(pi, ti + 1));
+      }
+    } else if (pattern[pi] === "*") {
+      matched = matchFrom(pi + 1, ti) || (ti < text.length && text[ti] !== "/" && matchFrom(pi, ti + 1));
+    } else if (pattern[pi] === "?") {
+      matched = ti < text.length && text[ti] !== "/" && matchFrom(pi + 1, ti + 1);
+    } else {
+      matched = ti < text.length && pattern[pi] === text[ti] && matchFrom(pi + 1, ti + 1);
+    }
+
+    memo.set(key, matched);
+    return matched;
+  };
+
+  return matchFrom(0, 0);
+}
+
+function matchesAny(path: string, patterns: string[]): boolean {
+  const normalized = normalizePathForGlob(path);
+  return patterns.some((pattern) => matchesGlob(normalized, pattern));
+}
+
+export function shouldIncludeFile(
+  file: string,
+  options: CliFileFilterOptions,
+): boolean {
+  const relativePath = normalizePathForGlob(relative(process.cwd(), file));
+  const absolutePath = normalizePathForGlob(file);
+  const includePatterns =
+    options.include.length > 0
+      ? options.include
+      : ["**/*.json", "**/*.xml", "**/*.ndjson"];
+  const include =
+    matchesAny(relativePath, includePatterns) ||
+    matchesAny(absolutePath, includePatterns);
+  if (!include) return false;
+  return !(
+    matchesAny(relativePath, options.exclude) ||
+    matchesAny(absolutePath, options.exclude)
+  );
+}
 
 export function usage(): string {
   return `Usage:
@@ -231,4 +391,136 @@ export function parseArgs(args: string[]): CliOptions {
   if (options.offline && options.txServer) throw new Error('--offline and --tx-server cannot be combined');
   if (options.paths.length === 0 && !options.stdin) throw new Error('At least one file or folder path is required');
   return options;
+}
+
+export { createOutsideValidityIssue };
+
+export function resolveCliExecutionContext(options: CliOptions): CliRecordExecutionContext | undefined {
+  const compiledPack = options.pack ? loadCompiledPackFromFile(options.pack) : undefined;
+  // Pack messageTransforms run scoped to the matched dependencyList inside pack policy governance;
+  // never flatten all dependencyLists into global advisorRules (would double-apply and leak transforms).
+  const advisorRules = options.advisor ? loadAdvisorRulesFromFile(options.advisor) : [];
+  if (!compiledPack && advisorRules.length === 0) return undefined;
+  return {
+    ...(compiledPack ? { compiledPack } : {}),
+    ...(advisorRules.length > 0 ? { advisorRules } : {}),
+  };
+}
+
+export async function prepareCliExecutionContext(options: CliOptions): Promise<CliRecordExecutionContext | undefined> {
+  const loadedPack = options.pack
+    ? await loadCompiledPackArchive(options.pack, options.packageCache)
+    : undefined;
+  const advisorRules = options.advisor ? loadAdvisorRulesFromFile(options.advisor) : [];
+  if (!loadedPack && advisorRules.length === 0) return undefined;
+  return {
+    ...(loadedPack ? { compiledPack: loadedPack.pack, packageViewDir: loadedPack.packageViewDir } : {}),
+    ...(advisorRules.length > 0 ? { advisorRules } : {}),
+  };
+}
+
+export function resolveRunnerValidator(
+  options: CliOptions,
+  validateRequest: CliValidateRequest | undefined,
+  executionContext: CliRecordExecutionContext | undefined,
+  createDefault: (opts: CliOptions) => CliValidateRequest,
+): CliValidateRequest {
+  if (validateRequest) return validateRequest;
+  if (executionContext?.compiledPack) {
+    executionContext.packExecutorHandledPolicy = true;
+    return createCliPackValidateRequest(options, executionContext.compiledPack, executionContext.packageViewDir);
+  }
+  return createDefault(options);
+}
+
+function createCliTerminologyConfigurator(options: CliOptions): (validator: RecordsValidator) => Promise<void> {
+  if (!options.txServer && !options.offline) return async () => undefined;
+  let probedServer: Promise<Awaited<ReturnType<typeof probeAndApplyServerCapabilities>> | undefined> | undefined;
+  return async validator => {
+    probedServer ??= options.txServer && !options.offline
+      ? probeAndApplyServerCapabilities({ id: 'cli-tx-server', url: options.txServer, enabled: true, fhirVersions: [] })
+      : Promise.resolve(undefined);
+    const server = await probedServer;
+    await validator.configureTerminologyResolution({
+      strategy: options.offline ? 'local-only' : 'local-first',
+      serverUrl: options.txServer,
+      ...(server ? { servers: [server] } : {}),
+      reportUnverifiedBindings: true,
+      strictUnverifiedRequiredBindings: true,
+    });
+  };
+}
+
+/**
+ * Create a full `CompiledValidationPack` request executor for the CLI:
+ * - routes each resource via `resolveCandidateDependencyLists` (including `--validation-date`),
+ * - constructs/caches one `RecordsValidator` per `dependencyList` backed by the pack's CAS view,
+ * - evaluates overlapping `dependencyLists` with gematik RefV OR-semantics.
+ */
+export function createCliPackValidateRequest(
+  options: CliOptions,
+  pack: CompiledValidationPack,
+  packageViewDir?: string,
+): CliValidateRequest {
+  const validators = new Map<string, Promise<RecordsValidator>>();
+  const configureTerminology = createCliTerminologyConfigurator(options);
+
+  const getValidator = (dep: CompiledDependencyList): Promise<RecordsValidator> => {
+    let validator = validators.get(dep.id);
+    if (!validator) {
+      const baseConfig = buildRecordsConfigFromPack(pack, {
+        dependencyListId: dep.id,
+        packageViewDir,
+        ...(options.packageCache ? { bundledProfilesPath: null } : {}),
+      });
+      if (!packageViewDir && options.packageCache) {
+        baseConfig.packageCachePath = options.packageCache;
+        baseConfig.terminologyPackageDirectories = [options.packageCache];
+      }
+      if (options.offline) {
+        baseConfig.autoDownload = false;
+      }
+      // Every dependencyList validator needs the CLI terminology settings, not only the first one built.
+      const created = new RecordsValidator(baseConfig);
+      validator = configureTerminology(created).then(() => created);
+      validators.set(dep.id, validator);
+    }
+    return validator;
+  };
+
+  return async request => {
+    const resolution = resolveCandidateDependencyLists(pack, request.resource, {
+      validationDateOverride: options.validationDate,
+    });
+    if (resolution.status === 'outside-validity' || resolution.status === 'unsupported') {
+      return [createPackRoutingRejectionIssue(resolution.status, request.resource, pack, {
+        businessDate: resolution.businessDate,
+        profileUrl: request.profileUrl,
+      })];
+    }
+
+    const candidates = resolution.dependencyLists;
+    if (candidates.length === 0) {
+      return [createOutsideValidityIssue(request.resource, pack, resolution.businessDate)];
+    }
+    const fhirVersion: 'R4' | 'R5' | 'R6' =
+      request.fhirVersion === 'R4' || request.fhirVersion === 'R5' || request.fhirVersion === 'R6'
+        ? request.fhirVersion
+        : pack.fhirVersion;
+    let firstIssues: Awaited<ReturnType<RecordsValidator['validate']>> | undefined;
+
+    for (const dep of candidates) {
+      const validator = await getValidator(dep);
+      const issues = await validator.validate(
+        request.resource,
+        request.profileUrl,
+        fhirVersion,
+      );
+      if (!firstIssues) firstIssues = issues;
+      if (!issues.some(issue => issue.severity === 'error' || issue.severity === 'fatal')) {
+        return issues;
+      }
+    }
+    return firstIssues ?? [];
+  };
 }

@@ -26,12 +26,12 @@ export {
     isForPublication,
 } from './publication-escalation.js';
 
-export { applyBestPracticeSeverity } from './best-practice-severity.js';
+export { applyBestPracticeSeverity } from './strictness-filter.js';
 
 export {
     governValidationIssues,
     type IssueGovernanceOptions,
     type IssueGovernanceResult,
-} from './issue-governance.js';
+} from './strictness-filter.js';
 
 export type { ValidationStrictness } from './strictness-filter.js';

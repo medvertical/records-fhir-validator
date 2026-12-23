@@ -1,19 +1,9 @@
 import { inheritCodeSystemVerification, isVerifiedCodeSystemResult } from './code-system-validation-evidence.js';
-import {
-  extractAcceptedDisplays,
-  hasAuthoritativeDisplayMismatch,
-  sourceDisplaysEquivalent,
-} from './valueset-display-evidence.js';
-import type {
-  TerminologyResolutionConfig,
-  TerminologyServerOverride,
-} from './valueset-types.js';
-import {
-  TerminologyApiClient,
-  type CodeSystemValidationResult,
-} from './terminology-api-client.js';
-import type { FhirVersion } from './valueset-expansion-cache-key.js';
-import { listFallbackTerminologyServers } from './valueset-server-routing.js';
+import { extractAcceptedDisplays, hasAuthoritativeDisplayMismatch, sourceDisplaysEquivalent } from './terminology-api-cache.js';
+import { TerminologyApiClient, type CodeSystemValidationResult } from './terminology-api-client.js';
+import type { FhirVersion } from './terminology-server-capabilities-probe.js';
+import { listFallbackTerminologyServers } from './terminology-valueset-validate-code-request.js';
+import type { TerminologyResolutionConfig, TerminologyServerOverride } from './valueset-types.js';
 
 export async function validateCodeInCodeSystemWithFallbacks({
   apiClient,
@@ -151,6 +141,7 @@ function shouldTryCodeMembershipFallback(
   result: CodeSystemValidationResult,
   primaryOverride: TerminologyServerOverride | undefined,
 ): boolean {
+  if (result.reason === 'circuit-open' || result.reason === 'remote-budget-exhausted') return true;
   if (result.valid) return false;
   if (result.reason === 'system-unresolvable' || result.reason === 'server-failure') return true;
 

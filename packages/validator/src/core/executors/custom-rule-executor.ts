@@ -1,26 +1,16 @@
-/**
- * Custom Rule Executor
- * 
- * Executes user-defined business rules (Custom Rules) against resources.
- * Fetches enabled rules from the embedder-provided custom rule source and
- * evaluates their FHIRPath expressions.
- */
-
-import fhirpath from 'fhirpath';
-import { getFhirPathModel } from '../../validators/fhirpath-model-resolver.js';
-import { rewriteCollectionTypeOperators } from '../../validators/fhirpath-as-operator-rewrite.js';
-import { checkFhirpathSandbox } from '../../validators/fhirpath-sandbox.js';
-import { getCustomRulesSource } from '../../persistence/index.js';
-import type { EngineCustomRule } from '../../persistence/index.js';
-import { createValidationIssue } from '../../issues/index.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
-import type { StructureDefinition } from '../structure-definition-types.js';
-import { logger } from '../../logger.js';
-import { validationFailureMetadata } from '../../utils/validation-execution-failure.js';
-import { resourceTypeOf } from '../fhir-resource.js';
-import { evaluateCustomRuleApplicability, normalizeCustomRuleSelectedRelease, type CustomRuleSelectedRelease } from '../../custom-rules/applicability.js';
-import { createCustomRuleApplicabilityUnknownIssue } from '../../custom-rules/applicability-issue.js';
+import fhirpath from 'fhirpath';
 import { observeLiveConformanceInput } from '../profile-conformance-reuse.js';
+import { resourceTypeOf } from '../profile-loader-utils.js';
+import type { StructureDefinition } from '../structure-definition-types.js';
+import { createCustomRuleApplicabilityUnknownIssue, evaluateCustomRuleApplicability, normalizeCustomRuleSelectedRelease, type CustomRuleSelectedRelease } from '../../custom-rules/applicability.js';
+import { createValidationIssue } from '../../issues/index.js';
+import { logger } from '../../logger.js';
+import { getCustomRulesSource, type EngineCustomRule } from '../../persistence/index.js';
+import { validationFailureMetadata } from '../../utils/sensitive-logging-metadata.js';
+import { rewriteCollectionTypeOperators } from '../../validators/fhirpath-as-operator-rewrite.js';
+import { getFhirPathModel } from '../../validators/fhirpath-custom-functions.js';
+import { checkFhirpathSandbox } from '../../validators/fhirpath-sandbox.js';
 
 export interface CustomRuleValidationContext {
     resource: unknown;
@@ -45,6 +35,8 @@ export class CustomRuleExecutor {
         }
 
         const sourcePromise = getCustomRulesSource().getRulesByResourceType(resourceType, { organizationId });
+        // Prevent late rejections from turning into unhandledRejection if the timeout wins the race.
+        void sourcePromise.catch(() => undefined);
         let timeout: ReturnType<typeof setTimeout> | undefined;
         const timeoutPromise = new Promise<never>((_resolve, reject) => {
             timeout = setTimeout(() => {
@@ -218,10 +210,7 @@ export class CustomRuleExecutor {
         if (result === false) return false;
         if (Array.isArray(result)) {
             if (result.length === 0) return false;
-            // If array contains boolean false, it's failed? FHIRPath semantics:
-            // "Non-empty collections are true"
-            // BUT: [false] -> usually means result of comparison is false.
-            if (result.length === 1 && result[0] === false) return false;
+            if (result.every(item => typeof item === 'boolean')) return result.every(Boolean);
             return true;
         }
         return !!result;

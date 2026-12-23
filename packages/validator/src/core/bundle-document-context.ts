@@ -1,17 +1,143 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
+import { buildBundleEntrySliceConformanceIssues, bundleEntryResourcePrefix, type BundleDocumentContextChildResult } from './bundle-entry-slice-conformance.js';
+import { causalDependency, copyCausalResourceSubject } from './multi-aspect-target-profile-conformance.js';
 import type { StructureDefinition } from './structure-definition-types.js';
+import { getDeclaredProfiles } from './validation-utils.js';
+import { copyNumberSources } from '../input/fhir-xml-node-converter.js';
 import { createValidationIssue } from '../issues/index.js';
-import {
-  buildBundleEntrySliceConformanceIssues,
-  bundleEntryResourcePrefix,
-} from './bundle-entry-slice-conformance.js';
-import { getCompositionEntryTargetProfiles } from './composition-target-profiles.js';
-import { getDeclaredProfiles } from './declared-profile-utils.js';
-import type { BundleDocumentContextChildResult } from './bundle-document-context-types.js';
-import { isIncompleteConformanceIssue } from '../issues/profile-completeness-issues.js';
-import { causalDependency } from './issue-causal-evidence.js';
+import { isIncompleteConformanceIssue } from '../issues/issue-factory.js';
 
-export type { BundleDocumentContextChildResult } from './bundle-document-context-types.js';
+/**
+ * `entryPath` locates the entry (`section[1].section[0].entry[0]`). A profile
+ * whose `Composition.section.section` refers to the base definition leaves
+ * nested sections to the base rules, as the reference validator reads that
+ * contentReference: its section slices and their entry target profiles
+ * apply to top-level sections only.
+ */
+export function getCompositionEntryTargetProfiles(
+  structureDef: StructureDefinition | undefined,
+  section: Record<string, unknown>,
+  entryPath: string,
+): string[] | null {
+  const elements = structureDef?.snapshot?.element;
+  if (!elements?.length) return null;
+  if ((entryPath.match(/section\[/g) ?? []).length > 1 && nestedSectionsFollowBase(structureDef)) return [];
+
+  const sectionSliceName = findMatchingSectionSliceName(elements, section);
+  if (sectionSliceName) {
+    const sliceProfiles = collectTargetProfiles(elements, element =>
+      element.path === 'Composition.section.entry' &&
+      typeof element.id === 'string' &&
+      element.id.startsWith(`Composition.section:${sectionSliceName}.entry:`),
+    );
+    if (sliceProfiles && sliceProfiles.length > 0) return sliceProfiles;
+
+    const sectionEntryProfiles = collectTargetProfiles(elements, element =>
+      element.path === 'Composition.section.entry' &&
+      element.id === `Composition.section:${sectionSliceName}.entry`,
+    );
+    if (sectionEntryProfiles && sectionEntryProfiles.length > 0) return sectionEntryProfiles;
+  }
+
+  return collectTargetProfiles(elements, element => element.path === 'Composition.section.entry');
+}
+
+function nestedSectionsFollowBase(structureDef: StructureDefinition | undefined): boolean {
+  const reference = structureDef?.snapshot?.element?.find(element => element.id === 'Composition.section.section')
+    ?.contentReference;
+  if (typeof reference !== 'string') return false;
+  const url = reference.slice(0, Math.max(0, reference.indexOf('#')));
+  return url.length > 0 && url.split('|')[0] !== structureDef?.url?.split('|')[0];
+}
+
+function collectTargetProfiles(
+  elements: NonNullable<StructureDefinition['snapshot']>['element'],
+  predicate: (element: NonNullable<StructureDefinition['snapshot']>['element'][number]) => boolean,
+): string[] | null {
+  const profiles = new Set<string>();
+  for (const element of elements) {
+    if (!predicate(element)) continue;
+    const types = element.type;
+    if (!Array.isArray(types)) continue;
+    for (const type of types) {
+      const targetProfiles = Array.isArray(type?.targetProfile) ? type.targetProfile : [];
+      for (const profile of targetProfiles) {
+        if (typeof profile === 'string') profiles.add(profile);
+      }
+    }
+  }
+
+  return profiles.size > 0 ? [...profiles] : null;
+}
+
+function findMatchingSectionSliceName(
+  elements: NonNullable<StructureDefinition['snapshot']>['element'],
+  section: Record<string, unknown>,
+): string | null {
+  for (const element of elements) {
+    if (element.path !== 'Composition.section' || !element.sliceName) continue;
+
+    const codeElement = elements.find(candidate =>
+      candidate.id === `Composition.section:${element.sliceName}.code` &&
+      candidate.path === 'Composition.section.code',
+    );
+    const expectedCode = getCodeableConceptConstraint(codeElement);
+    if (!expectedCode) continue;
+    if (codeableConceptMatches(section.code, expectedCode)) return element.sliceName;
+  }
+
+  return null;
+}
+
+function getCodeableConceptConstraint(element: unknown): unknown {
+  if (!element || typeof element !== 'object') return null;
+  const record = element as Record<string, unknown>;
+  return record.patternCodeableConcept ?? record.fixedCodeableConcept ?? null;
+}
+
+function codeableConceptMatches(actual: unknown, expected: unknown): boolean {
+  if (!actual || !expected || typeof actual !== 'object' || typeof expected !== 'object') {
+    return false;
+  }
+
+  const expectedRecord = expected as Record<string, unknown>;
+  const expectedCodings = Array.isArray(expectedRecord.coding)
+    ? expectedRecord.coding.filter(isRecord)
+    : [];
+  if (expectedCodings.length === 0) return false;
+
+  const actualRecord = actual as Record<string, unknown>;
+  const actualCodings = Array.isArray(actualRecord.coding)
+    ? actualRecord.coding.filter(isRecord)
+    : [];
+
+  return expectedCodings.every(expectedCoding =>
+    actualCodings.some(actualCoding => codingMatches(actualCoding, expectedCoding)),
+  );
+}
+
+function codingMatches(
+  actual: Record<string, unknown>,
+  expected: Record<string, unknown>,
+): boolean {
+  return stringFieldMatches(actual, expected, 'system') &&
+    stringFieldMatches(actual, expected, 'code') &&
+    stringFieldMatches(actual, expected, 'display');
+}
+
+function stringFieldMatches(
+  actual: Record<string, unknown>,
+  expected: Record<string, unknown>,
+  field: string,
+): boolean {
+  return typeof expected[field] !== 'string' || actual[field] === expected[field];
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object';
+}
+
+export type { BundleDocumentContextChildResult } from './bundle-entry-slice-conformance.js';
 
 const TARGET_PROFILE_BLOCKING_ASPECTS = new Set([
   'structural',
@@ -168,6 +294,8 @@ function formatBundleTargetLabel(resourceType: string, id: unknown): string {
   return typeof id === 'string' && id.length > 0 ? `${resourceType}/${id}` : resourceType;
 }
 
+const MAX_COMPOSITION_SECTION_DEPTH = 200;
+
 export function visitCompositionSections(
   sections: unknown[],
   pathPrefix: string,
@@ -176,23 +304,34 @@ export function visitCompositionSections(
     entry: Record<string, unknown>,
     path: string,
   ) => void,
+  visited = new WeakSet<object>(),
+  depth = 0,
 ): void {
-  for (let sectionIndex = 0; sectionIndex < sections.length; sectionIndex++) {
-    const section = sections[sectionIndex] as Record<string, unknown> | undefined;
-    if (!section || typeof section !== 'object') continue;
-    const sectionPath = `${pathPrefix}[${sectionIndex}]`;
-
-    const entries = Array.isArray(section.entry) ? section.entry : [];
-    for (let entryIndex = 0; entryIndex < entries.length; entryIndex++) {
-      const entry = entries[entryIndex] as Record<string, unknown> | undefined;
-      if (!entry || typeof entry !== 'object') continue;
-      onEntry(section, entry, `${sectionPath}.entry[${entryIndex}]`);
+  if (depth >= MAX_COMPOSITION_SECTION_DEPTH || visited.has(sections)) return;
+  visited.add(sections);
+  try {
+    for (let sectionIndex = 0; sectionIndex < sections.length; sectionIndex++) {
+      const section = sections[sectionIndex] as Record<string, unknown> | undefined;
+      if (!section || typeof section !== 'object' || visited.has(section)) continue;
+      visited.add(section);
+      try {
+        const sectionPath = `${pathPrefix}[${sectionIndex}]`;
+        const entries = Array.isArray(section.entry) ? section.entry : [];
+        for (let entryIndex = 0; entryIndex < entries.length; entryIndex++) {
+          const entry = entries[entryIndex] as Record<string, unknown> | undefined;
+          if (!entry || typeof entry !== 'object') continue;
+          onEntry(section, entry, `${sectionPath}.entry[${entryIndex}]`);
+        }
+        const childSections = Array.isArray(section.section) ? section.section : [];
+        if (childSections.length > 0) {
+          visitCompositionSections(childSections, `${sectionPath}.section`, onEntry, visited, depth + 1);
+        }
+      } finally {
+        visited.delete(section);
+      }
     }
-
-    const childSections = Array.isArray(section.section) ? section.section : [];
-    if (childSections.length > 0) {
-      visitCompositionSections(childSections, `${sectionPath}.section`, onEntry);
-    }
+  } finally {
+    visited.delete(sections);
   }
 }
 
@@ -329,4 +468,111 @@ function getImposedProfiles(
 function getKnownImposedBundleProfiles(profile: string | undefined): string[] {
   if (!profile) return [];
   return KNOWN_IMPOSED_BUNDLE_PROFILES[profile.split('|')[0]] ?? [];
+}
+
+interface TargetAssessment<T> {
+  issues: ValidationIssue[];
+  resourceType?: string;
+  value?: T;
+}
+
+export interface AdditionalTargetValidation<T> {
+  child: BundleDocumentContextChildResult;
+  assessment: TargetAssessment<T>;
+}
+
+const TARGET_CONCURRENCY = 16;
+
+/** Assess reference alternatives independently of the target's declared profiles. */
+export async function validateBundleCompositionTargets<T>(
+  bundle: Record<string, unknown>,
+  children: BundleDocumentContextChildResult[],
+  validate: (resource: Record<string, unknown>, profile: string) => Promise<TargetAssessment<T>>,
+): Promise<AdditionalTargetValidation<T>[]> {
+  if (bundle.type !== 'document') return [];
+  const byReference = buildChildResultReferenceIndex(Array.isArray(bundle.entry) ? bundle.entry : [], children);
+  const cache = new Map<string, Promise<TargetAssessment<T>>>();
+  const additional = new Map<string, AdditionalTargetValidation<T>>();
+  for (const composition of children.filter(child => child.resourceType === 'Composition')) {
+    const targets: Array<{ child: BundleDocumentContextChildResult; profiles: string[]; path: string }> = [];
+    const sections = composition.entryResource.section;
+    visitCompositionSections(Array.isArray(sections) ? sections : [], 'section', (section, entry, entryPath) => {
+      const child = typeof entry.reference === 'string' ? byReference.get(entry.reference) : undefined;
+      if (!child) return;
+      const profiles = getCompositionEntryTargetProfiles(composition.structureDef, section, entryPath)
+        ?? getDeclaredProfiles(child.entryResource);
+      targets.push({ child, profiles, path: entryPath });
+    });
+    composition.targetProfileIssues = {};
+    composition.targetProfileCauseIssues = {};
+    const outcomes: Array<{
+      target: { child: BundleDocumentContextChildResult; profiles: string[]; path: string };
+      selected?: { key: string; assessment: TargetAssessment<T>; blocking: ValidationIssue[] };
+      causeIssues: ValidationIssue[];
+    }> = [];
+    for (let offset = 0; offset < targets.length; offset += TARGET_CONCURRENCY) {
+      const chunk = targets.slice(offset, offset + TARGET_CONCURRENCY);
+      const chunkOutcomes = await Promise.all(chunk.map(async target => {
+        const { child, profiles } = target;
+        if (profiles.length === 0 || profiles.some(profile =>
+          profile.split('|')[0] === 'http://hl7.org/fhir/StructureDefinition/Resource',
+        )) {
+          return { target, causeIssues: [] as ValidationIssue[] };
+        }
+        const candidates: Array<{ key: string; assessment: TargetAssessment<T>; blocking: ValidationIssue[] }> = [];
+        for (const profile of profiles) {
+          const key = `${child.index}|${profile}`;
+          let pending = cache.get(key);
+          if (!pending) {
+            pending = assessTarget(child, profile, validate);
+            cache.set(key, pending);
+          }
+          const assessment = await pending;
+          if ((assessment.resourceType && assessment.resourceType !== child.resourceType)
+            || assessment.issues.some(issue => issue.code === 'structural-resource-type-mismatch')) continue;
+          const blocking = getTargetProfileBlockingIssues(assessment.issues);
+          candidates.push({ key, assessment, blocking });
+          if (blocking.length === 0) break;
+        }
+        const selected = candidates.sort((left, right) => left.blocking.length - right.blocking.length)[0];
+        return {
+          target,
+          selected,
+          causeIssues: candidates.flatMap(candidate => candidate.blocking),
+        };
+      }));
+      outcomes.push(...chunkOutcomes);
+    }
+    for (const outcome of outcomes) {
+      const { target, selected, causeIssues } = outcome;
+      composition.targetProfileIssues[target.path] = selected?.blocking ?? [];
+      composition.targetProfileCauseIssues[target.path] = causeIssues;
+      if (selected?.assessment.value !== undefined) {
+        additional.set(selected.key, { child: target.child, assessment: selected.assessment });
+      }
+    }
+  }
+  return [...additional.values()];
+}
+
+async function assessTarget<T>(
+  child: BundleDocumentContextChildResult,
+  profile: string,
+  validate: (resource: Record<string, unknown>, profile: string) => Promise<TargetAssessment<T>>,
+): Promise<TargetAssessment<T>> {
+  const declared = getDeclaredProfiles(child.entryResource);
+  if (declared.length <= 1 && child.validatedProfile === profile) {
+    return { issues: child.issues, resourceType: child.resourceType };
+  }
+  if (profile.split('|')[0] === `http://hl7.org/fhir/StructureDefinition/${child.resourceType}`
+    && getTargetProfileBlockingIssues(child.issues).length === 0) {
+    return { issues: [], resourceType: child.resourceType };
+  }
+  const projected = copyNumberSources(child.entryResource, structuredClone(child.entryResource));
+  const meta = projected.meta && typeof projected.meta === 'object' && !Array.isArray(projected.meta)
+    ? projected.meta as Record<string, unknown> : {};
+  // A failed declared profile must not invalidate an otherwise conformant alternative.
+  projected.meta = { ...meta, profile: [profile] };
+  copyCausalResourceSubject(child.entryResource, projected);
+  return validate(projected, profile);
 }

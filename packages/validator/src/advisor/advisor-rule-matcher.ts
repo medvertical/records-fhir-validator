@@ -1,11 +1,7 @@
-/**
- * Advisor Rule Matcher — runtime matching of validation issues against
- * AdvisorRuleMatch predicates, including Bundle entry path normalization
- * and report-once invalid-regex diagnostics.
- */
-
-import type { AdvisorRuleMatch, ValidationIssue } from '@records-fhir/validation-types';
+import type { AdvisorRule, AdvisorRuleMatch, ValidationIssue } from '@records-fhir/validation-types';
 import { logger } from '../logger.js';
+import { compileSafeRegex, MAX_SAFE_REGEX_INPUT_LENGTH } from '../utils/safe-regex.js';
+import { resolveHapiMessageIdCodes } from '../validation-pack/validation-pack-routing.js';
 
 export function normalizeSeverityForMatch(severity: string | undefined): string {
   const lower = severity?.trim().toLowerCase() ?? '';
@@ -130,12 +126,10 @@ function matchesRegex(
   pattern: string,
   field: 'messageRegex' | 'pathRegex' = 'messageRegex',
 ): boolean {
-  if (!value) return false;
-  try {
-    return new RegExp(pattern).test(value);
-  } catch {
-    // A rule whose pattern does not compile never matches anything. Staying
-    // silent about it makes the rule look applied when it was never evaluated.
+  if (!value || value.length > MAX_SAFE_REGEX_INPUT_LENGTH) return false;
+  const compiled = compileSafeRegex(pattern);
+  if (!compiled) {
+    // A rule whose pattern does not compile or fails safety checks never matches.
     const key = `${field}:${pattern}`;
     if (!reportedInvalidPatterns.has(key)) {
       reportedInvalidPatterns.add(key);
@@ -146,9 +140,72 @@ function matchesRegex(
     }
     return false;
   }
+  return compiled.test(value);
 }
 
 /** Test seam: rule sets change between runs, so the report-once memory must reset. */
 export function resetAdvisorRuleDiagnostics(): void {
   reportedInvalidPatterns.clear();
+}
+
+export interface GematikPluginYaml {
+  configSpecVersion?: '2.0' | '3.0' | string;
+  fhirPackage?: Array<{ packageName: string; packageVersion: string }>;
+  validationMessageTransformations?: GematikTransformation[];
+  validationOptions?: {
+    validationMessagesFilterStrategy?: string;
+    profileValidityPeriodCheckStrategy?: string;
+    recursiveModePolicy?: string;
+    messageTransformations?: GematikTransformation[];
+  };
+}
+
+export interface GematikTransformation {
+  severityLevelFrom: string;
+  severityLevelTo: string;
+  locatorString?: string;
+  messageId?: string;
+  messageLocationRegex?: string;
+}
+
+export function convertGematikRules(gematik: GematikPluginYaml): AdvisorRule[] {
+  const transformations = [
+    ...(gematik.validationMessageTransformations ?? []),
+    ...(gematik.validationOptions?.messageTransformations ?? []),
+  ];
+  return transformations.map((t, i) => {
+    const fromSeverity = normalizeSeverityForMatch(t.severityLevelFrom);
+    const toSeverity = normalizeSeverityForMatch(t.severityLevelTo);
+    return {
+      id: `gematik-${i + 1}`,
+      action: toSeverity === 'ignore' ? 'suppress' as const : 'override-severity' as const,
+      match: {
+        severity: fromSeverity,
+        ...(t.locatorString ? { message: t.locatorString } : {}),
+        ...(t.messageLocationRegex ? { pathRegex: t.messageLocationRegex } : {}),
+        ...(t.messageId ? { code: resolveHapiMessageIdCodes(t.messageId) } : {}),
+      },
+      transform: toSeverity !== 'ignore' ? { severity: toSeverity as 'error' | 'warning' | 'information' } : undefined,
+      reason: `Imported from gematik plugin (transformation ${i + 1})`,
+      origin: 'pack' as const,
+      enabled: true,
+    };
+  });
+}
+
+export interface FirelyQCRule {
+  action: 'suppress' | 'error';
+  issue?: string;
+  expression?: string;
+}
+
+export function convertFirelyQCRules(rules: FirelyQCRule[]): AdvisorRule[] {
+  return rules.map((r, i) => ({
+    id: `firely-qc-${i + 1}`,
+    action: r.action === 'suppress' ? 'suppress' as const : 'override-severity' as const,
+    match: { ...(r.issue ? { code: r.issue } : {}), ...(r.expression ? { message: r.expression } : {}) },
+    transform: r.action === 'error' ? { severity: 'error' as const } : undefined,
+    reason: `Imported from Firely QC rule ${i + 1}`,
+    enabled: true,
+  }));
 }

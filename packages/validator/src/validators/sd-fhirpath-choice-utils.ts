@@ -1,9 +1,22 @@
-import { copyNumberSources } from '../input/number-source.js';
-import {
-    isConcreteChoiceProperty,
-    splitConcreteChoiceProperty,
-} from '../core/fhir-choice-property.js';
+import type { ValidationIssue } from '@records-fhir/validation-types';
+import fhirpath from 'fhirpath';
+import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
+import { isConcreteChoiceProperty, splitConcreteChoiceProperty } from '../core/fhir-primitive-sidecar.js';
 import { getFhirPathModel } from '../core/fhirpath-context.js';
+import { observeFHIRPathConformanceInputs } from '../core/profile-conformance-reuse.js';
+import type { Constraint } from '../core/structure-definition-types.js';
+import { copyNumberSources } from '../input/fhir-xml-node-converter.js';
+import { createValidationIssue } from '../issues/index.js';
+import { getErrorMessage } from '../utils/sensitive-logging-metadata.js';
+import { evaluateResolveExistsConstraint } from './constraint-violation-issue.js';
+import { DecimalSourceUnavailableError, type FhirPathDecimalInput } from './fhirpath-as-operator-rewrite.js';
+import type { FHIRPathBundleInput, FHIRPathTerminologyResolver } from './fhirpath-functions.js';
+import { evaluateCachedMemberOf, evaluateSimpleMemberOfExists, rewriteLegacyValueSetInExists, type SynchronousFHIRPathExpressionCache } from './fhirpath-memberof-precheck.js';
+import { checkFhirpathSandbox } from './fhirpath-sandbox.js';
+import { appendHtmlChecksConstraintIssues } from './invariant-registry.js';
+import type { ReferenceResolver } from './slice-preparation-scope.js';
+import type { ValueSetCache } from './valueset-cache.js';
+import type { ValueSetPackageLoader } from './valueset-package-loader.js';
 
 /**
  * FHIR primitive type codes. Choice property names capitalise the first
@@ -306,3 +319,316 @@ function definitionPathOf(path: string): string {
     return local.replace(/\[[^\]]*\]/g, '');
 }
 
+export function createConstraintViolation(
+  constraint: Constraint,
+  path: string,
+  resourceType: string,
+  profileUrl?: string,
+): ValidationIssue {
+  const issue = createValidationIssue({
+    code: `constraint-violation-${constraint.key}`,
+    path,
+    resourceType,
+    profile: profileUrl,
+    customMessage: constraint.human || `Constraint ${constraint.key} failed: ${constraint.expression}`,
+    severityOverride: constraint.severity === 'error' ? 'error' : 'warning',
+    aspectOverride: 'profile',
+    ruleId: constraint.key,
+    details: {
+      expression: constraint.expression,
+      constraintKey: constraint.key,
+      originalSeverity: constraint.severity,
+      ...(constraint.source ? { source: constraint.source } : {}),
+    },
+  });
+  return constraint.source ? { ...issue, definitionProfile: constraint.source } : issue;
+}
+
+export function createConstraintEvaluationError(
+  constraint: Constraint,
+  path: string,
+  resourceType: string,
+  error: unknown,
+  profileUrl?: string,
+): ValidationIssue {
+  const message = getEvaluationErrorMessage(error);
+  const issue = createValidationIssue({
+    code: 'profile-constraint-evaluation-error',
+    path,
+    resourceType,
+    profile: profileUrl,
+    customMessage:
+      `Constraint '${constraint.key}' could not be evaluated: ${message}. ` +
+      'The underlying data was NOT checked against this constraint.',
+    severityOverride: 'information',
+    aspectOverride: 'profile',
+    ruleId: constraint.key,
+    details: {
+      expression: constraint.expression,
+      constraintKey: constraint.key,
+      ...(constraint.source ? { source: constraint.source } : {}),
+      evaluationError: message,
+      ...(error instanceof DecimalSourceUnavailableError ? { reason: 'decimal-source-unavailable' } : {}),
+      // The data was not checked, so the result is incomplete rather than
+      // conformant; the quality lanes read this to tell the two apart.
+      validationStatus: 'incomplete',
+      validationComplete: false,
+    },
+  });
+  return constraint.source ? { ...issue, definitionProfile: constraint.source } : issue;
+}
+
+export function getEvaluationErrorMessage(error: unknown): string {
+  return getErrorMessage(error);
+}
+
+export function isUnsupportedAsyncFHIRPathError(error: unknown): boolean {
+  const message = getEvaluationErrorMessage(error).toLowerCase();
+  return (
+    message.includes('asynchronous function') ||
+    message.includes('async function')
+  ) && message.includes('not allowed');
+}
+
+export function constraintPassed(result: unknown): boolean {
+    // FHIR invariants are required to evaluate to the Boolean value `true`.
+    // An empty collection is not success: in three-valued FHIRPath logic an
+    // expression such as `emptyCollection implies false` evaluates to empty,
+    // which the reference validator correctly reports as a failed invariant.
+    if (result === undefined || result === null) return false;
+    if (typeof result === 'boolean') return result;
+    if (Array.isArray(result)) {
+        if (result.length === 0) return false;
+        if (result.every(item => typeof item === 'boolean')) {
+            return result.every(Boolean);
+        }
+        return false;
+    }
+    return false;
+}
+
+type FhirVersion = 'R4' | 'R5' | 'R6';
+
+export interface ConstraintTargetEvaluation {
+  constraint: Constraint;
+  expression: string;
+  context: unknown;
+  rootResource: unknown;
+  /** %resource: the resource containing the node, when it is not the root. */
+  focusResource?: unknown;
+  resolveRootResource: unknown;
+  path: string;
+  resourceType: string;
+  userInvocationTable: unknown;
+  profileUrl?: string;
+  fhirVersion: FhirVersion;
+  bundle?: FHIRPathBundleInput;
+  referenceResolver?: ReferenceResolver | null;
+  decimalInput?: FhirPathDecimalInput;
+  checkHtml?: boolean;
+  memberOfValueSetLoader: ValueSetPackageLoader;
+  valueSetCache: ValueSetCache;
+  expressionCache: SynchronousFHIRPathExpressionCache;
+  terminologyResolver?: FHIRPathTerminologyResolver;
+  evaluateExpression(
+    expression: string,
+    context: unknown,
+    rootResource: unknown,
+    userInvocationTable: unknown,
+    fhirVersion: FhirVersion,
+    terminologyResolver?: FHIRPathTerminologyResolver,
+    focusResource?: unknown,
+  ): unknown | Promise<unknown>;
+}
+
+export async function evaluateConstraintTarget(
+  target: ConstraintTargetEvaluation,
+): Promise<ValidationIssue[]> {
+  const issues: ValidationIssue[] = [];
+  if (appendHtmlIssues(target, issues)) return issues;
+  observeFHIRPathConformanceInputs(target.expression);
+
+  // Local prechecks must not override the configured resolver's stores or policy.
+  const memberOfPassed = target.terminologyResolver ? null : await evaluateSimpleMemberOfExists(
+    target.expression,
+    target.context,
+    target.resourceType,
+    target.memberOfValueSetLoader,
+    target.fhirVersion,
+    Boolean(target.terminologyResolver),
+  );
+  if (memberOfPassed !== null) {
+    return resultIssues(target, memberOfPassed);
+  }
+
+  const cachedMemberOf = target.terminologyResolver
+    ? null
+    : await evaluateCachedMemberOf(
+      target.expression,
+      prepareElementContext(target.context, target.expression, choiceElementsAt(target.path, target.fhirVersion)),
+      target.valueSetCache,
+      target.memberOfValueSetLoader,
+      target.fhirVersion,
+      Boolean(target.terminologyResolver),
+      target.expressionCache,
+    );
+  if (cachedMemberOf !== null) {
+    return resultIssues(target, cachedMemberOf);
+  }
+
+  const resolveExists = evaluateResolveExistsConstraint({
+    expression: target.expression,
+    context: target.context,
+    rootResource: target.resolveRootResource,
+    fhirVersion: target.fhirVersion,
+    bundle: target.bundle,
+    expressionCache: target.expressionCache,
+    referenceResolver: target.referenceResolver,
+  });
+  if (resolveExists !== null) {
+    return resultIssues(target, resolveExists);
+  }
+
+  const result = await target.evaluateExpression(
+    target.terminologyResolver
+      ? rewriteLegacyValueSetInExists(target.expression)
+      : target.expression,
+    prepareElementContext(
+      typeChoiceContext(target.context, target.expression, target.path, target.fhirVersion),
+      target.expression,
+      choiceElementsAt(target.path, target.fhirVersion),
+    ),
+    target.rootResource,
+    target.userInvocationTable,
+    target.fhirVersion,
+    target.terminologyResolver,
+    target.focusResource,
+  );
+  return resultIssues(target, constraintPassed(result));
+}
+
+function appendHtmlIssues(
+  target: ConstraintTargetEvaluation,
+  issues: ValidationIssue[],
+): boolean {
+  return target.checkHtml !== false && appendHtmlChecksConstraintIssues(
+    issues,
+    target.expression,
+    target.context,
+    target.path,
+    target.resourceType,
+    target.profileUrl,
+    target.constraint.key,
+  );
+}
+
+function resultIssues(
+  target: ConstraintTargetEvaluation,
+  passed: boolean,
+): ValidationIssue[] {
+  return passed
+    ? []
+    : [createConstraintViolation(
+      target.constraint,
+      target.path,
+      target.resourceType,
+      target.profileUrl,
+    )];
+}
+
+type CompiledExpression = ReturnType<typeof fhirpath.compile>;
+
+const CONTEXT_INVARIANT_CACHE_SIZE = 256;
+const compiledInvariants = new BoundedLruCache<string, CompiledExpression | null>(CONTEXT_INVARIANT_CACHE_SIZE);
+const UNSUPPORTED_SYNC_FUNCTIONS = /\b(?:resolve|memberOf|conformsTo)\s*\(/;
+
+export interface EvaluateExtensionContextInvariantsInput {
+  url: string;
+  path: string;
+  elementPath: string;
+  resourceType: string;
+  fhirVersion: 'R4' | 'R5' | 'R6';
+  invariants: readonly string[];
+  parentElement: unknown;
+  extension: Record<string, unknown>;
+  resource: unknown;
+  rootResource?: unknown;
+}
+
+/**
+ * Evaluates FHIR `StructureDefinition.contextInvariant` expressions against
+ * the parent element where the extension is attached, with `%extension` bound
+ * to the extension instance. Expressions requiring external resolvers or that
+ * fail to compile/evaluate are skipped rather than fabricating false errors.
+ */
+export function evaluateExtensionContextInvariants(
+  input: EvaluateExtensionContextInvariantsInput,
+): ValidationIssue[] {
+  if (!input.invariants.length || input.parentElement === undefined || input.parentElement === null) {
+    return [];
+  }
+  const issues: ValidationIssue[] = [];
+  for (const rawExpression of input.invariants) {
+    const expression = rawExpression.trim();
+    if (!expression || UNSUPPORTED_SYNC_FUNCTIONS.test(expression)) continue;
+    const compiled = getOrCompileContextInvariant(expression, input.fhirVersion);
+    if (!compiled) continue;
+    let result: unknown;
+    try {
+      result = compiled(
+        input.parentElement,
+        {
+          resource: input.resource,
+          rootResource: input.rootResource ?? input.resource,
+          extension: input.extension,
+        },
+        { traceFn: () => {} },
+      );
+    } catch {
+      continue;
+    }
+    if (!constraintPassed(result)) {
+      issues.push(createValidationIssue({
+        code: 'profile-extension-context-wrong',
+        path: input.path,
+        resourceType: input.resourceType,
+        customMessage:
+          `The extension ${input.url} is not allowed to be used at this point ` +
+          `(does not satisfy contextInvariant '${expression}')`,
+        details: {
+          url: input.url,
+          elementPath: input.elementPath,
+          contextInvariant: expression,
+        },
+      }));
+    }
+  }
+  return issues;
+}
+
+function getOrCompileContextInvariant(
+  expression: string,
+  fhirVersion: 'R4' | 'R5' | 'R6',
+): CompiledExpression | null {
+  const key = `${fhirVersion}|${expression}`;
+  const cached = compiledInvariants.get(key);
+  if (cached !== undefined) return cached;
+  const sandbox = checkFhirpathSandbox(expression, {
+    expressionLength: 4_096,
+    functionCallCount: 64,
+    nestingDepth: 16,
+    allowRepeat: true,
+  });
+  if (!sandbox.ok) {
+    compiledInvariants.set(key, null);
+    return null;
+  }
+  try {
+    const compiled = fhirpath.compile(expression, getFhirPathModel(fhirVersion), { async: false });
+    compiledInvariants.set(key, compiled);
+    return compiled;
+  } catch {
+    compiledInvariants.set(key, null);
+    return null;
+  }
+}

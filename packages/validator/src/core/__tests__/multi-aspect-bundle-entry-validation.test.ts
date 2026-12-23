@@ -4,7 +4,8 @@ import { appendBundleEntryValidationResults } from '../multi-aspect-bundle-entry
 import { loadProfileOrBase } from '../profile-loader-utils';
 import type { ValidationIssue } from '@records-fhir/validation-types';
 
-vi.mock('../profile-loader-utils', () => ({
+vi.mock('../profile-loader-utils', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../profile-loader-utils')>()),
   loadProfileOrBase: vi.fn().mockImplementation(async (_sdLoader, _snapshotGenerator, profileUrl, resourceType) => ({
     structureDef: {
       id: resourceType,

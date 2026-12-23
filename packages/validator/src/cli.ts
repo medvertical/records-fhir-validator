@@ -1,17 +1,11 @@
-#!/usr/bin/env node
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { parseArgs, usage } from './cli-args.js';
-import {
-  extractPackPackagePins,
-  loadAdvisorRulesFromFile,
-  loadCompiledPackArchive,
-  loadLockfilePackagePins,
-} from './cli-config-loaders.js';
+import { extractPackPackagePins, loadAdvisorRulesFromFile, loadCompiledPackArchive, loadLockfilePackagePins } from './cli-config-loaders.js';
 import { renderCliOutput } from './cli-renderer.js';
 import { findInputFiles, runValidation, runValidationFromContent } from './cli-runner.js';
-import type { CliOptions } from './cli-types.js';
+import type { CliOptions } from './cli-worker-pool.js';
 import { setEngineLogger } from './logger.js';
 import { PackageInstallationStore } from './package/package-installation-store.js';
 
@@ -95,8 +89,24 @@ if (options.txServer || options.offline) {
   });
 }
 
+const MAX_CLI_STDIN_BYTES = 20 * 1024 * 1024;
+
+async function readBoundedStdin(maxBytes: number): Promise<string> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of process.stdin) {
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : Buffer.from(chunk as Uint8Array);
+    total += buf.byteLength;
+    if (total > maxBytes) {
+      throw new Error(`FHIR stdin input exceeded ${maxBytes} byte limit`);
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks, total).toString('utf8');
+}
+
 const { summary, results } = options.stdin && files.length === 0
-  ? await runValidationFromContent(readFileSync(0, 'utf8'), '<stdin>', options)
+  ? await runValidationFromContent(await readBoundedStdin(MAX_CLI_STDIN_BYTES), '<stdin>', options)
   : await runValidation(files, options);
 const rendered = renderCliOutput(summary, results, options);
 

@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { MultiAspectDeps } from '../multi-aspect-dependencies';
+import { ReferenceExecutor } from '../executors/profile-executor';
+import type { MultiAspectDeps } from '../multi-aspect-bundle-entry-validation';
 import { buildMultiAspectValidateCallback } from '../multi-aspect-validate-callback';
-import { ReferenceExecutor } from '../executors/reference-executor';
 
-vi.mock('../profile-loader-utils', () => ({
+vi.mock('../profile-loader-utils', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../profile-loader-utils')>()),
   loadProfileOrBase: vi.fn(async (_loader, _generator, profileUrl, resourceType) => ({
     structureDef: { resourceType: 'StructureDefinition', type: resourceType,
       url: profileUrl, snapshot: { element: [] } },

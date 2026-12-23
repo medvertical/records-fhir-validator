@@ -1,43 +1,485 @@
-/**
- * Profile-load pipeline for StructureDefinitionLoader.
- *
- * The full loadProfile() flow — pinned-canonical resolution, negative caches,
- * in-memory + DB cache checks, and the known-source fallback (local package
- * filesystem then auto-download). Extracted from structure-definition-loader.ts;
- * the loader passes its mutable caches/maps by reference so updates propagate
- * back, plus a resolvePinnedCanonical callback for its private pin map.
- */
-
+import { normalizeProfileSourcesConfig, type ProfileSourcesConfig, type EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
+import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
+import { isPackageCatalogPreparationActive } from './package-catalog-preparation.js';
+import { ProfileReferenceUnavailableError } from './profile-reference-package-inventory.js';
+import { cacheDownloadedProfile, loadFromLocalCache, needsPreparationBasisRefresh, profileMatchesCanonical, sanitizeProfile, tryPackageRegistrySource, type AutoDownloadSourceContext } from './sd-loader-filesystem.js';
+import { selectBetterUnversionedProfile, type IndexedProfile, type PackageProfileIndexCache } from './sd-loader-package-scanner.js';
+import { cacheKeyForProfile, matchesRequestedFhirVersion, normalizeVersionedCoreStructureDefinitionUrl, parseProfileCanonical, resolveProfileRequest, urlMatchesRequestedFhirVersion, type FhirVersionFamily, type StructureDefinition } from './structure-definition-types.js';
+import { FHIR_TYPE_TABLE_R4, FHIR_TYPE_TABLE_R5, FHIR_TYPE_TABLE_R6 } from '../input/fhir-type-table.generated.js';
+import { logger } from '../logger.js';
+import { exampleFolderDeclarations, readExampleFolderResource } from '../package/package-artifact-policy.js';
 import type { PackageDownloader } from '../package/package-downloader.js';
 import type { PackageRegistryClient } from '../package/package-registry-client.js';
-import { logger } from '../logger.js';
-import type { StructureDefinition } from './structure-definition-types.js';
-import type { ProfileSourcesConfig, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
-import type { ProfileSourceContext } from '../persistence/index.js';
-import { loadFromLocalCache, needsPreparationBasisRefresh } from './sd-loader-filesystem.js';
-import { isPackageCatalogPreparationActive } from './package-catalog-preparation.js';
-import { loadExampleFolderProfile } from './sd-loader-example-profiles.js';
-import { checkDatabaseCache } from './sd-loader-db-cache.js';
-import { attemptAutoDownload, isPublicProfile, type AutoDownloadState } from './sd-loader-auto-download.js';
-import {
-  cacheKeyForProfile,
-  normalizeVersionedCoreStructureDefinitionUrl,
-  resolveProfileRequest,
-  urlMatchesRequestedFhirVersion,
-} from './sd-loader-version-utils.js';
-import { sanitizeProfile } from './sd-loader-profile-sanitizer.js';
-import { FHIR_TYPE_TABLE_R4, FHIR_TYPE_TABLE_R5, FHIR_TYPE_TABLE_R6 } from '../input/fhir-type-table.generated.js';
-import { validationFailureMetadata } from '../utils/validation-execution-failure.js';
-import type { PackageProfileIndexCache } from './sd-loader-package-profile-index.js';
-import type { BoundedLruCache } from '../cache/bounded-lru-cache.js';
-import { clearMissingProfile, isRecentlyMissingProfile, recordMissingProfile } from './sd-loader-missing-cache.js';
-import { profileCanonicalMetadata } from '../utils/sensitive-logging-metadata.js';
-import { ProfileReferenceUnavailableError } from './profile-reference-authority.js';
-import {
-  isTenantScopedProfileRequest,
-  resolvedProfileMatchesRequest,
-  resolveTenantProfileFromSource,
-} from './tenant-profile-source-resolution.js';
+import { getProfileSource, getProfileSourceRevision, type ProfileSourceContext } from '../persistence/index.js';
+import { profileCanonicalMetadata, validationFailureMetadata } from '../utils/sensitive-logging-metadata.js';
+
+export function isPublicProfileUrl(value: string): boolean {
+  const canonical = value.split('|', 1)[0];
+  try {
+    const parsed = new URL(canonical);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+    return hostname.length > 0 && !isPrivateHostname(hostname);
+  } catch {
+    return false;
+  }
+}
+
+function isPrivateHostname(hostname: string): boolean {
+  const isIpv6 = hostname.includes(':');
+  if (
+    hostname === 'localhost'
+    || hostname.endsWith('.localhost')
+    || hostname.endsWith('.local')
+    || hostname.endsWith('.internal')
+    || (isIpv6 && (
+      hostname === '::'
+      || hostname === '::1'
+      || hostname.startsWith('fc')
+      || hostname.startsWith('fd')
+      || /^fe[89ab]/.test(hostname)
+    ))
+  ) {
+    return true;
+  }
+
+  const ipv4 = parseIpv4(hostname) ?? parseMappedIpv4(hostname);
+  return ipv4 ? isPrivateIpv4(ipv4) : false;
+}
+
+function parseIpv4(hostname: string): number[] | null {
+  const parts = hostname.split('.');
+  if (parts.length !== 4 || parts.some(part => !/^\d{1,3}$/.test(part))) return null;
+  const octets = parts.map(Number);
+  return octets.every(octet => octet >= 0 && octet <= 255) ? octets : null;
+}
+
+function parseMappedIpv4(hostname: string): number[] | null {
+  const match = hostname.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+  return match ? parseIpv4(match[1]) : null;
+}
+
+function isPrivateIpv4([first, second]: number[]): boolean {
+  return first === 0
+    || first === 10
+    || first === 127
+    || (first === 100 && second >= 64 && second <= 127)
+    || (first === 169 && second === 254)
+    || (first === 172 && second >= 16 && second <= 31)
+    || (first === 192 && second === 168)
+    || (first === 198 && (second === 18 || second === 19))
+    || first >= 224;
+}
+
+/** Resolve a profile through the embedder-provided external source. */
+export async function tryExternalProfileSource(
+  url: string,
+  context: AutoDownloadSourceContext,
+  requestedFhirVersion: 'R4' | 'R5' | 'R6',
+): Promise<StructureDefinition | null> {
+  const fetchExternal = getProfileSource().fetchExternalProfile;
+  if (!fetchExternal) return null;
+
+  try {
+    logger.info('[SDLoader] Trying external-fetch fallback', profileCanonicalMetadata(url));
+    const profile = await settleWithin(fetchExternal(url), 20_000);
+    if (!profile) return null;
+    if (
+      !profileMatchesCanonical(profile, url, requestedFhirVersion)
+      || !matchesRequestedFhirVersion(profile, requestedFhirVersion)
+    ) {
+      logger.warn('[SDLoader] Ignoring mismatched external profile', profileCanonicalMetadata(url));
+      return null;
+    }
+    logger.info('[SDLoader] Profile fetched via external fallback', profileCanonicalMetadata(url));
+    return cacheDownloadedProfile(url, profile, context);
+  } catch (error: unknown) {
+    logger.debug(
+      '[SDLoader] External-fetch fallback unavailable',
+      validationFailureMetadata(error),
+    );
+    throw error;
+  }
+}
+
+async function settleWithin<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('External profile lookup timed out')), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export type { AutoDownloadSourceContext } from './sd-loader-filesystem.js';
+
+export interface AutoDownloadAttemptResult {
+  profile: StructureDefinition | null;
+  cacheableMiss: boolean;
+}
+
+/** Try configured remote sources and classify the result for miss caching. */
+export async function executeAutoDownload(
+  url: string,
+  context: AutoDownloadSourceContext,
+): Promise<AutoDownloadAttemptResult> {
+  const requestedFhirVersion = context.fhirVersion || 'R4';
+  if (!urlMatchesRequestedFhirVersion(url, requestedFhirVersion)) {
+    logger.info('[SDLoader] Skipping auto-download for FHIR-version-incompatible profile', {
+      ...profileCanonicalMetadata(url),
+      fhirVersion: requestedFhirVersion,
+    });
+    return { profile: null, cacheableMiss: true };
+  }
+
+  const config = normalizeProfileSourcesConfig(context.profileSourcesConfig);
+  logger.info('[SDLoader] Profile not found locally, trying remote sources', profileCanonicalMetadata(url));
+  logger.debug(`[SDLoader] Enabled sources: Simplifier=${config.simplifier}, Registry=${config.packageRegistry}`);
+
+  try {
+    if (config.simplifier) {
+      const externalProfile = await tryExternalProfileSource(url, context, requestedFhirVersion);
+      if (externalProfile) return { profile: externalProfile, cacheableMiss: false };
+    }
+    if (config.packageRegistry) {
+      const packageProfile = await tryPackageRegistrySource(url, context, requestedFhirVersion);
+      if (packageProfile) return { profile: packageProfile, cacheableMiss: false };
+    }
+    return { profile: null, cacheableMiss: true };
+  } catch (error: unknown) {
+    logger.warn(
+      '[SDLoader] Auto-download source unavailable',
+      validationFailureMetadata(error),
+    );
+    return { profile: null, cacheableMiss: false };
+  }
+}
+
+export interface AutoDownloadContext extends AutoDownloadSourceContext {
+  /** Mutable deduplication/miss state owned by one StructureDefinitionLoader. */
+  autoDownloadState?: AutoDownloadState;
+  /** Referenced definitions retain unavailable authority instead of returning an absence. */
+  retainUnavailableFailures?: boolean;
+}
+
+// ============================================================================
+// Request Deduplication and Negative Caching
+// ============================================================================
+
+/** Short per-resolution-policy miss cache; request batches still avoid repeated remote calls. */
+const NOT_FOUND_CACHE_TTL_MS = 30 * 1000;
+
+export class AutoDownloadState {
+  private readonly pendingRequests = new Map<string, Promise<AutoDownloadAttemptResult>>();
+  private readonly notFoundCache = new BoundedLruCache<string, number>(2_000);
+  private cacheRevision = 0;
+
+  get revision(): number {
+    return this.cacheRevision;
+  }
+
+  getPending(key: string): Promise<AutoDownloadAttemptResult> | undefined {
+    return this.pendingRequests.get(key);
+  }
+
+  setPending(key: string, request: Promise<AutoDownloadAttemptResult>): void {
+    this.pendingRequests.set(key, request);
+  }
+
+  deletePending(key: string, request: Promise<AutoDownloadAttemptResult>): void {
+    if (this.pendingRequests.get(key) === request) this.pendingRequests.delete(key);
+  }
+
+  getMiss(key: string): number | undefined {
+    return this.notFoundCache.get(key);
+  }
+
+  setMiss(key: string, timestamp: number): void {
+    this.notFoundCache.set(key, timestamp);
+  }
+
+  deleteMiss(key: string): void {
+    this.notFoundCache.delete(key);
+  }
+
+  clearEntry(url: string): void {
+    this.cacheRevision += 1;
+    for (const key of this.notFoundCache.keys()) {
+      if (key.startsWith(`${url}\n`)) this.notFoundCache.delete(key);
+    }
+    for (const key of this.pendingRequests.keys()) {
+      if (key.startsWith(`${url}\n`)) this.pendingRequests.delete(key);
+    }
+  }
+
+  clear(): void {
+    this.cacheRevision += 1;
+    this.pendingRequests.clear();
+    this.notFoundCache.clear();
+  }
+}
+
+/**
+ * Clear negative cache for a specific URL (for testing or manual refresh)
+ */
+export function clearNotFoundCacheEntry(url: string, state?: AutoDownloadState): void {
+  state?.clearEntry(url);
+}
+
+/**
+ * Clear all caches (for testing)
+ */
+export function clearAllCaches(state?: AutoDownloadState): void {
+  state?.clear();
+}
+
+/**
+ * Attempt to auto-download a package for a profile URL
+ * Implements request deduplication and negative caching to improve performance
+ */
+export async function attemptAutoDownload(
+  url: string,
+  context: AutoDownloadContext
+): Promise<StructureDefinition | null> {
+  const state = context.autoDownloadState ??= new AutoDownloadState();
+  const requestKey = autoDownloadRequestKey(url, context);
+  const requestRevision = state.revision;
+
+  // 1. Check negative cache first - skip profiles we already know don't exist
+  const notFoundTimestamp = state.getMiss(requestKey);
+  if (notFoundTimestamp && Date.now() - notFoundTimestamp < NOT_FOUND_CACHE_TTL_MS) {
+    logger.debug('[SDLoader] Skipping cached not-found profile', profileCanonicalMetadata(url));
+    return null;
+  }
+
+  // 2. Deduplicate in-flight requests - wait for existing request instead of duplicating
+  const pending = state.getPending(requestKey);
+  if (pending) {
+    logger.debug('[SDLoader] Waiting for pending profile request', profileCanonicalMetadata(url));
+    return resolvedAutoDownloadProfile(url, await pending, context);
+  }
+
+  // 3. Execute actual download
+  const promise = executeAutoDownload(url, context);
+  state.setPending(requestKey, promise);
+
+  try {
+    const result = await promise;
+
+    // 4. Cache negative result to avoid repeated lookups
+    if (state.revision === requestRevision) {
+      if (result.profile === null && result.cacheableMiss) {
+        state.setMiss(requestKey, Date.now());
+      } else {
+        state.deleteMiss(requestKey);
+      }
+    }
+
+    return resolvedAutoDownloadProfile(url, result, context);
+  } finally {
+    state.deletePending(requestKey, promise);
+  }
+}
+
+function resolvedAutoDownloadProfile(
+  url: string, result: AutoDownloadAttemptResult, context: AutoDownloadContext,
+): StructureDefinition | null {
+  if (context.retainUnavailableFailures && result.profile === null && !result.cacheableMiss) {
+    throw new ProfileReferenceUnavailableError({ canonical: url, cause: 'auto-download-source-unavailable' });
+  }
+  return result.profile;
+}
+
+function autoDownloadRequestKey(
+  url: string,
+  context: AutoDownloadContext,
+): string {
+  const config = normalizeProfileSourcesConfig(context.profileSourcesConfig);
+  const policy = {
+    fhirVersion: context.fhirVersion ?? 'R4',
+    simplifier: config.simplifier,
+    packageRegistry: config.packageRegistry,
+    profileSourceRevision: getProfileSourceRevision(),
+    allowedPackages: [...context.allowedPackages].sort(),
+    packageSources: [...context.packageSources].sort(),
+    packageVersionPins: Object.entries(context.packageVersionPins ?? {})
+      .sort(([left], [right]) => left.localeCompare(right)),
+    selectedCorePackageId: context.selectedCorePackageId,
+  };
+  return `${url}\n${JSON.stringify(policy)}`;
+}
+
+/**
+ * Check if a profile URL is public (eligible for auto-download)
+ * 
+ * Returns true for any https:// URL - these can be fetched via Simplifier or direct HTTP.
+ * Returns false for internal/urn:uuid: style URLs.
+ */
+export function isPublicProfile(url: string): boolean {
+  return isPublicProfileUrl(url);
+}
+
+/**
+ * Look up a profile in the embedder-provided ProfileSource.
+ * @param url - Profile canonical URL
+ * @param fhirVersion - FHIR version to filter by (prevents R5 defs being returned for R4 validation)
+ */
+export async function checkDatabaseCache(
+  url: string,
+  fhirVersion: 'R4' | 'R5' | 'R6' = 'R4',
+  context?: ProfileSourceContext,
+): Promise<StructureDefinition | null> {
+  const source = getProfileSource();
+  if (!source.findByUrl) {
+    return null;
+  }
+
+  logger.debug('[SDLoader] Checking ProfileSource', {
+    ...profileCanonicalMetadata(url),
+    fhirVersion,
+  });
+  try {
+    const sd = await source.findByUrl(url, fhirVersion, context);
+    if (sd) {
+      if (!profileMatchesCanonical(sd, url, fhirVersion)) {
+        logger.debug('[SDLoader] ProfileSource result has mismatched canonical', profileCanonicalMetadata(url));
+        return null;
+      }
+      logger.debug('[SDLoader] Found in ProfileSource', profileCanonicalMetadata(url));
+      return sd;
+    }
+
+    logger.debug(`[SDLoader] Not found in ProfileSource`);
+    return null;
+  } catch (error: unknown) {
+    logger.debug(
+      '[SDLoader] ProfileSource lookup failed',
+      validationFailureMetadata(error),
+    );
+    // Don't negative-cache errors — might be transient.
+    return null;
+  }
+}
+
+type FhirVersion = 'R4' | 'R5' | 'R6';
+
+export function isTenantScopedProfileRequest(
+  profileUrl: string,
+  context: ProfileSourceContext | undefined,
+): context is ProfileSourceContext & { organizationId: number } {
+  return context?.organizationId !== undefined
+    && !profileUrl.split('|')[0].startsWith('http://hl7.org/fhir/StructureDefinition/');
+}
+
+/** A host result must fulfill both the original request and its effective pin. */
+export function resolvedProfileMatchesRequest(
+  profile: StructureDefinition,
+  originalUrl: string,
+  fhirVersion: FhirVersion,
+  effectiveUrl: string = originalUrl,
+): boolean {
+  return profileMatchesCanonical(profile, originalUrl, fhirVersion)
+    && profileMatchesCanonical(profile, effectiveUrl, fhirVersion);
+}
+
+/**
+ * Resolve a canonical-exact tenant profile through the host-provided source.
+ * Callers retain their existing FHIR-release and failure-handling policies.
+ */
+export async function resolveTenantProfileFromSource(
+  profileUrl: string,
+  fhirVersion: FhirVersion,
+  context: ProfileSourceContext,
+  settings?: ValidationSettings,
+): Promise<StructureDefinition | null> {
+  if (!isTenantScopedProfileRequest(profileUrl, context)) return null;
+
+  const source = getProfileSource();
+  if (!source.resolveProfile) return null;
+
+  const [canonicalUrl, explicitVersion] = profileUrl.split('|');
+  const profile = await source.resolveProfile(
+    canonicalUrl,
+    explicitVersion || undefined,
+    settings,
+    { ...context, fhirVersion },
+  );
+  return profile && resolvedProfileMatchesRequest(profile, profileUrl, fhirVersion)
+    ? profile
+    : null;
+}
+
+export interface MissingProfileCacheContext {
+  missingProfileCache?: BoundedLruCache<string, number>;
+  profileSourceContext?: ProfileSourceContext;
+  autoDownload: boolean;
+  bypassScopedLookup?: boolean;
+  retainUnavailableFailures?: boolean;
+  refreshHostProfile?: boolean;
+  canCache?(): boolean;
+}
+
+const MISSING_PROFILE_NEGATIVE_CACHE_TTL_MS = 30_000;
+
+function allowsMissingProfileCache(ctx: MissingProfileCacheContext): boolean {
+  return Boolean(
+    ctx.missingProfileCache
+    && (ctx.canCache?.() ?? true)
+    && !ctx.refreshHostProfile,
+  );
+}
+
+function missingProfileCacheKey(ctx: MissingProfileCacheContext, cacheKey: string): string {
+  const scope = ctx.profileSourceContext;
+  return `${cacheKey}|org:${scope?.organizationId ?? ''}|srv:${scope?.serverId ?? ''}|snap:${scope?.terminologySnapshotSha256 ?? ''}|auto:${ctx.autoDownload ? 1 : 0}|bypass:${ctx.bypassScopedLookup ? 1 : 0}|retain:${ctx.retainUnavailableFailures ? 1 : 0}`;
+}
+
+export function isRecentlyMissingProfile(ctx: MissingProfileCacheContext, cacheKey: string): boolean {
+  if (!allowsMissingProfileCache(ctx)) return false;
+  const key = missingProfileCacheKey(ctx, cacheKey);
+  const recordedAt = ctx.missingProfileCache!.get(key);
+  if (recordedAt === undefined) return false;
+  if (Date.now() - recordedAt <= MISSING_PROFILE_NEGATIVE_CACHE_TTL_MS) return true;
+  ctx.missingProfileCache!.delete(key);
+  return false;
+}
+
+export function recordMissingProfile(ctx: MissingProfileCacheContext, cacheKey: string): void {
+  if (!allowsMissingProfileCache(ctx)) return;
+  ctx.missingProfileCache!.set(missingProfileCacheKey(ctx, cacheKey), Date.now());
+}
+
+export function clearMissingProfile(ctx: MissingProfileCacheContext, cacheKey: string): void {
+  ctx.missingProfileCache?.delete(missingProfileCacheKey(ctx, cacheKey));
+}
+
+/**
+ * A profile an installed package ships only among its examples (CPG's
+ * `chf-egfr`, which its example observations declare), for a canonical no
+ * package root declares. Candidates must fulfill the requested identity.
+ */
+export async function loadExampleFolderProfile(
+  url: string,
+  packageSources: readonly string[],
+  fhirVersion: FhirVersionFamily,
+): Promise<StructureDefinition | null> {
+  const request = parseProfileCanonical(url);
+  if (!request) return null;
+  const targetUrl = request.canonical;
+  let best: IndexedProfile | null = null;
+  for (const declaration of await exampleFolderDeclarations(packageSources, 'StructureDefinition', targetUrl)) {
+    const sd = await readExampleFolderResource<StructureDefinition>(declaration.file);
+    if (!sd || !profileMatchesCanonical(sd, url, fhirVersion)) continue;
+    best = selectBetterUnversionedProfile(best, { sd, sourceName: declaration.file });
+  }
+  return best?.sd ?? null;
+}
 
 export interface LoadProfileContext {
   availableProfiles: Set<string>;

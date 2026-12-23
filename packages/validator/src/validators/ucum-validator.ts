@@ -1,24 +1,7 @@
-/**
- * UCUM Validator
- * --------------
- *
- * Uses a generated, isolated UCUM 2.2 syntax authority to validate Unified Code for
- * Units of Measure (UCUM) expressions that appear in FHIR `Quantity`
- * (and its specialisations: `SimpleQuantity`, `Age`, `Duration`,
- * `Distance`, `Count`, `Money`, …) `code` fields when the `system`
- * is `http://unitsofmeasure.org`.
- *
- * The backend builds its official unit tables on first use, so resources
- * without UCUM codes do not pay that initialization cost.
- *
- * Quantities require their own syntax check: the Coding/CodeableConcept
- * validation path does not visit Quantity.code.
- */
-
 import ucum22 from '../../vendor/ucum22.cjs';
-import { logger } from '../logger.js';
 import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
-import { validationFailureMetadata } from '../utils/validation-execution-failure.js';
+import { logger } from '../logger.js';
+import { validationFailureMetadata } from '../utils/sensitive-logging-metadata.js';
 
 export const UCUM_SYSTEM_URL = 'http://unitsofmeasure.org';
 

@@ -1,13 +1,20 @@
-import { createValidationIssue } from '../issues/index.js';
 import type { ValidationIssue } from '@records-fhir/validation-types';
-import {
-  childMatchesBundleEntrySliceCandidate,
-  getBundleEntrySliceDefinitions,
-} from './bundle-entry-slice-definitions.js';
-import type { BundleDocumentContextChildResult } from './bundle-document-context-types.js';
+import { childMatchesBundleEntrySliceCandidate, getBundleEntrySliceDefinitions } from './bundle-entry-slice-definitions.js';
+import { causalDependency } from './multi-aspect-target-profile-conformance.js';
 import type { StructureDefinition } from './structure-definition-types.js';
-import { isIncompleteConformanceIssue } from '../issues/profile-completeness-issues.js';
-import { causalDependency } from './issue-causal-evidence.js';
+import { createValidationIssue } from '../issues/index.js';
+import { isIncompleteConformanceIssue } from '../issues/issue-factory.js';
+
+export interface BundleDocumentContextChildResult {
+  index: number;
+  entryResource: Record<string, unknown>;
+  resourceType: string;
+  issues: ValidationIssue[];
+  structureDef?: StructureDefinition;
+  validatedProfile?: string;
+  targetProfileIssues?: Record<string, ValidationIssue[]>;
+  targetProfileCauseIssues?: Record<string, ValidationIssue[]>;
+}
 
 export function buildBundleEntrySliceConformanceIssues(
   bundle: Record<string, unknown>,
