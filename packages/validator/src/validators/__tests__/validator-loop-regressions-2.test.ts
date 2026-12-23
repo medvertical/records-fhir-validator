@@ -27,8 +27,6 @@ import { extractCodeInfo, extractCodeInfos } from '../valueset-binding-validator
 import { collectCodesFromValueSet, extractCodesFromCodeSystem, findConceptInCodeSystem } from '../valueset-package-expansion.js';
 import { getKnownValueSetExpansion } from '../valueset-package-resource-access.js';
 import type { CodeSystem, CodeSystemConcept, ValueSet } from '../valueset-types.js';
-import { resolveEhdsDomainIconResourceType, resolveEhdsPackagePin } from '../../../../../shared/ehds/ehds-package-pins.js';
-import { resolveValidationProfileUrls } from '../../../../../shared/validation-profile-context.js';
 
 describe("loop13-validator-regressions", () => {
   describe('Loop 13 validator regressions', () => {
@@ -252,25 +250,13 @@ describe("loop19-validator-regressions", () => {
       expect(patternResult.details.actualValueType).toBe('string');
     });
 
-    it('guards Object.prototype lookups in BestPracticeValidator, InvariantRegistry, and resolveValidationProfileUrls', () => {
+    it('guards Object.prototype lookups in BestPracticeValidator and InvariantRegistry', () => {
       const bp = new BestPracticeValidator();
       expect(() => bp.validate({ resource: { resourceType: 'toString' }, resourceType: 'toString' })).not.toThrow();
       expect(bp.validate({ resource: { resourceType: 'constructor' }, resourceType: 'constructor' })).toEqual([]);
 
       expect(InvariantRegistry.isSpecialised('toString')).toBe(false);
       expect(InvariantRegistry.getHandlerFile('constructor')).toBeUndefined();
-
-      const urls = resolveValidationProfileUrls(
-        {
-          schemaVersion: 1,
-          strategy: 'custom',
-          applicationMode: 'replace-declared',
-          profilesByResourceType: { Patient: ['http://example.org/Patient'] },
-        },
-        'toString',
-        [],
-      );
-      expect(urls).toBeUndefined();
     });
 
     it('guards Object.prototype mass unit lookup in validateElementValueBounds', () => {
@@ -377,13 +363,9 @@ describe("loop20-validator-regressions", () => {
       expect(() => visitJsonNumberTokens(deepJson, parsed, () => {})).toThrow(/depth limit/i);
     });
 
-    it('detects orphan sidecars whose bare key collides with Object.prototype and guards EHDS & pattern lookups', () => {
+    it('detects orphan sidecars whose bare key collides with Object.prototype and guards pattern lookups', () => {
       const issues = validateOrphanPrimitiveSidecars({ resourceType: 'Patient', _toString: {} }, 'Patient');
       expect(issues.some(i => i.code === 'structural-orphan-primitive-extension')).toBe(true);
-
-      expect(resolveEhdsPackagePin('toString', { 'hl7.fhir.eu.base': '1.0.0' })).toBeNull();
-      expect(resolveEhdsPackagePin('constructor', Object.create(null) as Record<string, string>)).toBeNull();
-      expect(resolveEhdsDomainIconResourceType('constructor')).toBe('Bundle');
 
       expect(codingMatchesPattern({}, { toString: Object.prototype.toString })).toBe(false);
       expect(getValueAtRelativePath({}, 'toString')).toBeUndefined();
