@@ -38,6 +38,8 @@ GitHub Action, or Node.js SDK. The SDK also supports authentication and multiple
 
 - **Documentation, benchmarks & coverage:** [medvertical.com/validator](https://medvertical.com/validator) · [FHIR validators compared](https://medvertical.com/compare/fhir-validators)
 - **Free online FHIR validator (browser UI, zero account, no PHI stored):** [validator.records.medvertical.com](https://validator.records.medvertical.com)
+- **Free browser-local FHIR utilities (zero uploads):** [FHIR XML ⇄ JSON Converter](https://validator.records.medvertical.com/xml-to-json) · [FHIRPath Tester & Playground (R4/R5)](https://validator.records.medvertical.com/fhirpath) · [FHIR JSON & Bundle Viewer](https://validator.records.medvertical.com/viewer)
+- **Public FHIR test servers & guides:** [21 Public FHIR Test Servers](https://medvertical.com/fhir-test-servers) · [SQL-on-FHIR v2 Guide](https://medvertical.com/sql-on-fhir) · [HL7 FHIR Data Quality Guide](https://medvertical.com/fhir-data-quality)
 - **Free stateless HTTP `$validate` API (synthetic payloads, zero persistence):** `POST https://validator.records.medvertical.com/api/public-validator/fhir/$validate?fhirVersion=R4` ([OpenAPI 3.1](https://validator.records.medvertical.com/openapi.json) · [IG catalog](https://validator.records.medvertical.com/api/public-validator/catalog))
 - **TypeScript embedding guide:** [medvertical.com/developers/validator](https://medvertical.com/developers/validator)
 - **CLI & CI/CD quality gates (`@records-fhir/cli`):** [medvertical.com/developers/cli](https://medvertical.com/developers/cli)
