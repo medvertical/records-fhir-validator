@@ -1,4 +1,14 @@
 
+<p>
+  <a href="https://validator.records.medvertical.com">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/medvertical/records-fhir-validator/main/assets/records-signet-dark.svg" />
+      <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/medvertical/records-fhir-validator/main/assets/records-signet-light.svg" />
+      <img src="https://raw.githubusercontent.com/medvertical/records-fhir-validator/main/assets/records-signet-light.svg" alt="Records FHIR Validator" width="44" height="44" />
+    </picture>
+  </a>
+</p>
+
 # Records FHIR Validator
 
 Pure TypeScript FHIR validator for CI pipelines, GitHub Actions, and
@@ -18,11 +28,17 @@ GitHub Action, or Node.js SDK. The SDK also supports authentication and multiple
 [![R4 acceptance](https://img.shields.io/badge/R4%20acceptance-530%2F530-brightgreen)](#current-candidate-release-acceptance)
 [![MII clean](https://img.shields.io/badge/MII%20clean-441%2F441-brightgreen)](#current-candidate-release-acceptance)
 
+<p>
+  <a href="https://validator.records.medvertical.com">
+    <img src="https://raw.githubusercontent.com/medvertical/records-fhir-validator/main/assets/validator-preview.png" alt="Records FHIR Validator live in the browser at validator.records.medvertical.com showing synthetic FHIR Patient JSON and structured validation findings" width="840" />
+  </a>
+</p>
+
 ## Documentation, Online Validator & Related Tools
 
-- **Documentation, benchmarks & coverage:** [medvertical.com/validator](https://medvertical.com/validator)
+- **Documentation, benchmarks & coverage:** [medvertical.com/validator](https://medvertical.com/validator) · [FHIR validators compared](https://medvertical.com/compare/fhir-validators)
 - **Free online FHIR validator (browser UI, zero account, no PHI stored):** [validator.records.medvertical.com](https://validator.records.medvertical.com)
-- **Free stateless HTTP `$validate` API (synthetic payloads, zero persistence):** `POST https://validator.records.medvertical.com/api/public-validator/fhir/$validate?fhirVersion=R4` ([IG catalog](https://validator.records.medvertical.com/api/public-validator/catalog))
+- **Free stateless HTTP `$validate` API (synthetic payloads, zero persistence):** `POST https://validator.records.medvertical.com/api/public-validator/fhir/$validate?fhirVersion=R4` ([OpenAPI 3.1](https://validator.records.medvertical.com/openapi.json) · [IG catalog](https://validator.records.medvertical.com/api/public-validator/catalog))
 - **TypeScript embedding guide:** [medvertical.com/developers/validator](https://medvertical.com/developers/validator)
 - **CLI & CI/CD quality gates (`@records-fhir/cli`):** [medvertical.com/developers/cli](https://medvertical.com/developers/cli)
 - **Continuous FHIR server monitoring, DQA & EHDS/CMS audit evidence:** [MedVertical Records](https://medvertical.com/records) ([EHDS](https://medvertical.com/ehds) · [Germany ISiK/MII](https://medvertical.com/germany) · [CMS-0057-F](https://medvertical.com/cms-readiness))
