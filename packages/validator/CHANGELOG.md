@@ -10,6 +10,11 @@ ship together; package-only changes are noted under each release.
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-28
+
+### Fixed
+- **CLI executable shebang (`dist/cli.js`)**: Restore `#!/usr/bin/env node` on line 1 of `packages/validator/src/cli.ts` so `npx @records-fhir/validator` and `npx -p @records-fhir/validator@0.17.1 records-fhir-validator` execute via Node.js rather than `/bin/sh` on macOS and Linux, and enforce direct `.bin/records-fhir-validator` execution in `oss:smoke-validator`.
+
 ## [0.17.0] - 2026-12-28
 
 Ships alongside `@records-fhir/validation-types@0.6.2`.

@@ -1,5 +1,5 @@
 import { mkdir, writeFile, mkdtemp, readFile, rm } from 'node:fs/promises';
-import { join, basename } from 'node:path';
+import { join, basename, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
@@ -401,15 +401,41 @@ if (outcome.resourceType !== 'OperationOutcome' || outcome.issue.length === 0) {
   );
   await writeFile(join(packageDir, 'fixtures', 'notes.txt'), 'not fhir json\n');
 
+  const cliDistPath = join(packageDir, 'node_modules/@records-fhir/validator/dist/cli.js');
+  const cliSource = await readFile(cliDistPath, 'utf8');
+  if (!cliSource.startsWith('#!/usr/bin/env node\n')) {
+    throw new Error('Expected packaged dist/cli.js to start with a #!/usr/bin/env node shebang');
+  }
+
   const cliHome = join(packageDir, 'home');
   const cliPackageCache = join(packageDir, 'fhir-package-cache');
   await mkdir(cliHome, { recursive: true });
   await writeMinimalR4CorePackage(cliPackageCache);
 
+  const cliEnv = {
+    HOME: cliHome,
+    FHIR_PACKAGE_CACHE_PATH: cliPackageCache,
+    RECORDS_BUNDLED_PROFILES_PATH: cliPackageCache,
+  };
+
+  if (process.platform !== 'win32') {
+    const cliBinPath = join(packageDir, 'node_modules/.bin/records-fhir-validator');
+    const { stdout: binHelpStdout } = await run(cliBinPath, ['--help'], {
+      cwd: packageDir,
+      env: {
+        ...cliEnv,
+        PATH: `${dirname(consumerNode)}:${process.env.PATH ?? ''}`,
+      },
+    });
+    if (!binHelpStdout.includes('records-fhir-validator')) {
+      throw new Error(`Unexpected direct bin --help output: ${binHelpStdout.slice(0, 200)}`);
+    }
+  }
+
   await run(
     consumerNode,
     [
-      join(packageDir, 'node_modules/@records-fhir/validator/dist/cli.js'),
+      cliDistPath,
       'fixtures',
       '--include',
       'fixtures/**/*.json',
@@ -423,11 +449,7 @@ if (outcome.resourceType !== 'OperationOutcome' || outcome.issue.length === 0) {
     ],
     {
       cwd: packageDir,
-      env: {
-        HOME: cliHome,
-        FHIR_PACKAGE_CACHE_PATH: cliPackageCache,
-        RECORDS_BUNDLED_PROFILES_PATH: cliPackageCache,
-      },
+      env: cliEnv,
     },
   );
 

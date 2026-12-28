@@ -76,7 +76,7 @@ certification tooling or act as an authoritative arbiter.
 Or install locally in your project:
 
 ```sh
-npm install @records-fhir/validator@0.17.0 @records-fhir/validation-types@0.6.2
+npm install @records-fhir/validator@0.17.1 @records-fhir/validation-types@0.6.2
 npx --no-install records-fhir-validator ./fixtures --fail-on=warning
 ```
 
@@ -533,7 +533,7 @@ FHIR resource object per non-empty line.
       ]
     }
   ],
-  "validatorVersion": "0.17.0",
+  "validatorVersion": "0.17.1",
   "resolvedPackages": []
 }
 ```
