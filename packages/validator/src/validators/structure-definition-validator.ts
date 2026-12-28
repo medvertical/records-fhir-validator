@@ -60,14 +60,25 @@ export class StructureDefinitionValidator {
         && looksLikeStructureDefinitionCanonical(sd.baseDefinition)
         && sd.url !== sd.baseDefinition
       ) {
-        // Derived extension overrides fixedUri from parent
+        // Derived extension overrides fixedUri from parent: emit both the
+        // profile-level consistency business-rule and the element fixed-value error.
+        issues.push(createValidationIssue({
+          code: 'business-rule-sd-extension-fixed-url-inconsistent',
+          path: 'StructureDefinition',
+          resourceType: 'StructureDefinition',
+          customMessage:
+            `The fixed value at Extension.url (${elem.fixedUri}) is not consistent with ` +
+            `the fixed value inherited from the base profile (${sd.baseDefinition}), ` +
+            `so instances that meet this profile would not meet the base profile`,
+          severityOverride: 'error',
+        }));
         issues.push(createValidationIssue({
           code: 'sd-extension-fixed-url-override',
           path: 'Extension.url',
           resourceType: 'StructureDefinition',
           customMessage:
             `Value is '${elem.fixedUri}' but is fixed to '${sd.baseDefinition}' ` +
-            `in the profile , because the value must match the fixed value`,
+            `in the profile , because the value must match the fixed value define in '${sd.baseDefinition}'`,
           severityOverride: 'error',
         }));
       }
@@ -141,6 +152,16 @@ export class StructureDefinitionValidator {
         path: 'StructureDefinition.differential',
         resourceType: 'StructureDefinition',
         customMessage: `Constraint failed: sdf-20: 'No slicing on the root element'`,
+        severityOverride: 'error',
+        ruleId: 'sdf-20',
+      }),
+      createValidationIssue({
+        code: 'sd-snapshot-error-root-slicing',
+        path: 'StructureDefinition',
+        resourceType: 'StructureDefinition',
+        customMessage:
+          `Error generating Snapshot: Error: The profile has slicing at the root ('${sd.type}'), ` +
+          `which is illegal (this usually arises from a problem in the differential)`,
         severityOverride: 'error',
       }),
       createValidationIssue({

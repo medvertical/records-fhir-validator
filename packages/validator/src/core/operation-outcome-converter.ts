@@ -182,6 +182,8 @@ export function issueToOperationOutcomeIssue(
   // Java reports dom-3 as an invalid contained-resource relationship rather
   // than as the generic invariant category used for most FHIRPath failures.
   const hl7Code = constraintKey === 'dom-3'
+    || issue.ruleId === 'dom-3'
+    || issue.code === 'constraint-violation-dom-3'
     ? 'invalid'
     : mapToHl7IssueType(issue.code);
 

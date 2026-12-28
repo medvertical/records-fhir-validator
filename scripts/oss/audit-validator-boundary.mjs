@@ -47,6 +47,37 @@ export function inspectRootPackagePolicy(rootPackage) {
 
   return violations;
 }
+
+const mcpAllowedSdkSpecifiers = [
+  /^@modelcontextprotocol\/server(?:\/[A-Za-z0-9._-]+)*$/,
+  /^@modelcontextprotocol\/client(?:\/[A-Za-z0-9._-]+)*$/,
+];
+
+const mcpForbiddenExtraSpecifiers = [
+  /^@shared(?:\/|$)/,
+  /^@records-fhir\/validator\/internal(?:\/|$)/,
+  /^@records-fhir\/validator\/fhir-schema(?:\/|$)/,
+];
+
+export function isForbiddenMcpServerSpecifier(specifier) {
+  if (mcpAllowedSdkSpecifiers.some((pattern) => pattern.test(specifier))) return false;
+  if (isForbiddenSpecifier(specifier)) return true;
+  return mcpForbiddenExtraSpecifiers.some((pattern) => pattern.test(specifier));
+}
+
+export function inspectMcpServerManifestPolicy(mcpPackage) {
+  const violations = [];
+  if (mcpPackage?.license !== 'Apache-2.0') {
+    violations.push('packages/mcp-server/package.json must retain Apache-2.0 license');
+  }
+  const deps = { ...(mcpPackage?.dependencies ?? {}), ...(mcpPackage?.peerDependencies ?? {}) };
+  for (const pkg of Object.keys(deps)) {
+    if (forbiddenPackages.has(pkg)) {
+      violations.push(`forbidden server dependency in packages/mcp-server/package.json: ${pkg}`);
+    }
+  }
+  return violations;
+}
 // --- audit-validator-boundary.mjs ---
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
@@ -55,6 +86,7 @@ const packageRoots = [
   'packages/validator/src',
   'packages/validation-types/src',
   'packages/bundled-profiles',
+  'packages/mcp-server/src',
 ];
 
 const forbiddenSpecifiers = [
@@ -200,12 +232,24 @@ const violations = [];
 
 for (const file of files) {
   const source = await readFile(join(repoRoot, file), 'utf8');
+  const isMcpServerFile = file === 'packages/mcp-server/src' || file.startsWith('packages/mcp-server/src/');
   for (const specifier of collectModuleSpecifiers(source)) {
-    if (isForbiddenSpecifier(specifier)) {
+    if (isMcpServerFile ? isForbiddenMcpServerSpecifier(specifier) : isForbiddenSpecifier(specifier)) {
       violations.push({ file, specifier });
     } else if (escapesPackageRoot(file, specifier) && !await isPinnedValidatorRuntimeImport(repoRoot, file, specifier)) {
       violations.push({ file, specifier: `${specifier} (escapes package root)` });
     }
+  }
+}
+
+const mcpServerManifestPath = join(repoRoot, 'packages/mcp-server/package.json');
+if (existsSync(mcpServerManifestPath)) {
+  const mcpServerPackage = JSON.parse(await readFile(mcpServerManifestPath, 'utf8'));
+  for (const policyViolation of inspectMcpServerManifestPolicy(mcpServerPackage)) {
+    violations.push({
+      file: 'packages/mcp-server/package.json',
+      specifier: policyViolation,
+    });
   }
 }
 

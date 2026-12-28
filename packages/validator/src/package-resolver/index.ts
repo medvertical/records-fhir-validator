@@ -7,6 +7,15 @@ export {
   type CollectorOptions,
   type CollectorResult,
 } from './canonical-pinner.js';
+export {
+  MAX_PACKAGE_CLOSURE_SIZE,
+  resolveTransitivePackageClosure,
+  writePackageClosureLockfile,
+  type PackageClosureLockfile,
+  type PackageDependencyClosureOptions,
+  type PackageDependencyClosureResult,
+  type ResolvedPackageClosureEntry,
+} from './package-closure-lock.js';
 export type {
   PinnedCanonical,
   CanonicalCandidate,

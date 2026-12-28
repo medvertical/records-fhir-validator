@@ -561,7 +561,11 @@ export async function loadProfile(
     const corePinVersion = ctx.packageVersionPins[corePackage];
     const hasExplicitExternal = ctx.externalProfileCacheKeys?.has(cacheKey) === true;
     if (corePinVersion && !hasExplicitExternal && lookupUrl.startsWith('http://hl7.org/fhir/StructureDefinition/')) {
-      const corePinCacheKey = `${cacheKey}:core-pin:${corePackage}#${corePinVersion}`;
+      const extensionsPackage = `hl7.fhir.uv.extensions.${fhirVersion.toLowerCase()}`;
+      const extensionsPinVersion = ctx.packageVersionPins[extensionsPackage];
+      const corePinCacheKey = extensionsPinVersion
+        ? `${cacheKey}:core-pin:${corePackage}#${corePinVersion}:${extensionsPackage}#${extensionsPinVersion}`
+        : `${cacheKey}:core-pin:${corePackage}#${corePinVersion}`;
       const usePinnedMemCache = policyAllowsCaching(ctx) && isPackageCatalogPreparationActive();
       const cachedPinned = usePinnedMemCache ? ctx.cache.get(corePinCacheKey) : undefined;
       if (cachedPinned && matchesRequest(cachedPinned)

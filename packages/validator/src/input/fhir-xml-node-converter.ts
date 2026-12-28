@@ -307,7 +307,7 @@ function convertNode(
     // thing twice. `rootResource` covers the resource element itself, which
     // has no parent to have been resolved from.
     const known = rootResource || declaredType !== undefined;
-    collectSerialisationDiagnostics(node, path, declaredType ?? cursor?.type, collectInto, known);
+    collectSerialisationDiagnostics(node, path, declaredType ?? cursor?.type, collectInto, known, rootResource);
   }
   if (node.uri === XHTML_XML_NAMESPACE && node.local === 'div') {
     return { value: serializeXml(node) };
@@ -335,8 +335,9 @@ function convertNode(
       ? { table: cursor.table, type: 'Element', path: '' }
       : undefined;
     for (const child of node.children) {
-      const resolved = resolveChild(elementCursor, child.local);
-      if (elementCursor && !resolved) {
+      // In FHIR XML, Element.id is serialized as an attribute (@id), never a child element.
+      const resolved = child.local === 'id' ? undefined : resolveChild(elementCursor, child.local);
+      if ((elementCursor || child.local === 'id') && !resolved) {
         collectInto?.push({
           code: 'xml-element-undefined',
           path,
@@ -397,8 +398,12 @@ function convertComplexElement(
 ): ConvertedNode {
   const output: Record<string, unknown> = {};
   if (rootResource) output.resourceType = node.local;
-  if (id) output.id = id;
-  if (url) output.url = url;
+  // Resource.id is a child element (<id value="..."/>), not an XML attribute on a known Resource root.
+  if (id && !(rootResource && cursor !== undefined)) output.id = id;
+  // Only Extension.url is serialized as an XML attribute (@url).
+  const isExtension = cursor?.type === 'Extension'
+    || (cursor === undefined && (node.local === 'extension' || node.local === 'modifierExtension'));
+  if (url && isExtension) output.url = url;
   const orderTracker = createXmlChildOrderTracker();
   for (const child of node.children) {
     const resolved = resolveChild(cursor, child.local);
@@ -606,6 +611,9 @@ export function parseFhirXml(
 
   parser.on('doctype', () => {
     throw new Error('FHIR XML DTD declarations are not allowed');
+  });
+  parser.on('processinginstruction', () => {
+    throw new Error('FHIR XML processing instructions are not allowed');
   });
   parser.on('error', () => {
     // SaxesParser error messages can quote raw XML text/attributes; report position only.

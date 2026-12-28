@@ -1,6 +1,6 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/index.js';
-import { validateQuestionnaireAnswerTypes } from './questionnaire-answer-validator.js';
+import { validateQuestionnaireAnswerTypes, type ContainedQuestionnaireValueSet } from './questionnaire-answer-validator.js';
 import { buildQuestionnaireAnswerMap, buildScopedQuestionnaireAnswerMap, flattenQuestionnaireScopeChain, isQuestionnaireItemEnabled, validateScopedGroupRequiredItems } from './questionnaire-enable-when.js';
 import { visitQuestionnaireResponseItems } from './questionnaire-quantity-answer.js';
 import { normalizeQuestionnaireItem } from './questionnaire-sdc-expressions.js';
@@ -50,6 +50,7 @@ export function validateQuestionnaireResponseItems(
   basePath: string,
   cache: ValueSetCache,
   rootAnswerMap?: Map<string, QuestionnaireResponseAnswer[]>,
+  containedValueSets?: ReadonlyMap<string, ContainedQuestionnaireValueSet>,
 ): ValidationIssue[] {
   const effectiveRootMap = rootAnswerMap ?? (() => {
     const map = new Map<string, QuestionnaireResponseAnswer[]>();
@@ -73,7 +74,9 @@ export function validateQuestionnaireResponseItems(
       return false;
     }
 
-    if (question.type === 'display' && item.answer && item.answer.length > 0) {
+    const questionType: string = question.type;
+
+    if (questionType === 'display' && item.answer && item.answer.length > 0) {
       issues.push(createValidationIssue({
         code: 'structure',
         path,
@@ -84,7 +87,17 @@ export function validateQuestionnaireResponseItems(
       return false;
     }
 
-    if (question.type === 'group' && item.answer && item.answer.length > 0) {
+    if (questionType === 'question' && item.answer && item.answer.length > 0) {
+      issues.push(createValidationIssue({
+        code: 'structure',
+        path,
+        resourceType: 'QuestionnaireResponse',
+        customMessage: 'Items of type question should not have answers',
+        severityOverride: 'error',
+      }));
+    }
+
+    if (questionType === 'group' && item.answer && item.answer.length > 0) {
       issues.push(createValidationIssue({
         code: 'structure',
         path,
@@ -141,12 +154,13 @@ export function validateQuestionnaireResponseItems(
       }));
     }
 
-    if (Array.isArray(item.answer)) {
+    if (Array.isArray(item.answer) && questionType !== 'group' && questionType !== 'question') {
       issues.push(...validateQuestionnaireAnswerTypes(
         item.answer,
         question,
         `${path}.answer`,
         cache,
+        containedValueSets,
       ));
     }
   });

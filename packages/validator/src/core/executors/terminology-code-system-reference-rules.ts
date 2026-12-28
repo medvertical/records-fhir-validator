@@ -7,11 +7,12 @@ import { hasMissingRequestedCodeSystemVersion, isAbsoluteCodeSystemUri, isUndefi
 import { getProfileSource, getProfileSourceRevision, type ProfileSourceContext } from '../../persistence/index.js';
 import { createTerminologyIssue } from '../../terminology/terminology-provider.js';
 import { isVerifiedCodeSystemResult } from '../../validators/code-system-validation-evidence.js';
+import { canonicalsForCodeSystemOid } from '../../validators/hl7-registrar-packages.js';
 import { isAssertableCodeSystem } from '../../validators/terminology-api-client.js';
 import { getDefaultUcumCodeValidator, type UcumCodeValidator } from '../../validators/ucum-validator.js';
 import { ValueSetCache } from '../../validators/valueset-cache.js';
 import { ValueSetPackageLoader } from '../../validators/valueset-package-loader.js';
-import type { CodeSystem } from '../../validators/valueset-types.js';
+import { isExternalCodeSystem, type CodeSystem } from '../../validators/valueset-types.js';
 
 export function buildCodeSystemUrlDetails(systemUrl: string): Record<string, unknown> {
   const oidPattern = /^\d+(?:\.\d+)+$/;
@@ -50,7 +51,18 @@ const KNOWN_CODE_SYSTEM_URL_PATTERNS: readonly RegExp[] = [
   /^urn:uuid:/,
   /^http:\/\/hl7\.org\/fhir\/sid\/icd/,
   /^https?:\/\/id\.who\.int\/icd\//,
-  /^http:\/\/www\.cms\.gov\/Medicare\/Coding\/ICD10\/?$/,
+  /^https?:\/\/www\.cms\.gov\/Medicare\//,
+  /^https?:\/\/nahdo\.org\/sopt\/?$/,
+  /^https?:\/\/www\.cdc\.gov\/nhsn\//,
+  /^https?:\/\/www\.ada\.org\/cdt\/?$/,
+  /^https?:\/\/cancerstaging\.org\/?$/,
+  /^https?:\/\/ncicb\.nci\.nih\.gov\/xml\/owl\/EVS\/Thesaurus\.owl\/?$/,
+  /^https?:\/\/www\.genenames\.org\/?$/,
+  /^https?:\/\/www\.ncbi\.nlm\.nih\.gov\/(?:clinvar|gtr|refseq|nuccore|snp)\b/,
+  /^https?:\/\/www\.sequenceontology\.org\/?$/,
+  /^https?:\/\/www\.usps\.com\/?$/,
+  /^https?:\/\/cts\.nlm\.nih\.gov\/fhir\/cs\//,
+  /^https?:\/\/phinvads\.cdc\.gov\//,
   /^http:\/\/www\.whocc\.no\/atc/,
   /^http:\/\/unstats\.un\.org\//,
   /^http:\/\/dicom\.nema\.org\//,
@@ -70,6 +82,14 @@ const KNOWN_CODE_SYSTEM_URL_PATTERNS: readonly RegExp[] = [
   /^http:\/\/standardterms\.edqm\.eu\/?$/,
   /^http:\/\/fhir\.nl\//,
   /^http:\/\/fhir\.ch\/(?!ig\/local(?:\/|$))/,
+  /^https?:\/\/fhir\.de\/(?!CodeSystem\/(?:ifa\/pzn|ask)(?:\/|$))/,
+  /^https?:\/\/terminologieserver\.bfarm\.de\//,
+  /^https?:\/\/fhir\.kbv\.de\//,
+  /^https?:\/\/gematik\.de\//,
+  /^https?:\/\/fhir\.abda\.de\//,
+  /^https?:\/\/termgit\.elga\.gv\.at\//,
+  /^https?:\/\/fhir\.hl7\.at\//,
+  /^https?:\/\/hl7\.at\//,
   /^https:\/\/fhir\.hl7\.org\.uk\//,
   /^https:\/\/hl7chile\.cl\/fhir\//,
   /^https?:\/\/fhir\.ee\//,
@@ -77,7 +97,11 @@ const KNOWN_CODE_SYSTEM_URL_PATTERNS: readonly RegExp[] = [
   /^http:\/\/fhir\.fi\//,
   /^https?:\/\/.*\.hl7\.org\//,
   /^urn:ietf:bcp:47$/,
-  /^http:\/\/fhir\.synapxe\.sg\/CodeSystem\//,
+  /^https?:\/\/fhir\.synapxe\.sg\/CodeSystem\//,
+  /^https?:\/\/fhir\.dgmc\.health\.gov\.il(?:\/|$)/i,
+  /^https?:\/\/hdp\.fhir\.health\.gov\.il(?:\/|$)/i,
+  /^https?:\/\/fhir\.health\.gov\.il(?:\/|$)/i,
+  /^https?:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+){0,4}\.health\.gov\.il(?:\/|$)/i,
 ];
 
 const LOINC_VERSION_PATTERN = /^\d+\.\d+(?:\.\d+)?$/;
@@ -239,6 +263,12 @@ export async function validateCodeSystemReference(
       ? isAssertableCodeSystem(resolvedCodeSystem)
       : localLookup?.exists === true
   );
+  if (mode === 'not-found' && !resolvedCodeSystem && system.startsWith('urn:oid:')) {
+    const oidCanonicals = await canonicalsForCodeSystemOid(system, packageLoader.getPackageDirectories());
+    if (oidCanonicals.length > 0) {
+      issues.push(buildCodingSystemOidDiagnostic(system, code, systemPath, oidCanonicals));
+    }
+  }
   if (
     mode === 'not-found'
     && !cacheKnowsIt
@@ -250,7 +280,13 @@ export async function validateCodeSystemReference(
   const missingRequestedVersion = (cacheKnowsIt && await hasMissingRequestedCodeSystemVersion({
     resolvedCodeSystem, system, codeSystemVersion, fhirVersion, cache, packageLoader,
   })) || (mode === 'not-found' && !cacheKnowsIt && isInvalidKnownCodeSystemVersion(system, codeSystemVersion));
-  if ((mode === 'not-found' && !systemValidation.valid && !cacheKnowsIt) || missingRequestedVersion) {
+  const tenantVersionedMiss = mode === 'not-found'
+    && !cacheKnowsIt
+    && Boolean(codeSystemVersion)
+    && sourceContext?.organizationId !== undefined
+    && localLookup?.exists === false
+    && !isExternalCodeSystem(system);
+  if ((mode === 'not-found' && !systemValidation.valid && !cacheKnowsIt) || missingRequestedVersion || tenantVersionedMiss) {
     issues.push(buildUnresolvableCodeSystemIssue({
       system, code, codeSystemVersion, display, systemPath, missingRequestedVersion,
     }));
@@ -284,6 +320,33 @@ async function isValueSetCanonical(
     .catch(() => null);
   if (!valueSet) return false;
   return (await lookupLocalCodeSystem(system, fhirVersion, sourceContext, cache, lookupCache, packageLoader)).exists === false;
+}
+
+function buildCodingSystemOidDiagnostic(
+  system: string,
+  code: string | undefined,
+  systemPath: string,
+  canonicals: readonly string[],
+): ValidationIssue {
+  const single = canonicals.length === 1 ? canonicals[0] : undefined;
+  return createTerminologyIssue({
+    severity: 'warning',
+    code: 'terminology-code-system-oid-not-canonical',
+    message: single
+      ? `Coding.system '${system}' uses an OID identifier instead of canonical CodeSystem URL '${single}'`
+      : `Coding.system '${system}' uses an OID identifier matching multiple canonical CodeSystem URLs (${canonicals.join(', ')})`,
+    path: systemPath,
+    details: {
+      ...(code ? { code } : {}),
+      system,
+      canonicals: [...canonicals],
+      ...(single ? { suggestedSystem: single } : {}),
+      reason: 'coding-system-oid-has-canonical',
+      fixHint: single
+        ? `Replace Coding.system '${system}' with canonical CodeSystem URL '${single}'.`
+        : `Replace Coding.system '${system}' with the intended canonical CodeSystem URL (${canonicals.join(', ')}).`,
+    },
+  });
 }
 
 function buildUnresolvableCodeSystemIssue(params: {

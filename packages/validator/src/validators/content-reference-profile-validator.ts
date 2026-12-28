@@ -1,11 +1,17 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
+import { isDeepStrictEqual } from 'node:util';
 import { getValidationTargets } from '../business-rules/index.js';
+import { isConcreteChoiceProperty } from '../core/fhir-primitive-sidecar.js';
+import { snapshotTypeSource, type ProfileReferenceSource } from '../core/profile-reference-package-inventory.js';
 import { getOrCreateSharedSnapshotGenerator, type SnapshotGenerator } from '../core/snapshot-generator.js';
 import type { StructureDefinitionLoader } from '../core/structure-definition-loader.js';
-import type { ElementDefinition, StructureDefinition } from '../core/structure-definition-types.js';
+import type { Constraint, ElementDefinition, StructureDefinition } from '../core/structure-definition-types.js';
 import { createValidationIssue } from '../issues/index.js';
-import { describePatternMismatch, extractFixedConstraint, extractMaxValue, extractMinValue, extractPatternValue, formatProfileIssueValue } from './deep-profile-constraint-utils.js';
+import { describePatternMismatch, extractFixedConstraint, extractMaxSize, extractMaxValue, extractMinLength, extractMinValue, extractPatternValue, formatProfileIssueValue } from './deep-profile-constraint-utils.js';
+import { ElementRulesValidator, extractRegexConstraint } from './deep-profile-validator.js';
+import { InvariantRegistry } from './invariant-registry.js';
 import { matchesPattern, valueMatchesFixedConstraint } from './slice-utils.js';
+import { PRIMITIVE_TYPE_CODES } from './type-matching-helpers.js';
 
 export const CONTENT_REFERENCE_PROFILE_EXT_URL =
   'http://hl7.org/fhir/StructureDefinition/contentReferenceProfile';
@@ -505,4 +511,458 @@ async function loadAndExpandProfile(
   const entry = { sd, elements };
   cache.set(key, entry);
   return entry;
+}
+
+// ============================================================================
+// Recursive Nested Complex Datatype Profile Validation (ElementDefinition.type[].profile)
+// ============================================================================
+
+export const MAX_DATATYPE_PROFILE_DEPTH = 12;
+
+const QUANTITY_TYPE_SPECIALIZATIONS = new Set([
+  'Age', 'Count', 'Distance', 'Duration', 'MoneyQuantity', 'SimpleQuantity',
+]);
+
+/**
+ * Core base-datatype constraint keys already evaluated on every complex
+ * datatype instance by `ComplexTypeValidator` (`DatatypeInvariantEvaluator` +
+ * `validateCoreTypeInvariants`). Constraint profiles such as `SimpleQuantity`
+ * (`sqty-1`) and `MoneyQuantity` (`mqty-1`) are intentionally NOT here.
+ */
+const CORE_BASE_DATATYPE_INVARIANT_KEYS = new Set([
+  'age-1', 'att-1', 'cnt-1', 'cnt-2', 'cnt-3', 'ctc-1', 'dis-1', 'dos-1', 'drt-1',
+  'ele-1', 'ext-1', 'per-1', 'qty-3', 'rat-1', 'ratrng-1', 'ratrng-2', 'ref-1',
+  'rng-1', 'rng-2', 'tim-1', 'tim-2', 'tim-3', 'tim-4', 'tim-5', 'tim-6', 'tim-7',
+  'tim-8', 'tim-9', 'tim-10', 'txt-1', 'txt-2',
+]);
+
+const datatypeElementRulesValidator = new ElementRulesValidator();
+
+export interface DatatypeCandidateRef {
+  url: string;
+  source: ProfileReferenceSource;
+  typeCode: string;
+}
+
+export interface ResolvedDatatypeOccurrence {
+  value: unknown;
+  relPath: string;
+  leafKey: string;
+  choiceSuffix?: string;
+}
+
+export function isEmbeddedResourceElementPath(path: string, sdRoot: string): boolean {
+  if (path === `${sdRoot}.contained` || path.startsWith(`${sdRoot}.contained.`)) return true;
+  if (sdRoot === 'Bundle' && /^Bundle\.entry\.resource(?:\.|$)/.test(path)) return true;
+  if (sdRoot === 'Parameters' && /^Parameters\.parameter(?:\.part)*\.resource(?:\.|$)/.test(path)) return true;
+  return false;
+}
+
+export function hasComplexDatatypeProfileDeclaration(types: ElementDefinition['type']): boolean {
+  if (!Array.isArray(types) || types.length === 0) return false;
+  return types.some(t =>
+    Boolean(t?.code)
+    && t.code !== 'Extension'
+    && !t.code.startsWith('http://hl7.org/fhirpath/')
+    && !PRIMITIVE_TYPE_CODES.has(t.code)
+    && Array.isArray(t.profile)
+    && t.profile.some(url => typeof url === 'string' && url.length > 0
+      && stripVersion(url) !== `http://hl7.org/fhir/StructureDefinition/${t.code}`),
+  );
+}
+
+export function selectCandidateDatatypeProfiles(
+  el: ElementDefinition,
+  currentSd: StructureDefinition,
+  choiceSuffix: string | undefined,
+):
+  | { kind: 'none' }
+  | { kind: 'unprofiled-allowed' }
+  | { kind: 'candidates'; candidates: DatatypeCandidateRef[]; singleElementTypeChoice: boolean } {
+  const allTypes = (el.type ?? []).filter(t =>
+    Boolean(t?.code)
+    && t.code !== 'Extension'
+    && !t.code.startsWith('http://hl7.org/fhirpath/')
+    && !PRIMITIVE_TYPE_CODES.has(t.code),
+  );
+  if (allTypes.length === 0) return { kind: 'none' };
+
+  const matchingTypes = el.path.endsWith('[x]') && choiceSuffix
+    ? allTypes.filter(t => choiceCodeMatchesConcreteSuffix(t.code, choiceSuffix))
+    : allTypes;
+  if (matchingTypes.length === 0) return { kind: 'none' };
+
+  for (const t of matchingTypes) {
+    const profiles = (t.profile ?? []).filter((u): u is string => typeof u === 'string' && u.length > 0);
+    if (profiles.length === 0) return { kind: 'unprofiled-allowed' };
+    if (profiles.some(u => stripVersion(u) === `http://hl7.org/fhir/StructureDefinition/${t.code}`)) {
+      return { kind: 'unprofiled-allowed' };
+    }
+  }
+
+  const seenUrls = new Set<string>();
+  const candidates: DatatypeCandidateRef[] = [];
+  for (const t of matchingTypes) {
+    const source = snapshotTypeSource(t, currentSd);
+    for (const url of t.profile ?? []) {
+      if (typeof url !== 'string' || !url || seenUrls.has(url)) continue;
+      seenUrls.add(url);
+      candidates.push({ url, source, typeCode: t.code });
+    }
+  }
+  if (candidates.length === 0) return { kind: 'none' };
+  return {
+    kind: 'candidates',
+    candidates,
+    singleElementTypeChoice: matchingTypes.length === 1 && (matchingTypes[0].profile?.length ?? 0) >= 2,
+  };
+}
+
+export function choiceCodeMatchesConcreteSuffix(code: string, suffix: string): boolean {
+  if (code.toLowerCase() === suffix.toLowerCase()) return true;
+  return suffix === 'Quantity' && QUANTITY_TYPE_SPECIALIZATIONS.has(code);
+}
+
+export function candidatesRequireDeepEvaluation(sds: readonly StructureDefinition[]): boolean {
+  for (const sd of sds) {
+    const root = sd.snapshot?.element?.[0]?.path ?? sd.type ?? '';
+    for (const el of sd.snapshot?.element ?? []) {
+      if (el.path && el.path !== root && !el.sliceName && !el.id?.includes(':')
+        && hasComplexDatatypeProfileDeclaration(el.type)) {
+        return true;
+      }
+      for (const c of el.constraint ?? []) {
+        if (typeof c.expression === 'string'
+          && /%(?:resource|rootResource)\b|\b(?:memberOf|conformsTo|resolve)\s*\(/.test(c.expression)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+export function cloneCheckedUnsliced(source: ReadonlyMap<string, ElementDefinition[]>): Map<string, ElementDefinition[]> {
+  const copy = new Map<string, ElementDefinition[]>();
+  for (const [k, v] of source) copy.set(k, [...v]);
+  return copy;
+}
+
+export function validateDatatypeSubElementConstraints(params: {
+  node: JsonRecord;
+  elements: readonly ElementDefinition[];
+  dtRoot: string;
+  targetSd: StructureDefinition;
+  profileUrl: string;
+  instancePath: string;
+  normalizedPath: string;
+  rootResourceType: string;
+  checkedUnsliced: ReadonlyMap<string, ElementDefinition[]>;
+  branchUnsliced: Map<string, ElementDefinition[]>;
+}): ValidationIssue[] {
+  const {
+    node, elements, dtRoot, targetSd, profileUrl, instancePath,
+    normalizedPath, rootResourceType, checkedUnsliced, branchUnsliced,
+  } = params;
+  const issues: ValidationIssue[] = [];
+  const prefix = `${dtRoot}.`;
+  const profileLabel = formatProfileLabel(targetSd);
+
+  for (const el of elements) {
+    if (!el.path || el.sliceName || el.id?.includes(':')) continue;
+    if (el.path === dtRoot) {
+      const rootAncestors = checkedUnsliced.get(normalizedPath) ?? [];
+      if (!rootAncestors.some(a => hasEquivalentElementRules(a, el))) {
+        for (const issue of datatypeElementRulesValidator.validate(node, el, instancePath, profileUrl)) {
+          issues.push({ ...issue, aspect: 'profile', resourceType: rootResourceType, profile: issue.profile || profileUrl });
+        }
+      }
+      continue;
+    }
+    if (!el.path.startsWith(prefix)) continue;
+
+    const relDefPath = el.path.slice(prefix.length);
+    const mappedDefPath = `${normalizedPath}.${relDefPath}`;
+    const ancestors = checkedUnsliced.get(mappedDefPath) ?? [];
+
+    const lastDot = relDefPath.lastIndexOf('.');
+    const parentRelPath = lastDot >= 0 ? relDefPath.slice(0, lastDot) : '';
+    const leaf = lastDot >= 0 ? relDefPath.slice(lastDot + 1) : relDefPath;
+    const parentContainers = parentRelPath
+      ? resolveDatatypeParentContainers(node, parentRelPath)
+      : [{ value: node, relPath: '' }];
+
+    for (const parent of parentContainers) {
+      const parentInstancePath = parent.relPath ? `${instancePath}.${parent.relPath}` : instancePath;
+      const leafOccurrences = inspectDirectLeafOccurrences(parent.value, leaf);
+      const count = leafOccurrences.length;
+      const min = el.min ?? 0;
+      const maxVal = parseFiniteMax(el.max);
+
+      if (min > 0 && count < min && !ancestors.some(a => (a.min ?? 0) >= min)) {
+        const missingPath = `${parentInstancePath}.${leaf}`;
+        issues.push(createValidationIssue({
+          code: 'structural-cardinality-min',
+          path: missingPath,
+          resourceType: rootResourceType,
+          profile: profileUrl,
+          aspectOverride: 'profile',
+          customMessage: `${el.path}: minimum required = ${min}, but only found ${count} (from ${profileLabel})`,
+          severityOverride: 'error',
+        }));
+      }
+
+      if (maxVal !== undefined && count > maxVal && !ancestors.some(a => {
+        const am = parseFiniteMax(a.max);
+        return am !== undefined && am <= maxVal;
+      })) {
+        const maxPath = count === 1
+          ? `${parentInstancePath}.${leafOccurrences[0].relSegment}`
+          : `${parentInstancePath}.${leaf}`;
+        issues.push(createValidationIssue({
+          code: 'structural-cardinality-max',
+          path: maxPath,
+          resourceType: rootResourceType,
+          profile: profileUrl,
+          aspectOverride: 'profile',
+          customMessage: `${el.path}: max allowed = ${maxVal}, but found ${count} (from ${profileLabel})`,
+          severityOverride: 'error',
+        }));
+      }
+
+      if (count === 0 || maxVal === 0) continue;
+
+      if (leaf.endsWith('[x]') && Array.isArray(el.type) && el.type.length > 0) {
+        const allowedCodes = el.type
+          .map(t => t.code)
+          .filter((c): c is string => typeof c === 'string' && c.length > 0);
+        for (const occ of leafOccurrences) {
+          if (!occ.choiceSuffix || allowedCodes.length === 0) continue;
+          const allowed = allowedCodes.some(code => choiceCodeMatchesConcreteSuffix(code, occ.choiceSuffix!));
+          if (!allowed && !ancestors.some(a =>
+            Array.isArray(a.type) && a.type.length > 0
+            && !a.type.some(at => typeof at.code === 'string' && choiceCodeMatchesConcreteSuffix(at.code, occ.choiceSuffix!)))) {
+            const occPath = `${parentInstancePath}.${occ.relSegment}`;
+            issues.push(createValidationIssue({
+              code: 'invalid-choice-type',
+              path: occPath,
+              resourceType: rootResourceType,
+              profile: profileUrl,
+              aspectOverride: 'profile',
+              customMessage:
+                `The Profile '${profileLabel}' definition allows for the types [${allowedCodes.join(', ')}] ` +
+                `on ${el.path} but found '${occ.leafKey}'`,
+              severityOverride: 'error',
+            }));
+          }
+        }
+      }
+
+      if (!ancestors.some(a => hasEquivalentElementRules(a, el))) {
+        for (const occ of leafOccurrences) {
+          if (occ.value === undefined || occ.value === null) continue;
+          const occPath = `${parentInstancePath}.${occ.relSegment}`;
+          for (const ruleIssue of datatypeElementRulesValidator.validate(occ.value, el, occPath, profileUrl)) {
+            issues.push({ ...ruleIssue, aspect: 'profile', resourceType: rootResourceType, profile: ruleIssue.profile || profileUrl });
+          }
+        }
+      }
+    }
+    const existing = branchUnsliced.get(mappedDefPath) ?? [];
+    existing.push(el);
+    branchUnsliced.set(mappedDefPath, existing);
+  }
+  return issues;
+}
+
+function hasEquivalentElementRules(ancestor: ElementDefinition, child: ElementDefinition): boolean {
+  const childFixed = extractFixedConstraint(child);
+  if (childFixed?.value !== undefined) {
+    const ancFixed = extractFixedConstraint(ancestor);
+    if (!ancFixed || !isDeepStrictEqual(ancFixed.value, childFixed.value)) return false;
+  }
+  const childPattern = extractPatternValue(child);
+  if (childPattern !== undefined && !isDeepStrictEqual(extractPatternValue(ancestor), childPattern)) return false;
+  const childMinLen = extractMinLength(child);
+  if (childMinLen !== undefined && (extractMinLength(ancestor) ?? -1) < childMinLen) return false;
+  if (typeof child.maxLength === 'number' && (ancestor.maxLength === undefined || ancestor.maxLength > child.maxLength)) return false;
+  const childRegex = extractRegexConstraint(child);
+  if (childRegex !== undefined && extractRegexConstraint(ancestor) !== childRegex) return false;
+  const childMinVal = extractMinValue(child);
+  if (childMinVal !== undefined && !isDeepStrictEqual(extractMinValue(ancestor), childMinVal)) return false;
+  const childMaxVal = extractMaxValue(child);
+  if (childMaxVal !== undefined && !isDeepStrictEqual(extractMaxValue(ancestor), childMaxVal)) return false;
+  const childMaxSize = extractMaxSize(child);
+  if (childMaxSize !== undefined && (extractMaxSize(ancestor) === undefined || extractMaxSize(ancestor)! > childMaxSize)) return false;
+  return true;
+}
+
+export function collectUnshadowedDatatypeSlicingPaths(
+  elements: readonly ElementDefinition[], dtRoot: string, normalizedPath: string,
+  checkedSliced: ReadonlySet<string>, branchSliced: Set<string>,
+): Set<string> {
+  const unshadowed = new Set<string>();
+  for (const el of elements) {
+    if (!el.sliceName || !el.path?.startsWith(`${dtRoot}.`)) continue;
+    const mappedPath = `${normalizedPath}.${el.path.slice(dtRoot.length + 1)}`;
+    if (checkedSliced.has(mappedPath)) continue;
+    unshadowed.add(el.path);
+    branchSliced.add(mappedPath);
+  }
+  return unshadowed;
+}
+
+export function buildDatatypeSkipConstraints(
+  elements: readonly ElementDefinition[], dtRoot: string, datatypeCode: string | undefined,
+  normalizedPath: string, checkedUnsliced: ReadonlyMap<string, ElementDefinition[]>,
+): Set<Constraint> {
+  const skip = new Set<Constraint>();
+  for (const el of elements) {
+    if (!el.constraint?.length || !el.path) continue;
+    const isSliced = Boolean(el.sliceName || el.id?.includes(':'));
+    const mappedPath = el.path === dtRoot ? normalizedPath
+      : el.path.startsWith(`${dtRoot}.`) ? `${normalizedPath}.${el.path.slice(dtRoot.length + 1)}` : undefined;
+    const ancestorKeys = !isSliced && mappedPath
+      ? new Set((checkedUnsliced.get(mappedPath) ?? []).flatMap(a => (a.constraint ?? []).map(c => c.key))) : undefined;
+    for (const c of el.constraint) {
+      if (ancestorKeys?.has(c.key) || isCoreBaseDatatypeConstraint(c, datatypeCode)) skip.add(c);
+    }
+  }
+  return skip;
+}
+
+function isCoreBaseDatatypeConstraint(constraint: Constraint, datatypeCode: string | undefined): boolean {
+  if (CORE_BASE_DATATYPE_INVARIANT_KEYS.has(constraint.key)) return true;
+  const sourceBase = stripVersion(constraint.source);
+  if (!sourceBase) return false;
+  return sourceBase === 'http://hl7.org/fhir/StructureDefinition/Element'
+    || sourceBase === 'http://hl7.org/fhir/StructureDefinition/BackboneElement'
+    || sourceBase === 'http://hl7.org/fhir/StructureDefinition/Extension'
+    || Boolean(datatypeCode && sourceBase === `http://hl7.org/fhir/StructureDefinition/${datatypeCode}`);
+}
+
+export function hasUncheckedDatatypeConstraints(
+  elements: readonly ElementDefinition[], skipConstraints: ReadonlySet<Constraint>,
+): boolean {
+  return elements.some(el => el.constraint?.some(c =>
+    Boolean(c.expression) && !skipConstraints.has(c) && !InvariantRegistry.isSpecialised(c.key)));
+}
+
+export function rebaseDatatypeProfileIssue(
+  issue: ValidationIssue, dtRoot: string, instancePath: string, rootResourceType: string, profileUrl: string,
+): ValidationIssue {
+  const rebasedPath = rebaseSingleDatatypePath(issue.path || dtRoot, dtRoot, instancePath);
+  const rebasedTarget = issue.target?.path
+    ? { ...issue.target, path: rebaseSingleDatatypePath(issue.target.path, dtRoot, instancePath) } : issue.target;
+  return {
+    ...issue, aspect: 'profile', path: rebasedPath, resourceType: rootResourceType, profile: issue.profile || profileUrl,
+    ...(rebasedTarget ? { target: rebasedTarget } : {}),
+    ...(isRecord(issue.details) ? { details: { ...issue.details, fieldPath: rebasedPath, resourceType: rootResourceType } } : {}),
+  };
+}
+
+function rebaseSingleDatatypePath(rawPath: string, dtRoot: string, instancePath: string): string {
+  if (rawPath === instancePath || rawPath.startsWith(`${instancePath}.`) || rawPath.startsWith(`${instancePath}[`) || rawPath.startsWith(`${instancePath}:`)) {
+    return rawPath;
+  }
+  if (rawPath === dtRoot) return instancePath;
+  if (rawPath.startsWith(`${dtRoot}.`) || rawPath.startsWith(`${dtRoot}:`)) {
+    return `${instancePath}${rawPath.slice(dtRoot.length)}`;
+  }
+  return instancePath;
+}
+
+interface LeafOccurrence {
+  value: unknown;
+  sidecar?: unknown;
+  leafKey: string;
+  relSegment: string;
+  choiceSuffix?: string;
+}
+
+export function resolveDatatypeOccurrences(rootNode: JsonRecord, relDefPath: string): ResolvedDatatypeOccurrence[] {
+  const segments = relDefPath.split('.').filter(Boolean);
+  if (segments.length === 0) return [];
+  const leaf = segments[segments.length - 1];
+  const parentRelPath = segments.slice(0, -1).join('.');
+  const parents = parentRelPath
+    ? resolveDatatypeParentContainers(rootNode, parentRelPath)
+    : [{ value: rootNode, relPath: '' }];
+  const occurrences: ResolvedDatatypeOccurrence[] = [];
+  for (const parent of parents) {
+    for (const occ of inspectDirectLeafOccurrences(parent.value, leaf)) {
+      occurrences.push({
+        value: occ.value,
+        relPath: parent.relPath ? `${parent.relPath}.${occ.relSegment}` : occ.relSegment,
+        leafKey: occ.leafKey,
+        ...(occ.choiceSuffix ? { choiceSuffix: occ.choiceSuffix } : {}),
+      });
+    }
+  }
+  return occurrences;
+}
+
+function resolveDatatypeParentContainers(
+  rootNode: JsonRecord,
+  parentRelPath: string,
+): Array<{ value: JsonRecord; relPath: string }> {
+  let current: Array<{ value: JsonRecord; relPath: string }> = [{ value: rootNode, relPath: '' }];
+  for (const seg of parentRelPath.split('.').filter(Boolean)) {
+    const next: Array<{ value: JsonRecord; relPath: string }> = [];
+    for (const ctx of current) {
+      for (const occ of inspectDirectLeafOccurrences(ctx.value, seg)) {
+        const effectiveObj = isRecord(occ.value) ? occ.value : isRecord(occ.sidecar) ? occ.sidecar : undefined;
+        if (!effectiveObj) continue;
+        next.push({ value: effectiveObj, relPath: ctx.relPath ? `${ctx.relPath}.${occ.relSegment}` : occ.relSegment });
+      }
+    }
+    current = next;
+    if (current.length === 0) break;
+  }
+  return current;
+}
+
+function inspectDirectLeafOccurrences(parentObj: JsonRecord, leaf: string): LeafOccurrence[] {
+  const results: LeafOccurrence[] = [];
+  if (leaf.endsWith('[x]')) {
+    const base = leaf.slice(0, -'[x]'.length);
+    const seenConcreteKeys = new Set<string>();
+    for (const key of Object.keys(parentObj)) {
+      const concreteKey = key.startsWith('_') ? key.slice(1) : key;
+      if (!isConcreteChoiceProperty(concreteKey, base) || seenConcreteKeys.has(concreteKey)) continue;
+      seenConcreteKeys.add(concreteKey);
+      appendPropertyOccurrences(parentObj, concreteKey, concreteKey.slice(base.length), results);
+    }
+    return results;
+  }
+  appendPropertyOccurrences(parentObj, leaf, undefined, results);
+  return results;
+}
+
+function appendPropertyOccurrences(
+  parentObj: JsonRecord,
+  key: string,
+  choiceSuffix: string | undefined,
+  out: LeafOccurrence[],
+): void {
+  const direct = parentObj[key];
+  const sidecar = parentObj[`_${key}`];
+  const extra = choiceSuffix ? { choiceSuffix } : {};
+  if (Array.isArray(direct) || Array.isArray(sidecar)) {
+    const values = Array.isArray(direct) ? direct : [];
+    const sidecars = Array.isArray(sidecar) ? sidecar : [];
+    const len = Math.max(values.length, sidecars.length);
+    for (let idx = 0; idx < len; idx++) {
+      const v = values[idx];
+      const sc = sidecars[idx];
+      if ((v === undefined || v === null) && !isRecord(sc)) continue;
+      out.push({ value: v !== undefined && v !== null ? v : sc, sidecar: sc, leafKey: key, relSegment: `${key}[${idx}]`, ...extra });
+    }
+    return;
+  }
+  if (direct !== undefined && direct !== null) {
+    out.push({ value: direct, sidecar, leafKey: key, relSegment: key, ...extra });
+  } else if (isRecord(sidecar)) {
+    out.push({ value: sidecar, sidecar, leafKey: key, relSegment: key, ...extra });
+  }
 }

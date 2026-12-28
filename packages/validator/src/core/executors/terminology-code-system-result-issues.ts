@@ -226,8 +226,15 @@ export function validateKnownLoincDisplays(resource: unknown): ValidationIssue[]
         // Where it is not, the table can only fail to recognise a display, and
         // saying which display is the valid one would be an invention.
         const canRefute = displayTableCanRefute(system);
+        // When a German-language resource carries a valid default-language (en)
+        // LOINC display, HL7 Java TerminologyEngine reports a language-mismatch
+        // warning rather than a hard display error.
+        const matchesDefaultLoincDisplay = system === 'http://loinc.org'
+          && typeof language === 'string'
+          && language.toLocaleLowerCase().startsWith('de')
+          && anyDisplayEquivalent(ownLookup(KNOWN_LOINC_DISPLAYS, record.code) ?? [], record.display);
         issues.push(createTerminologyIssue({
-          severity: canRefute ? 'error' : 'warning',
+          severity: canRefute && !matchesDefaultLoincDisplay ? 'error' : 'warning',
           code: 'terminology-display-mismatch',
           message: canRefute
             ? `Wrong Display Name '${record.display}' for ${system}#${record.code}. `

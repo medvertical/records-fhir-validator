@@ -111,6 +111,11 @@ interface ParametersTargetIndex {
 export interface ParametersReferenceContext {
   /** `Bundle.type` of the Bundle whose entry carries this Parameters, if any. */
   enclosingBundleType?: string;
+  /**
+   * Element paths with explicit local-only aggregation (`['bundled']` / `['contained']`),
+   * where unresolved relative references remain errors even in operation Parameters.
+   */
+  requiredLocalPaths?: ReadonlySet<string>;
 }
 
 // Entries of these Bundles are operation requests/responses against a server, so
@@ -138,8 +143,10 @@ export async function validateParametersReferenceIssues(
   if (resourceType !== 'Parameters') return [];
   const index = buildParametersTargetIndex(resource);
   if (!index.hasEmbeddedResources) return [];
-  const relativeResolvesOnServer = context.enclosingBundleType !== undefined
-    && SERVER_RESOLVED_BUNDLE_TYPES.has(context.enclosingBundleType);
+  const inBundle = context.enclosingBundleType !== undefined;
+  const relativeResolvesOnServer = inBundle
+    ? SERVER_RESOLVED_BUNDLE_TYPES.has(context.enclosingBundleType!)
+    : hasDeclaredProfile(resource);
 
   const issues: ValidationIssue[] = [];
   for (const { path, reference } of extractedReferences) {
@@ -150,8 +157,16 @@ export async function validateParametersReferenceIssues(
     const isRelative = parsed.referenceType === 'relative'
       && typeof parsed.resourceType === 'string'
       && typeof parsed.resourceId === 'string';
+    const isVersionedHistoryRelative = isRelative && /\/_history\/[^/?#]+$/.test(reference);
+    const mustResolveLocally = Boolean(context.requiredLocalPaths?.has(path));
 
-    if (!isUrn && (!isRelative || relativeResolvesOnServer)) continue;
+    if (
+      !isUrn
+      && !mustResolveLocally
+      && (!isRelative || relativeResolvesOnServer || (!inBundle && isVersionedHistoryRelative))
+    ) {
+      continue;
+    }
 
     if (
       index.targets.has(reference)
@@ -258,6 +273,13 @@ async function resolvesViaFetcher(
   } catch {
     return false;
   }
+}
+
+function hasDeclaredProfile(resource: unknown): boolean {
+  const record = toRecord(resource);
+  const meta = toRecord(record?.meta);
+  return Array.isArray(meta?.profile)
+    && meta.profile.some(profile => typeof profile === 'string' && profile.trim().length > 0);
 }
 
 function toRecord(value: unknown): Record<string, unknown> | null {

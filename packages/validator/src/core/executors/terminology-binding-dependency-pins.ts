@@ -4,7 +4,9 @@ import { buildInvalidUcumIssueDetails, buildInvalidUcumMessage, buildUnverifiedU
 import type { Binding, StructureDefinition } from '../structure-definition-types.js';
 import { createValidationIssue } from '../../issues/index.js';
 import { bindingPinSource, derivePackagePinContext, isPinExemptCanonical, lookupProfilePackageProvenance, resolvePinnedCanonicalSource, sharedPinStore, type PackageRef } from '../../package/canonical-pin-context.js';
-import { hasInvalidPznCheckDigit } from '../../validators/pzn-id-validator.js';
+import { validateDachIdentifierCheckDigit } from '../../validators/dach-identifier-validator.js';
+import { validatePharmaCoding } from '../../validators/pharma-coding-validator.js';
+import { validateUsIdentifierCheckDigit } from '../../validators/us-identifier-validator.js';
 import { classifySnomedExpressionSyntax } from '../../validators/snomed-expression-syntax.js';
 import { invalidSnomedCodingIdentifierReason } from '../../validators/terminology-api-client.js';
 import { getDefaultUcumCodeValidator, ucumCodeHasAnnotation, type UcumCodeValidator } from '../../validators/ucum-validator.js';
@@ -239,19 +241,39 @@ function snomedIdentifierIssue(
   };
 }
 
-function pznCheckDigitIssue(value: Record<string, unknown>, path: string): CodingHygieneIssue | undefined {
-  if (value.system !== 'http://fhir.de/CodeSystem/ifa/pzn' || typeof value.code !== 'string'
-    || !hasInvalidPznCheckDigit(value.code)) return undefined;
-  return {
-    severity: 'error',
+function pharmaCodingIssues(value: Record<string, unknown>, path: string): CodingHygieneIssue[] {
+  const violations = validatePharmaCoding(value);
+  if (violations.length === 0) return [];
+  return violations.map(violation => ({
+    severity: violation.severity,
     code: 'terminology-code-invalid',
-    message: `PZN '${value.code}' has an invalid modulo 11 check digit`,
-    path: `${path}.code`,
+    message: violation.message,
+    path: `${path}.${violation.pathSuffix}`,
     details: {
-      code: value.code,
+      ...(violation.details ?? {}),
+      reason: violation.reason,
+      fixHint: violation.fixHint,
+    },
+  }));
+}
+
+function statutoryIdentifierCheckDigitIssue(value: Record<string, unknown>, path: string): CodingHygieneIssue | undefined {
+  if (typeof value.system !== 'string' || typeof value.value !== 'string' || 'code' in value) return undefined;
+  const violation = validateDachIdentifierCheckDigit(value.system, value.value)
+    ?? validateUsIdentifierCheckDigit(value.system, value.value);
+  if (!violation) return undefined;
+  return {
+    severity: 'information',
+    code: 'identifier-check-digit-invalid',
+    message: violation.message,
+    path: `${path}.value`,
+    details: {
       system: value.system,
-      reason: 'pzn-check-digit',
-      fixHint: 'Verify the intended product identifier against its source catalog; changing the check digit alone does not establish the intended product.',
+      value: value.value,
+      identifierKind: violation.kind,
+      reason: violation.reason,
+      bestPractice: true,
+      fixHint: violation.fixHint,
     },
   };
 }
@@ -417,8 +439,11 @@ export function validateCodingHygiene(
 
     const snomedIssue = snomedIdentifierIssue(value, path) ?? snomedExpressionSyntaxIssue(value, path);
     if (snomedIssue) pushOnce(snomedIssue);
-    const pznIssue = pznCheckDigitIssue(value, path);
-    if (pznIssue) pushOnce(pznIssue);
+    for (const pharmaIssue of pharmaCodingIssues(value, path)) {
+      pushOnce(pharmaIssue);
+    }
+    const identifierIssue = statutoryIdentifierCheckDigitIssue(value, path);
+    if (identifierIssue) pushOnce(identifierIssue);
 
     if (value.system === 'http://unitsofmeasure.org' && typeof value.code === 'string'
       && !seen.has(`terminology-ucum-unverified|${path}.code`)) {

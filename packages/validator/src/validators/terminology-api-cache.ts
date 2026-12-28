@@ -3,7 +3,9 @@ import type { StructureDefinition } from '../core/structure-definition-types.js'
 import { createValidationIssue } from '../issues/index.js';
 import { createTerminologyIssue } from '../terminology/terminology-provider.js';
 import { codeSystemCanonicalsEquivalent, isRejectedCodeSystemDisplayResult, isVerifiedCodeSystemResult, type CodeSystemValidationResult } from './code-system-validation-evidence.js';
+import { getSupplementDesignations } from './codesystem-supplement-lookup.js';
 import { importedInventorySourceFormat } from './imported-terminology-inventory.js';
+import { isTerminologyAuditLogActive, observeCodeSystemCacheKeyLookup, observeContainedValueSetOutcome, observeLocalDisplayAssessment, observeValueSetCacheKeyLookup } from './terminology-audit-log.js';
 import { hasUnknownTerminologyModifiers } from './valueset-package-search.js';
 import type { CodeSystem, CodeSystemConcept, ValueSet, ValueSetExpansionContains } from './valueset-types.js';
 
@@ -505,7 +507,9 @@ function languageMatches(requested: string, available: unknown): boolean {
   if (!isLanguage(available) || !isLanguage(requested)) return false;
   const source = available.toLowerCase();
   const target = requested.toLowerCase();
-  return target === source || target.startsWith(`${source}-`);
+  return target === source
+    || target.startsWith(`${source}-`)
+    || (!target.includes('-') && source.startsWith(`${target}-`));
 }
 
 export function assessLocalDisplay(
@@ -519,17 +523,35 @@ export function assessLocalDisplay(
   const imported = assessImportedTerminologyDisplay(codeSystem, concept, display, displayLanguage);
   if (imported) return imported;
   const designations = concept.designation ?? [];
-  const labels = [
+  const ownLabels = [
     { value: concept.display, language: codeSystem.language },
     ...designations.filter(label => !hasUnknownTerminologyModifiers(label)).map(label => ({ value: label.value, language: label.language ?? codeSystem.language })),
   ].filter((label): label is { value: string; language: string | undefined } =>
     typeof label.value === 'string' && Boolean(label.value.trim()));
-  const coverage = partialSourceLabelCoverage(concept, labels.length);
+  const coverage = partialSourceLabelCoverage(concept, ownLabels.length);
   if (coverage === 'unverified') return { outcome: 'unverified', displays: [] };
+  const supplementLabels = getSupplementDesignations(codeSystem, concept.code);
+  const labels = supplementLabels.length > 0 ? [...ownLabels, ...supplementLabels] : ownLabels;
   const assessment = assessTerminologyLabels({ code: concept.code, system: codeSystem.url }, labels, display,
     displayLanguage, concept.display);
-  return assessment.outcome !== 'accepted' && (coverage === 'partial' || designations.some(hasUnknownTerminologyModifiers))
-    ? { ...assessment, outcome: 'unverified' } : assessment;
+  if (isTerminologyAuditLogActive()) {
+    observeLocalDisplayAssessment(codeSystem.url, concept.code, display, assessment.outcome,
+      supplementLabels.length > 0 && assessTerminologyLabels({ code: concept.code, system: codeSystem.url }, ownLabels, display, displayLanguage, concept.display).outcome !== assessment.outcome);
+  }
+  const nonExhaustiveBase = codeSystem.content === 'not-present'
+    || (codeSystem.content === 'fragment' && supplementLabels.length > 0);
+  if (assessment.outcome !== 'accepted' && (coverage === 'partial' || designations.some(hasUnknownTerminologyModifiers) || nonExhaustiveBase)) {
+    const defaultMatch = Boolean(
+      concept.display
+      && displaysEquivalentForCodeInfo(concept.display, display, { code: concept.code, system: codeSystem.url }),
+    );
+    return {
+      ...assessment,
+      outcome: 'unverified',
+      ...(defaultMatch ? { defaultMatch: true } : {}),
+    };
+  }
+  return assessment;
 }
 
 export function assessTerminologyLabels(
@@ -685,17 +707,17 @@ export function validateContainedValueSetMembership(
   codeInfo: { system?: string; code: string },
   allowMissingSystem = false,
 ): 'valid' | 'invalid' | 'unverified' {
+  const report = (outcome: 'valid' | 'invalid' | 'unverified') =>
+    observeContainedValueSetOutcome(codeInfo.system, codeInfo.code, outcome);
   if (valueSet.expansion?.contains) {
     if (hasUnknownTerminologyModifiers(valueSet) || hasUnknownTerminologyModifiers(valueSet.expansion)) {
-      return 'unverified';
+      return report('unverified');
     }
-    return matchValueSetExpansionContains(valueSet, codeInfo.system, codeInfo.code, allowMissingSystem)
-      ? 'valid'
-      : 'invalid';
+    return report(matchValueSetExpansionContains(valueSet, codeInfo.system, codeInfo.code, allowMissingSystem) ? 'valid' : 'invalid');
   }
   const compose = valueSet.compose;
   if (!compose?.include?.length || compose.exclude?.length || hasUnknownTerminologyModifiers(valueSet) || hasUnknownTerminologyModifiers(compose)) {
-    return 'unverified';
+    return report('unverified');
   }
 
   let sawUnverifiedInclude = false;
@@ -708,22 +730,97 @@ export function validateContainedValueSetMembership(
       ? (allowMissingSystem || !include.system)
       : (!include.system || codeSystemCanonicalsEquivalent(include.system, codeInfo.system));
     if (systemMatch && include.concept.some(concept => concept?.code === codeInfo.code)) {
-      return 'valid';
+      return report('valid');
     }
   }
-  return sawUnverifiedInclude ? 'unverified' : 'invalid';
+  return report(sawUnverifiedInclude ? 'unverified' : 'invalid');
+}
+
+/**
+ * Checks whether an explicit `ValueSet.compose.include[].concept[]` entry
+ * authorizes the provided display via `concept.display` or `concept.designation[].value`.
+ */
+export function matchesValueSetComposeDisplay(
+  valueSet: ValueSet,
+  codeInfo: CodeInfo,
+  displayLanguage?: string,
+): boolean {
+  if (!codeInfo.display) return false;
+  const compose = valueSet.compose;
+  if (
+    !compose?.include?.length
+    || compose.exclude?.length
+    || hasUnknownTerminologyModifiers(valueSet)
+    || hasUnknownTerminologyModifiers(compose)
+  ) {
+    return false;
+  }
+  for (const entry of compose.include) {
+    if (
+      !entry
+      || typeof entry !== 'object'
+      || Array.isArray(entry)
+      || entry.filter?.length
+      || entry.valueSet?.length
+      || hasUnknownTerminologyModifiers(entry)
+    ) {
+      continue;
+    }
+    const [entrySystem, pipedVersion] = (entry.system ?? '').split('|');
+    const edition = entry.version ?? pipedVersion;
+    if ((pipedVersion && entry.version && pipedVersion !== entry.version) || edition === '*') continue;
+    if (codeInfo.system) {
+      if (!entrySystem || !codeSystemCanonicalsEquivalent(entrySystem, codeInfo.system)) continue;
+    } else if (entrySystem) {
+      continue;
+    }
+    if (codeInfo.version && edition && edition !== codeInfo.version) continue;
+    const concept = Array.isArray(entry.concept)
+      ? entry.concept.find(candidate => candidate && candidate.code === codeInfo.code)
+      : undefined;
+    if (!concept || hasUnknownTerminologyModifiers(concept)) continue;
+
+    const labels: Array<{ value: string; language?: string }> = [];
+    if (typeof concept.display === 'string' && concept.display.length > 0) {
+      labels.push({ value: concept.display, language: valueSet.language });
+    }
+    if (Array.isArray(concept.designation)) {
+      for (const designation of concept.designation) {
+        if (
+          designation
+          && typeof designation.value === 'string'
+          && designation.value.length > 0
+          && !hasUnknownTerminologyModifiers(designation)
+        ) {
+          labels.push({
+            value: designation.value,
+            language: typeof designation.language === 'string' ? designation.language : valueSet.language,
+          });
+        }
+      }
+    }
+    if (labels.length === 0) continue;
+    if (assessTerminologyLabels(codeInfo, labels, codeInfo.display, displayLanguage, concept.display).outcome === 'accepted') {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
  * Drops standalone CodeSystem display mismatches/unverified warnings when a bound
- * ValueSet's explicit `expansion.contains` authorizes that display or designation.
+ * ValueSet's explicit `expansion.contains` or `compose.include.concept` authorizes
+ * that display or designation.
  */
 export function filterExpansionAuthorizedDisplayIssues(
   issues: ValidationIssue[],
-  boundValueSet: ValueSet | null | undefined,
+  boundValueSet: ValueSet | ReadonlyArray<ValueSet | null | undefined> | null | undefined,
   displayLanguage?: string,
 ): ValidationIssue[] {
-  if (!boundValueSet || !boundValueSet.expansion?.contains?.length || issues.length === 0) return issues;
+  if (!boundValueSet || issues.length === 0) return issues;
+  const candidates = (Array.isArray(boundValueSet) ? boundValueSet : [boundValueSet])
+    .filter((vs): vs is ValueSet => Boolean(vs && (vs.expansion?.contains?.length || vs.compose?.include?.length)));
+  if (candidates.length === 0) return issues;
   return issues.filter(issue => {
     if (issue.code !== 'terminology-display-mismatch' && issue.code !== 'terminology-display-unverified') {
       return true;
@@ -733,18 +830,50 @@ export function filterExpansionAuthorizedDisplayIssues(
     const code = typeof details.code === 'string' ? details.code : undefined;
     const system = typeof details.system === 'string' ? details.system : undefined;
     const display = typeof details.display === 'string' ? details.display : undefined;
+    const version = typeof details.codeSystemVersion === 'string'
+      ? details.codeSystemVersion
+      : (typeof details.version === 'string' ? details.version : undefined);
     if (!code || !display) return true;
-    return !matchesValueSetExpansionDisplay(boundValueSet, { code, system, display }, displayLanguage);
+    const codeInfo: CodeInfo = { code, system, display, ...(version ? { version } : {}) };
+    return !candidates.some(vs =>
+      matchesValueSetExpansionDisplay(vs, codeInfo, displayLanguage)
+      || matchesValueSetComposeDisplay(vs, codeInfo, displayLanguage),
+    );
   });
 }
 
-function normalizeElementPathForBinding(path: string): string {
-  return path.replace(/\[\d+\]/g, '');
+export function normalizeElementPathForBinding(path: string): string {
+  let current = path;
+  const bundleEntryPrefix = /^Bundle\.entry(?:\[\d+\])?\.resource(?:\/\*([A-Za-z][A-Za-z0-9]*)(?:\/[^*]*)?\*\/)?\./;
+  let match = bundleEntryPrefix.exec(current);
+  while (match) {
+    const rest = current.slice(match[0].length);
+    current = match[1] ? `${match[1]}.${rest}` : rest;
+    match = bundleEntryPrefix.exec(current);
+  }
+  return current.replace(/\[\d+\]/g, '');
+}
+
+const rememberedBoundValueSets = new WeakMap<StructureDefinition, Map<string, readonly ValueSet[]>>();
+
+export function rememberStructureBoundValueSets(
+  structureDef: StructureDefinition | undefined,
+  elementPath: string | undefined,
+  valueSets: readonly ValueSet[],
+): void {
+  if (!structureDef || !elementPath || valueSets.length === 0) return;
+  let byPath = rememberedBoundValueSets.get(structureDef);
+  if (!byPath) {
+    byPath = new Map<string, readonly ValueSet[]>();
+    rememberedBoundValueSets.set(structureDef, byPath);
+  }
+  byPath.set(elementPath, valueSets);
 }
 
 /**
  * Filters standalone CodeSystem display mismatches anywhere under elements bound
- * to a contained ValueSet whose `expansion.contains` explicitly authorizes that label.
+ * to a contained or resolved package ValueSet whose `expansion.contains` or
+ * `compose.include.concept` explicitly authorizes that label.
  */
 export function filterStructureContainedDisplayIssues(
   issues: ValidationIssue[],
@@ -756,11 +885,20 @@ export function filterStructureContainedDisplayIssues(
     ...(structureDef.snapshot?.element ?? []),
     ...(structureDef.differential?.element ?? []),
   ];
-  const boundEntries: Array<{ path: string; valueSet: ValueSet }> = [];
+  const boundEntries: Array<{ path: string; valueSets: readonly ValueSet[] }> = [];
+  const remembered = rememberedBoundValueSets.get(structureDef);
+  if (remembered) {
+    for (const [elemPath, valueSets] of remembered) {
+      const usable = valueSets.filter(vs => Boolean(vs.expansion?.contains?.length || vs.compose?.include?.length));
+      if (usable.length > 0) boundEntries.push({ path: elemPath, valueSets: usable });
+    }
+  }
   for (const elem of elements) {
     if (!elem?.path || !elem.binding?.valueSet?.startsWith('#')) continue;
     const vs = resolveContainedValueSet(structureDef, elem.binding.valueSet);
-    if (vs?.expansion?.contains?.length) boundEntries.push({ path: elem.path, valueSet: vs });
+    if (vs && (vs.expansion?.contains?.length || vs.compose?.include?.length)) {
+      boundEntries.push({ path: elem.path, valueSets: [vs] });
+    }
   }
   if (boundEntries.length === 0) return issues;
 
@@ -776,12 +914,23 @@ export function filterStructureContainedDisplayIssues(
     if (!code || !display || typeof issue.path !== 'string') return true;
 
     const normIssuePath = normalizeElementPathForBinding(issue.path);
-    const matching = boundEntries.find(entry =>
+    const qualifiedIssuePath = typeof structureDef.type === 'string'
+      && structureDef.type.length > 0
+      && !normIssuePath.startsWith(`${structureDef.type}.`)
+      ? `${structureDef.type}.${normIssuePath}`
+      : normIssuePath;
+    const matching = boundEntries.filter(entry =>
       normIssuePath === `${entry.path}.display`
-      || normIssuePath === `${entry.path}.coding.display`,
+      || normIssuePath === `${entry.path}.coding.display`
+      || qualifiedIssuePath === `${entry.path}.display`
+      || qualifiedIssuePath === `${entry.path}.coding.display`,
     );
-    if (!matching) return true;
-    return !matchesValueSetExpansionDisplay(matching.valueSet, { code, system, display }, displayLanguage);
+    if (matching.length === 0) return true;
+    const codeInfo: CodeInfo = { code, system, display };
+    return !matching.some(entry => entry.valueSets.some(vs =>
+      matchesValueSetExpansionDisplay(vs, codeInfo, displayLanguage)
+      || matchesValueSetComposeDisplay(vs, codeInfo, displayLanguage),
+    ));
   });
 }
 
@@ -793,14 +942,10 @@ export function makeValidateCodeCacheKey(
   bindingStrength: BindingStrength | undefined,
   codeSystemVersion?: string,
 ): string {
-  return JSON.stringify([
-    serverUrl,
-    system ?? null,
-    code,
-    valueSetUrl,
-    codeSystemVersion ?? null,
+  return observeValueSetCacheKeyLookup(serverUrl, system, code, valueSetUrl, JSON.stringify([
+    serverUrl, system ?? null, code, valueSetUrl, codeSystemVersion ?? null,
     bindingStrength === 'required' ? 'required' : 'non-required',
-  ]);
+  ]));
 }
 
 export function makeValueSetNotResolvableCacheKey(
@@ -826,15 +971,10 @@ export function makeCodeSystemValidateCodeCacheKey(
   authoritativeSnomedEdition = false,
   displayLanguage?: string,
 ): string {
-  return JSON.stringify([
-    serverUrl,
-    system,
-    codeSystemVersion ?? null,
-    code,
-    display ?? null,
-    authoritativeSnomedEdition,
-    displayLanguage ?? null,
-  ]);
+  return observeCodeSystemCacheKeyLookup(serverUrl, system, code, display, JSON.stringify([
+    serverUrl, system, codeSystemVersion ?? null, code, display ?? null,
+    authoritativeSnomedEdition, displayLanguage ?? null,
+  ]));
 }
 
 export function makeSubsumesCacheKey(

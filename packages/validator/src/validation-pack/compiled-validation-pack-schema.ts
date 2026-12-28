@@ -44,9 +44,14 @@ export const compiledDependencyListSchema = z.object({
 
 export type CompiledDependencyList = z.infer<typeof compiledDependencyListSchema>;
 
+export const compiledDateScopeSchema = z.enum(['resource', 'enclosing-bundle']);
+
+export type CompiledDateScope = z.infer<typeof compiledDateScopeSchema>;
+
 export const compiledSupportedProfileVersionSchema = z.object({
   dependencyLists: z.array(z.string().min(1)).min(1),
   creationDateLocator: z.string().min(1).optional(),
+  dateScope: compiledDateScopeSchema.optional(),
 }).strict();
 
 export const compiledSupportedProfileSchema = z.object({
@@ -65,6 +70,8 @@ export type CompiledPackSelector = z.infer<typeof compiledPackSelectorSchema>;
 export const compiledPackPolicySchema = z.object({
   unknownProfilePolicy: z.enum(['error', 'unsupported', 'allow-base-fallback']),
   unknownExtensionPolicy: z.enum(['allow', 'error']),
+  supportedProfileVersionMatch: z.enum(['exact', 'prefix']).optional(),
+  profileValidityPeriodCheckStrategy: z.enum(['validate', 'ignore']).optional(),
   requireDeclaredProfile: z.boolean().optional(),
   allowExampleUrls: z.boolean().optional(),
   ignoredCodeSystems: z.array(z.string().min(1)).default([]),

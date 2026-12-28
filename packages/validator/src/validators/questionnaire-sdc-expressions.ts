@@ -418,9 +418,17 @@ function findMissingEnvVar(expression: string, env: Record<string, unknown>): st
   return undefined;
 }
 
+export type QuestionnaireAnswerConstraint = 'optionsOnly' | 'optionsOrType' | 'optionsOrString';
+
+const QUESTIONNAIRE_ANSWER_CONSTRAINTS: ReadonlySet<string> = new Set([
+  'optionsOnly',
+  'optionsOrType',
+  'optionsOrString',
+]);
+
 const QUESTIONNAIRE_ITEM_TYPES: ReadonlySet<string> = new Set([
-  'group', 'display', 'boolean', 'decimal', 'integer', 'date', 'dateTime',
-  'time', 'string', 'text', 'url', 'choice', 'open-choice', 'attachment',
+  'group', 'display', 'question', 'boolean', 'decimal', 'integer', 'date', 'dateTime',
+  'time', 'string', 'text', 'url', 'choice', 'open-choice', 'coding', 'attachment',
   'reference', 'quantity',
 ]);
 
@@ -443,7 +451,7 @@ export function normalizeQuestionnaireItem(item: Record<string, unknown>): Quest
       })
     : undefined;
 
-  return {
+  const normalized: QuestionnaireItem & { answerConstraint?: QuestionnaireAnswerConstraint } = {
     linkId: item.linkId,
     type: item.type,
     ...(typeof item.text === 'string' ? { text: item.text } : {}),
@@ -453,6 +461,9 @@ export function normalizeQuestionnaireItem(item: Record<string, unknown>): Quest
     ...(typeof item.maxLength === 'number' ? { maxLength: item.maxLength } : {}),
     ...(answerOptions ? { answerOption: answerOptions } : {}),
     ...(typeof item.answerValueSet === 'string' ? { answerValueSet: item.answerValueSet } : {}),
+    ...(isQuestionnaireAnswerConstraint(item.answerConstraint)
+      ? { answerConstraint: item.answerConstraint }
+      : {}),
     ...(enableWhen ? { enableWhen } : {}),
     ...(item.enableBehavior === 'all' || item.enableBehavior === 'any'
       ? { enableBehavior: item.enableBehavior }
@@ -460,6 +471,11 @@ export function normalizeQuestionnaireItem(item: Record<string, unknown>): Quest
     ...(extensions ? { extension: extensions } : {}),
     ...(Array.isArray(item.item) ? { item: item.item } : {}),
   };
+  return normalized;
+}
+
+function isQuestionnaireAnswerConstraint(value: unknown): value is QuestionnaireAnswerConstraint {
+  return typeof value === 'string' && QUESTIONNAIRE_ANSWER_CONSTRAINTS.has(value);
 }
 
 function isQuestionnaireItemType(value: unknown): value is QuestionnaireItem['type'] {

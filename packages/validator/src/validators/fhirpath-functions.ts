@@ -5,14 +5,20 @@ import { getInvariantFhirPathModel } from '../core/fhirpath-context.js';
 import type { StructureDefinition } from '../core/structure-definition-types.js';
 import { logger as _logger } from '../logger.js';
 import { conformsTo, rewriteCollectionTypeOperators, rewritePrimitiveComparisons, withDecimalSourceGuards, type ProfileConformanceLookup } from './fhirpath-as-operator-rewrite.js';
-import { createMemberOfFunction, extensionFunction } from './fhirpath-custom-functions.js';
+import { comparableFunction, createMemberOfFunction, extensionFunction, highBoundaryFunction, lowBoundaryFunction, precisionFunction } from './fhirpath-custom-functions.js';
 import { buildAsyncTerminologyInvocationTable, FHIRPathTerminologyUnverifiedError, makeTypedResourceNode, resolveMemberOfInvocation, unwrapFhirPathValue, type FHIRPathTerminologyResolver, type FHIRPathTerminologyVersion as FhirVersion, type FHIRPathInvocationTable as InvocationTable } from './fhirpath-document-functions.js';
 import { ConstraintExpressionCache, selectOptionalMemberOfUnion } from './fhirpath-memberof-precheck.js';
 import { resolveContainedInBundleEntry, resolveWithHost } from './fhirpath-sandbox.js';
 import type { ReferenceResolver } from './slice-preparation-scope.js';
 import { ValueSetCache } from './valueset-cache.js';
 
-export { extensionFunction } from './fhirpath-custom-functions.js';
+export {
+    comparableFunction,
+    extensionFunction,
+    highBoundaryFunction,
+    lowBoundaryFunction,
+    precisionFunction,
+} from './fhirpath-custom-functions.js';
 
 // ============================================================================
 // Types
@@ -168,7 +174,11 @@ export const fhirPathCustomFunctions = {
     extension: {
         fn: extensionFunction,
         arity: { 1: ['String'] }
-    }
+    },
+    lowBoundary: lowBoundaryFunction,
+    highBoundary: highBoundaryFunction,
+    comparable: comparableFunction,
+    precision: precisionFunction,
 };
 
 /**
@@ -445,6 +455,10 @@ function compileAsyncTerminologyExpression(
       preciseMath: true,
       userInvocationTable: {
         ...withDecimalSourceGuards(userInvocationTable, fhirVersion),
+        lowBoundary: lowBoundaryFunction,
+        highBoundary: highBoundaryFunction,
+        comparable: comparableFunction,
+        precision: precisionFunction,
         ...buildAsyncTerminologyInvocationTable(resolver, fhirVersion),
       },
     },

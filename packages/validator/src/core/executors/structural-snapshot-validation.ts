@@ -1,4 +1,4 @@
-import type { ValidationIssue } from '@records-fhir/validation-types';
+import { computeValidationIssueId, type ValidationIssue } from '@records-fhir/validation-types';
 import { getValidationTargets, shouldValidateRequired } from '../../business-rules/index.js';
 import { getCompiledProfilePlan } from '../compiled-profile-plan.js';
 import { createExecutorFailureIssue } from './profile-executor.js';
@@ -7,7 +7,7 @@ import { isResolvedPrimitiveSidecarValue } from '../fhir-primitive-sidecar.js';
 import type { ProfileReferenceSource } from '../profile-reference-package-inventory.js';
 import { shouldSuppressServerManagedMetadataIssue } from '../server-managed-metadata-issue-filter.js';
 import type { StructureDefinitionLoader } from '../structure-definition-loader.js';
-import { ContentReferenceElementsCache, expandContentReferenceElements, instanceElementPaths, loadContentReferenceSources, type ElementDefinition, type StructureDefinition } from '../structure-definition-types.js';
+import { ContentReferenceElementsCache, crossVersionExtensionSourceRelease, expandContentReferenceElements, instanceElementPaths, loadContentReferenceSources, type ElementDefinition, type StructureDefinition } from '../structure-definition-types.js';
 import { createValidationErrorIssue, getValueAtPath as standardGetValueAtPath } from '../validation-utils.js';
 import { createValidationIssue } from '../../issues/index.js';
 import { logger } from '../../logger.js';
@@ -51,7 +51,10 @@ export function validatePrimitiveValuePresence(
     })];
   }
 
-  if (alternatives.length === 0) return [];
+  if (alternatives.length === 0) {
+    const xverIssue = findCrossVersionRequiredCodeIssue(value, elementDef, path, profileUrl);
+    return xverIssue ? [xverIssue] : [];
+  }
   return [createValidationIssue({
     code: 'profile-primitive-value-alternative-required',
     path,
@@ -60,6 +63,40 @@ export function validatePrimitiveValuePresence(
     messageParams: { path, alternatives: alternatives.join(', ') },
     details: { allowedExtensions: alternatives },
   })];
+}
+
+function findCrossVersionRequiredCodeIssue(
+  value: unknown,
+  elementDef: ElementDefinition,
+  path: string,
+  profileUrl: string,
+): ValidationIssue | null {
+  if (elementDef.binding?.strength !== 'required') return null;
+  if (!(elementDef.type ?? []).some(type => type.code === 'code')) return null;
+  if (!isRecord(value) || !Array.isArray(value.extension)) return null;
+  for (const ext of value.extension) {
+    if (!isRecord(ext) || typeof ext.url !== 'string' || !crossVersionExtensionSourceRelease(ext.url)) continue;
+    if (typeof ext.valueCode === 'string' && ext.valueCode.length > 0) {
+      return createValidationIssue({
+        code: 'terminology-binding-xver-alternative-code',
+        path,
+        resourceType: path.split('.')[0] || 'Unknown',
+        profile: profileUrl || undefined,
+        severityOverride: 'warning',
+        aspectOverride: 'terminology',
+        customMessage:
+          `Though a code is required, no code has been provided; instead, an alternative code '${ext.valueCode}' ` +
+          `is provided in the cross-version extension '${ext.url}'. Many systems will not support this extension, ` +
+          'or may not understand or support the alternative code',
+        details: {
+          code: ext.valueCode,
+          extensionUrl: ext.url,
+          ...(elementDef.binding.valueSet ? { valueSet: elementDef.binding.valueSet } : {}),
+        },
+      });
+    }
+  }
+  return null;
 }
 
 function requiresPrimitiveValue(elementDef: ElementDefinition): boolean {
@@ -264,6 +301,14 @@ export async function validateStructuralSnapshot(params: StructuralSnapshotParam
 
   if (resourceType === 'Bundle') {
     const emptyPaths = new Set(issues.filter(i => i.code === 'structural-empty-value' && i.path).map(i => i.path));
+    if (Array.isArray(resource.entry)) {
+      for (let idx = 0; idx < resource.entry.length; idx++) {
+        const entry = resource.entry[idx];
+        if (isRecord(entry) && entry.fullUrl === '') {
+          emptyPaths.add(`Bundle.entry[${idx}].fullUrl`);
+        }
+      }
+    }
     const bundleIssues = await deps.bundleValidator.validateBundle(resource, undefined, fhirVersion);
     issues.push(...bundleIssues.filter(issue => !(
       issue.code === 'structural-bundle-fullurl-invalid' && issue.path && emptyPaths.has(issue.path)
@@ -393,7 +438,12 @@ async function validateSingleTarget(params: SnapshotElementParams, target: Valid
 
   if (shouldApplyChoiceElementRules) {
     if (shouldSkipRulesForSiblingSliceTarget(elementDef, target.value, structureDef)) return [];
-    return deps.elementRulesValidator.validate(target.value, elementDef, target.fullPath, effectiveProfileUrl);
+    return normalizeElementRuleIssues(
+      deps.elementRulesValidator.validate(target.value, elementDef, target.fullPath, effectiveProfileUrl),
+      target.value,
+      elementDef,
+      target.fullPath,
+    );
   }
 
   if (!shouldValidate || !targetHasValue) {
@@ -431,7 +481,12 @@ async function validateExistingValue(params: {
   issues.push(...await deps.typeValidator.validate(value, elementDef.type || [], path, profileUrl, fhirVersion, resource));
 
   if (!skipSiblingSliceRules) {
-    issues.push(...deps.elementRulesValidator.validate(value, elementDef, path, profileUrl));
+    issues.push(...normalizeElementRuleIssues(
+      deps.elementRulesValidator.validate(value, elementDef, path, profileUrl),
+      value,
+      elementDef,
+      path,
+    ));
   }
 
   issues.push(...await deps.complexTypeValidator.validateComplexTypeSubElements(
@@ -445,6 +500,58 @@ async function validateExistingValue(params: {
   ));
 
   return issues;
+}
+
+function normalizeElementRuleIssues(
+  rawIssues: ValidationIssue[],
+  value: unknown,
+  elementDef: ElementDefinition,
+  path: string,
+): ValidationIssue[] {
+  if (rawIssues.length === 0 || typeof value !== 'string') return rawIssues;
+  const resourceType = path.split('.')[0] || 'Unknown';
+  return rawIssues.map(issue => {
+    if (issue.code === 'profile-max-length' && typeof elementDef.maxLength === 'number') {
+      const message = `String length ${value.length} exceeds maximum ${elementDef.maxLength}`;
+      return {
+        ...issue,
+        id: computeValidationIssueId({
+          aspect: issue.aspect,
+          severity: 'error',
+          code: 'profile-max-length-exceeded',
+          path,
+          resourceType,
+          message,
+        }),
+        code: 'profile-max-length-exceeded',
+        severity: 'error',
+        resourceType,
+        message,
+      };
+    }
+    if (issue.code === 'profile-min-length') {
+      const minLength = extractMinLength(elementDef);
+      if (typeof minLength === 'number') {
+        const message = `Value length ${value.length} is shorter than permitted minimum length of ${minLength}`;
+        return {
+          ...issue,
+          id: computeValidationIssueId({
+            aspect: issue.aspect,
+            severity: 'error',
+            code: 'profile-min-length-violation',
+            path,
+            resourceType,
+            message,
+          }),
+          code: 'profile-min-length-violation',
+          severity: 'error',
+          resourceType,
+          message,
+        };
+      }
+    }
+    return issue;
+  });
 }
 
 function shouldValidateResolvedTarget(resource: FhirResource, target: ValidationTarget): boolean {

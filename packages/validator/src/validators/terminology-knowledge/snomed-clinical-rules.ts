@@ -27,7 +27,7 @@ const CONDITION_ALLOWED_TAGS = new Set([
 const CONDITION_PROXY_TAGS = new Set(['procedure', 'regime/therapy']);
 
 const PROCEDURE_ALLOWED_TAGS = new Set([
-  'procedure', 'regime/therapy', 'situation', 'context-dependent category',
+  'procedure', 'regime/therapy', 'situation', 'context-dependent category', 'tumor staging',
 ]);
 const PROCEDURE_PROXY_TAGS = new Set(['finding', 'disorder']);
 

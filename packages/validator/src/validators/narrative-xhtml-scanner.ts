@@ -177,6 +177,32 @@ export function findInvalidNarrativeAttributes(
 }
 
 /**
+ * Find `xml:space` attributes in narrative XHTML. Per FHIR XHTML rules and the
+ * HL7 reference validator, `xml:space` has a fixed value of `preserve` and its
+ * use is discouraged (informational); any other value is invalid.
+ */
+export function findXmlSpaceAttributes(
+  div: string,
+): Array<{ element: string; value: string }> {
+  if (!div.includes('xml:space')) return [];
+  const scannable = withoutCommentsAndCdata(div);
+  const found: Array<{ element: string; value: string }> = [];
+  // Require whitespace before attributes and forbid '<' inside tags/values (XML 1.0 §2.3)
+  // so unclosed tags stay strictly O(N) with zero regex backtracking.
+  const tagRegex = /<(?:[a-zA-Z][a-zA-Z0-9._-]*:)?([a-zA-Z][a-zA-Z0-9._-]*)\s((?:[^<>"']|"[^<"]*"|'[^<']*')*)>/g;
+  let match: RegExpExecArray | null;
+  while ((match = tagRegex.exec(scannable)) !== null) {
+    const tagName = match[1];
+    for (const [attrName, rawValue] of parseTagAttributes(match[2])) {
+      if (attrName === 'xml:space') {
+        found.push({ element: tagName, value: decodeXhtmlEntities(rawValue ?? '') });
+      }
+    }
+  }
+  return found;
+}
+
+/**
  * Ids and `<a name>` anchors that more than one node below the root carries,
  * with how often, in the reference validator's order (checkForDuplicateIds):
  * ids and anchor names share one namespace, and an anchor naming its own

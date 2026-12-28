@@ -119,6 +119,7 @@ export interface CodeSystemFilterDefinition {
 export interface CodeSystem {
     compositional?: boolean;
     resourceType: 'CodeSystem';
+    status?: string;
     language?: string;
     hierarchyMeaning?: 'grouped-by' | 'is-a' | 'part-of' | 'classified-with';
     caseSensitive?: boolean;
@@ -205,6 +206,12 @@ export interface TerminologyServerOverride {
 export type TerminologyUsageContext = {
     code: { system?: string; code: string };
     valueCodeableConcept?: { coding?: Array<{ system?: string; code?: string }> };
+    valueQuantity?: { value?: number; comparator?: string; unit?: string; system?: string; code?: string };
+    valueRange?: {
+        low?: { value?: number; unit?: string; system?: string; code?: string };
+        high?: { value?: number; unit?: string; system?: string; code?: string };
+    };
+    valueReference?: { reference?: string; type?: string; display?: string };
 };
 
 export interface TerminologyResolutionConfig {
@@ -349,6 +356,7 @@ export const EXTERNAL_CODE_SYSTEMS = new Set([
     'http://hl7.org/fhir/sid/cvx',
     'http://standardterms.edqm.eu',
     'http://www.cms.gov/Medicare/Coding/HCPCSReleaseCodeSets',
+    'http://purl.obolibrary.org/obo/pato.owl',
 ]);
 
 /**

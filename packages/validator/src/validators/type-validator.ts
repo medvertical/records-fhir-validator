@@ -1,11 +1,17 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { promises as fs } from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
+import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
 import { getResolvedPrimitiveSidecarType, isResolvedPrimitiveSidecarValue } from '../core/fhir-primitive-sidecar.js';
+import { selectedProfileLookup } from '../core/profile-reference-package-inventory.js';
 import type { ElementType } from '../core/structure-definition-types.js';
 import { resolveNumberSourceAtPath } from '../input/fhir-xml-node-converter.js';
 import { createValidationIssue } from '../issues/index.js';
 import { normalizeResourceType } from '../issues/issue-factory.js';
+import { currentPinnedCanonicalSource, lookupProfilePackageDirectory } from '../package/canonical-pin-context.js';
+import { isSafePackageId, isSafePackageVersion } from '../package/package-artifact-policy.js';
 import { KNOWN_FHIR_RESOURCE_TYPES } from '../reference/reference-resource-types.js';
 import { getTypeDescription, normalizeFhirType } from '../terminology/index.js';
 import { installedHl7CanonicalBases, newestRegistrarPackages } from './hl7-registrar-packages.js';
@@ -99,19 +105,289 @@ export function validateExampleUrl(
   });
 }
 
+export interface ExampleUrlPackageScope {
+  /** Exact pinned packages (`packageId -> version`) active for this run (e.g. CLI `--ig`). */
+  readonly pinnedPackages?: Readonly<Record<string, string>>;
+  /** Explicit package store directories active for this run (e.g. CLI `--package-cache` or bundled stores). */
+  readonly packageDirectories?: readonly string[];
+  /** Explicit package roots (`<store>/<id>#<version>` or `<store>/<id>#<version>/package`). */
+  readonly activePackageRoots?: readonly string[];
+  /** When true (CLI default without `--for-publication`), allow `example.org` URLs. */
+  readonly allowExampleUrls?: boolean;
+}
+
+const EXAMPLE_URL_SCOPE_SYM = Symbol.for('@records-fhir/validator/activeExampleUrlPackageScope');
+const activeExampleUrlPackageScope = (globalThis as Record<symbol, AsyncLocalStorage<ExampleUrlPackageScope> | undefined>)[EXAMPLE_URL_SCOPE_SYM]
+  ?? ((globalThis as Record<symbol, AsyncLocalStorage<ExampleUrlPackageScope> | undefined>)[EXAMPLE_URL_SCOPE_SYM] = new AsyncLocalStorage<ExampleUrlPackageScope>());
+
+/**
+ * Scope `unlessPackageDefined` and example-URL policy for the current async
+ * execution context so `example.org` checks inspect only pinned/active/loaded
+ * packages rather than scanning the entire `~/.fhir/packages` cache.
+ */
+export function withExampleUrlPackageScope<T>(scope: ExampleUrlPackageScope, run: () => T): T {
+  return activeExampleUrlPackageScope.run(scope, run);
+}
+
+export function getActiveExampleUrlPackageScope(): ExampleUrlPackageScope | undefined {
+  return activeExampleUrlPackageScope.getStore();
+}
+
+const BOUNDED_EXAMPLE_LOADED_TYPES = new Set([
+  'CapabilityStatement', 'StructureDefinition', 'ValueSet', 'CodeSystem', 'SearchParameter',
+  'OperationDefinition', 'Questionnaire', 'ConceptMap', 'StructureMap', 'NamingSystem', 'ImplementationGuide',
+]);
+const BOUNDED_NAMING_SYSTEM_URL_EXT = /^http:\/\/hl7\.org\/fhir\/\d\.\d\/StructureDefinition\/extension-NamingSystem\.url$/;
+const SMALL_ISOLATED_STORE_LIMIT = 16;
+const MAX_BOUNDED_DEPENDENCY_PACKAGES = 32;
+
+interface BoundedPackageFolderIndex {
+  stamp: string;
+  urls: Map<string, Set<string>>;
+  namingSystemFiles: string[];
+  namingSystemUrls?: Set<string>;
+}
+
+const boundedPackageFolderCache = new BoundedLruCache<string, BoundedPackageFolderIndex>(256);
+
+export function clearBoundedExampleUrlPackageCacheForTesting(): void {
+  boundedPackageFolderCache.clear();
+}
+
+function normalizePackageRootDir(candidate: string): string {
+  const resolved = path.resolve(candidate);
+  return path.basename(resolved) === 'package' ? path.dirname(resolved) : resolved;
+}
+
+function definesPackageVersion(versions: ReadonlySet<string>, version: string | undefined): boolean {
+  if (version === undefined || versions.has('') || versions.has(version)) return true;
+  return /^\d+\.\d+$/.test(version) && [...versions].some(known => known.startsWith(`${version}.`));
+}
+
+async function isExistingDirectory(dirPath: string): Promise<boolean> {
+  try { return (await fs.stat(dirPath)).isDirectory(); } catch { return false; }
+}
+
+async function resolvePackageDirByName(packageDirName: string, searchStores: readonly string[]): Promise<string | null> {
+  if (!packageDirName || /[/\\]|\.\./.test(packageDirName)) return null;
+  for (const storeDir of searchStores) {
+    const candidate = path.resolve(storeDir, packageDirName);
+    if (path.dirname(candidate) === path.resolve(storeDir) && await isExistingDirectory(candidate)) return candidate;
+  }
+  return null;
+}
+
+async function readManifestDependencies(packageRoot: string): Promise<Array<[string, string]>> {
+  for (const manifestPath of [path.join(packageRoot, 'package', 'package.json'), path.join(packageRoot, 'package.json')]) {
+    try {
+      const parsed = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as { dependencies?: unknown };
+      if (!parsed.dependencies || typeof parsed.dependencies !== 'object' || Array.isArray(parsed.dependencies)) return [];
+      return Object.entries(parsed.dependencies as Record<string, unknown>).filter(
+        (entry): entry is [string, string] =>
+          typeof entry[0] === 'string' && typeof entry[1] === 'string'
+          && isSafePackageId(entry[0]) && isSafePackageVersion(entry[1]),
+      );
+    } catch { /* try alternate layout */ }
+  }
+  return [];
+}
+
+async function expandBoundedPackageClosure(seedRoots: readonly string[], searchStores: readonly string[]): Promise<string[]> {
+  const ordered: string[] = [];
+  const visited = new Set<string>();
+  const queue = seedRoots.map(normalizePackageRootDir);
+  while (queue.length > 0 && ordered.length < MAX_BOUNDED_DEPENDENCY_PACKAGES) {
+    const current = queue.shift()!;
+    if (visited.has(current)) continue;
+    visited.add(current);
+    ordered.push(current);
+    for (const [depId, depVersion] of await readManifestDependencies(current)) {
+      if (ordered.length + queue.length >= MAX_BOUNDED_DEPENDENCY_PACKAGES) break;
+      const depRoot = await resolvePackageDirByName(`${depId}#${depVersion}`, searchStores);
+      if (depRoot && !visited.has(depRoot)) queue.push(depRoot);
+    }
+  }
+  return ordered;
+}
+
+async function resolveBoundedExampleUrlPackageRoots(
+  storeDirs: readonly string[],
+  scope: ExampleUrlPackageScope | undefined,
+  context: { profileUrl?: string; fhirVersion?: FhirVersion } | undefined,
+): Promise<string[]> {
+  const globalCacheDir = path.resolve(os.homedir(), '.fhir', 'packages');
+  const normalizedStores = Array.from(new Set(storeDirs.map(dir => path.resolve(dir))));
+  const pinSearchStores = scope?.pinnedPackages && !normalizedStores.includes(globalCacheDir)
+    ? [...normalizedStores, globalCacheDir]
+    : normalizedStores;
+
+  const seedRoots: string[] = [];
+  for (const root of scope?.activePackageRoots ?? []) {
+    if (await isExistingDirectory(root)) seedRoots.push(normalizePackageRootDir(root));
+  }
+  for (const [id, ver] of Object.entries(scope?.pinnedPackages ?? {})) {
+    if (!isSafePackageId(id) || !isSafePackageVersion(ver)) continue;
+    const found = await resolvePackageDirByName(`${id}#${ver}`, pinSearchStores);
+    if (found) seedRoots.push(found);
+  }
+  if (context?.profileUrl) {
+    const selected = selectedProfileLookup(context.profileUrl, context.fhirVersion ?? 'R4');
+    const selectedDir = selected ? lookupProfilePackageDirectory(selected.profile) : undefined;
+    if (selectedDir) seedRoots.push(normalizePackageRootDir(selectedDir));
+  }
+  const pinnedCanonical = currentPinnedCanonicalSource();
+  if (pinnedCanonical?.packageDirName) {
+    const found = await resolvePackageDirByName(pinnedCanonical.packageDirName, pinSearchStores);
+    if (found) seedRoots.push(found);
+  }
+
+  // Only inspect small, non-global package stores (e.g. isolated test caches or
+  // explicit tiny `--package-cache` dirs); never scan the global `~/.fhir/packages` cache.
+  for (const storeDir of normalizedStores) {
+    if (storeDir === globalCacheDir) continue;
+    try {
+      const entries = (await fs.readdir(storeDir)).filter(name => name.includes('#'));
+      if (entries.length > 0 && entries.length <= SMALL_ISOLATED_STORE_LIMIT) {
+        for (const entry of entries) seedRoots.push(path.join(storeDir, entry));
+      }
+    } catch { /* absent or unreadable store */ }
+  }
+  return seedRoots.length === 0 ? [] : expandBoundedPackageClosure(seedRoots, pinSearchStores);
+}
+
+async function loadBoundedPackageFolderIndex(folder: string): Promise<BoundedPackageFolderIndex | null> {
+  const resolved = path.resolve(folder);
+  let stamp: string;
+  try {
+    const dirStat = await fs.stat(resolved, { bigint: true });
+    if (!dirStat.isDirectory()) return null;
+    const idxStat = await fs.stat(path.join(resolved, '.index.json'), { bigint: true }).catch(() => null);
+    stamp = `${dirStat.dev}:${dirStat.ino}:${dirStat.mtimeNs}:${dirStat.ctimeNs}|${idxStat?.isFile() ? `${idxStat.size}:${idxStat.mtimeNs}:${idxStat.ctimeNs}` : 'absent'}`;
+  } catch {
+    return null;
+  }
+
+  const cached = boundedPackageFolderCache.get(resolved);
+  if (cached && cached.stamp === stamp) return cached;
+
+  const urls = new Map<string, Set<string>>();
+  const namingSystemFiles: string[] = [];
+  const recordEntry = (filename: string, resourceType: unknown, rawUrl: unknown, rawVersion: unknown): void => {
+    if (typeof resourceType !== 'string' || !BOUNDED_EXAMPLE_LOADED_TYPES.has(resourceType)) return;
+    if (resourceType === 'NamingSystem') namingSystemFiles.push(path.join(resolved, filename));
+    if (typeof rawUrl !== 'string' || !rawUrl) return;
+    const bareUrl = rawUrl.split('|')[0];
+    const versions = urls.get(bareUrl) ?? new Set<string>();
+    versions.add(typeof rawVersion === 'string' ? rawVersion : '');
+    urls.set(bareUrl, versions);
+  };
+
+  let indexed = false;
+  try {
+    const parsed = JSON.parse(await fs.readFile(path.join(resolved, '.index.json'), 'utf8')) as { files?: unknown };
+    if (Array.isArray(parsed.files)) {
+      indexed = true;
+      for (const entry of parsed.files) {
+        if (entry && typeof entry === 'object' && typeof (entry as Record<string, unknown>).filename === 'string') {
+          const rec = entry as Record<string, unknown>;
+          recordEntry(rec.filename as string, rec.resourceType, rec.url, rec.version);
+        }
+      }
+    }
+  } catch { /* fall back to reading JSON files in this single folder */ }
+
+  if (!indexed) {
+    try {
+      const files = (await fs.readdir(resolved)).filter(n => n.endsWith('.json') && !n.startsWith('.') && n !== 'package.json');
+      for (const filename of files) {
+        try {
+          const parsed = JSON.parse(await fs.readFile(path.join(resolved, filename), 'utf8')) as Record<string, unknown>;
+          recordEntry(filename, parsed.resourceType, parsed.url, parsed.version);
+        } catch { /* skip unparseable file */ }
+      }
+    } catch { /* ignore unreadable folder */ }
+  }
+
+  const built: BoundedPackageFolderIndex = { stamp, urls, namingSystemFiles };
+  boundedPackageFolderCache.set(resolved, built);
+  return built;
+}
+
+async function loadNamingSystemUrlsForFolder(entry: BoundedPackageFolderIndex): Promise<ReadonlySet<string>> {
+  if (entry.namingSystemUrls) return entry.namingSystemUrls;
+  const collected = new Set<string>();
+  for (const file of entry.namingSystemFiles) {
+    try {
+      const parsed = JSON.parse(await fs.readFile(file, 'utf8')) as { extension?: unknown; uniqueId?: unknown };
+      for (const ext of Array.isArray(parsed.extension) ? parsed.extension : []) {
+        const { url, valueUri } = (ext ?? {}) as { url?: unknown; valueUri?: unknown };
+        if (typeof url === 'string' && BOUNDED_NAMING_SYSTEM_URL_EXT.test(url) && typeof valueUri === 'string') collected.add(valueUri);
+      }
+      for (const uid of Array.isArray(parsed.uniqueId) ? parsed.uniqueId : []) {
+        const { type, value } = (uid ?? {}) as { type?: unknown; value?: unknown };
+        if (type === 'uri' && typeof value === 'string') collected.add(value);
+      }
+    } catch { /* unreadable NamingSystem */ }
+  }
+  entry.namingSystemUrls = collected;
+  return collected;
+}
+
+async function isUrlDefinedInPackageRoots(url: string, version: string | undefined, packageRoots: readonly string[]): Promise<boolean> {
+  const namingCandidates: BoundedPackageFolderIndex[] = [];
+  const checkFolder = async (folder: string): Promise<'found' | 'checked' | 'missing'> => {
+    const entry = await loadBoundedPackageFolderIndex(folder);
+    if (!entry) return 'missing';
+    const versions = entry.urls.get(url);
+    if (versions && definesPackageVersion(versions, version)) return 'found';
+    if (entry.namingSystemFiles.length > 0) namingCandidates.push(entry);
+    return 'checked';
+  };
+  for (const root of packageRoots) {
+    const pkgStatus = await checkFolder(path.join(root, 'package'));
+    if (pkgStatus === 'found') return true;
+    const exStatus = await checkFolder(path.join(root, 'package', 'example'));
+    if (exStatus === 'found') return true;
+    if (pkgStatus === 'missing' && exStatus === 'missing' && await checkFolder(root) === 'found') return true;
+  }
+  for (const entry of namingCandidates) {
+    if ((await loadNamingSystemUrlsForFolder(entry)).has(url)) return true;
+  }
+  return false;
+}
+
 /**
  * A package the reference validator loads may itself publish a definition at
  * an example host (CDex's `http://example.org/cdex-questionnaire-example2`),
- * and a URL naming it resolves.
+ * and a URL naming it resolves. When no explicit store directories are passed,
+ * lookup is bounded to pinned/active/already-loaded packages so validating a
+ * resource with an `example.org` URL never scans the entire `~/.fhir/packages` cache.
  */
 export async function unlessPackageDefined(
   issue: ValidationIssue | null,
   value: unknown,
   directories?: readonly string[],
+  context?: { profileUrl?: string; fhirVersion?: FhirVersion },
 ): Promise<ValidationIssue | null> {
   if (!issue || issue.code !== 'structural-example-url' || typeof value !== 'string') return issue;
   const [url, version] = value.split('#')[0].split('|');
-  return await isPackageDefinedUrl(url, version, directories ?? resolveValueSetPackageDirectories()) ? null : issue;
+  if (directories !== undefined) {
+    return await isPackageDefinedUrl(url, version, directories) ? null : issue;
+  }
+
+  const scope = activeExampleUrlPackageScope.getStore();
+  if (scope?.allowExampleUrls) return null;
+
+  const storeDirs = scope?.packageDirectories
+    ? [...scope.packageDirectories]
+    : resolveValueSetPackageDirectories();
+  if (storeDirs.length === 0 && !scope?.activePackageRoots?.length && !scope?.pinnedPackages) {
+    return await isPackageDefinedUrl(url, version, storeDirs) ? null : issue;
+  }
+
+  const activePackageRoots = await resolveBoundedExampleUrlPackageRoots(storeDirs, scope, context);
+  if (activePackageRoots.length === 0) return issue;
+  return await isUrlDefinedInPackageRoots(url, version, activePackageRoots) ? null : issue;
 }
 
 const SPEC_PAGE_TYPES = new Set(['uri', 'url']);
@@ -549,11 +825,19 @@ export class TypeValidator {
             issues.push(uriIssue);
           }
 
-          const exampleUrlIssue = await unlessPackageDefined(validateExampleUrl(value, effectiveType, path, resourceType, profileUrl), value)
+          const exampleUrlIssue = activeExampleUrlPackageScope.getStore()?.allowExampleUrls
+            ? null
+            : await unlessPackageDefined(
+              validateExampleUrl(value, effectiveType, path, resourceType, profileUrl),
+              value,
+              undefined,
+              { profileUrl, fhirVersion },
+            );
+          const urlIssue = exampleUrlIssue
             ?? validateSpecificationPageUrl(value, effectiveType, path, resourceType, profileUrl)
             ?? await validateHl7SidUri(value, effectiveType, path, profileUrl)
             ?? await validateUnresolvedHl7Url(value, effectiveType, path, resourceType, profileUrl);
-          if (exampleUrlIssue) issues.push(exampleUrlIssue);
+          if (urlIssue) issues.push(urlIssue);
         }
 
         if (typeof value === 'string') {

@@ -6,9 +6,12 @@ import type { PinnedCanonicalSource } from '../package/canonical-pin-context.js'
 import type { ProfileSourceContext } from '../persistence/profile-source.js';
 import type { CodeBindingOutcome, CodeSystem, TerminologyResolutionConfig, TerminologyServerOverride, ValueSet, ValueSetExpansionContains } from './valueset-types.js';
 
-// HL7 NamingSystem/HPO lists both active URI identifiers for the same namespace.
+// HL7 NamingSystem/HPO lists both active URI identifiers for the same namespace,
+// and early us.nlm.vsac#0.3.0 encoded CDC Race & Ethnicity under its VSAC URI
+// before normalizing to canonical HL7/US Core urn:oid:2.16.840.1.113883.6.238.
 const CODE_SYSTEM_IDENTITY_ALIASES: ReadonlyMap<string, string> = new Map([
   ['http://purl.obolibrary.org/obo/hp.owl', 'http://human-phenotype-ontology.org'],
+  ['http://cts.nlm.nih.gov/fhir/cs/cdcrec', 'urn:oid:2.16.840.1.113883.6.238'],
 ]);
 
 /** Concurrent registered identifiers, excluding compatibility replacements of older canonicals. */
@@ -39,8 +42,21 @@ export function codeSystemCanonicalsEquivalent(
 }
 
 export function codeSystemCanonicalCandidates(systemUrl: string): string[] {
+  const candidates = new Set<string>([systemUrl]);
   const normalized = normalizeKnownCodeSystemCanonical(systemUrl);
-  return normalized === systemUrl ? [systemUrl] : [systemUrl, normalized];
+  candidates.add(normalized);
+  const identity = normalizeCodeSystemIdentity(systemUrl);
+  candidates.add(identity);
+  // Concurrent/alias identifiers in CODE_SYSTEM_IDENTITY_ALIASES are bidirectional:
+  // when a ValueSet expansion stores the alias URI (e.g. us.nlm.vsac#0.3.0's
+  // http://cts.nlm.nih.gov/fhir/cs/cdcrec) and the Coding uses the canonical URI
+  // (urn:oid:2.16.840.1.113883.6.238), membership checks must try both forms.
+  for (const [alias, canonical] of CODE_SYSTEM_IDENTITY_ALIASES) {
+    if (canonical === identity || canonical === normalized) {
+      candidates.add(alias);
+    }
+  }
+  return Array.from(candidates);
 }
 
 export interface BindingResolutionEvidence {

@@ -1184,7 +1184,7 @@ describe("operation-outcome-converter", () => {
       expect(mapToHl7IssueType('structural-type-mismatch')).toBe('structure');
       expect(mapToHl7IssueType('structural-unknown-element')).toBe('structure');
       expect(mapToHl7IssueType('structural-invalid-format')).toBe('invalid');
-      expect(mapToHl7IssueType('structural-invalid-base64-format')).toBe('structure');
+      expect(mapToHl7IssueType('structural-invalid-base64-format')).toBe('invalid');
       expect(mapToHl7IssueType('structural-validation-error')).toBe('invalid');
       expect(mapToHl7IssueType('structural-primitive-type-mismatch')).toBe('invalid');
       expect(mapToHl7IssueType('structural-primitive-array-alignment')).toBe('invalid');

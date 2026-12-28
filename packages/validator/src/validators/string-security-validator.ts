@@ -45,17 +45,27 @@ function containsHtmlTag(value: string): boolean {
     return false;
 }
 
+export interface StringSecurityValidationOptions {
+    /**
+     * When true, embedded HTML tags in non-narrative strings are reported at
+     * `'error'` severity (matching HL7 `-security-checks`); defaults to
+     * `'warning'` for backwards-compatible DataOps security linting.
+     */
+    securityChecks?: boolean;
+}
+
 export class StringSecurityValidator {
     /**
      * Walk a resource and flag any non-narrative string field that
      * contains HTML-tag-like content.
      */
-    validate(resource: unknown): ValidationIssue[] {
+    validate(resource: unknown, options?: StringSecurityValidationOptions): ValidationIssue[] {
         if (!resource || typeof resource !== 'object') return [];
         const issues: ValidationIssue[] = [];
         const record = Array.isArray(resource) ? null : resource as Record<string, unknown>;
         const rt = typeof record?.resourceType === 'string' ? record.resourceType : 'Resource';
-        this.walk(resource, rt, issues, new WeakSet<object>());
+        const severity: 'error' | 'warning' = options?.securityChecks === true ? 'error' : 'warning';
+        this.walk(resource, rt, issues, new WeakSet<object>(), severity);
         return issues;
     }
 
@@ -64,6 +74,7 @@ export class StringSecurityValidator {
         path: string,
         issues: ValidationIssue[],
         visited: WeakSet<object>,
+        severity: 'error' | 'warning',
     ): void {
         if (!obj || typeof obj !== 'object') return;
         if (visited.has(obj)) return;
@@ -71,7 +82,7 @@ export class StringSecurityValidator {
 
         if (Array.isArray(obj)) {
             for (let i = 0; i < obj.length; i++) {
-                this.walk(obj[i], `${path}[${i}]`, issues, visited);
+                this.walk(obj[i], `${path}[${i}]`, issues, visited, severity);
             }
             return;
         }
@@ -95,17 +106,11 @@ export class StringSecurityValidator {
                         customMessage:
                             'The string value contains text that looks like embedded ' +
                             'HTML tags, which are not allowed for security reasons in this context',
-                        // Warning, not error: the FHIR spec does not
-                        // explicitly forbid HTML in string fields (only
-                        // recommends plain text). This is a Records
-                        // security best-practice check — valuable for
-                        // customers but not a conformance violation that
-                        // should fail a resource.
-                        severityOverride: 'warning',
+                        severityOverride: severity,
                     }));
                 }
             } else if (value && typeof value === 'object') {
-                this.walk(value, childPath, issues, visited);
+                this.walk(value, childPath, issues, visited, severity);
             }
         }
     }

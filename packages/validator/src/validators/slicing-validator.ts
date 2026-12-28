@@ -4,13 +4,13 @@ import { getCompiledProfilePlan } from '../core/compiled-profile-plan.js';
 import { getNestedValue } from '../core/executors/structural-primitive-sanity-rules.js';
 import { currentPreparedPackageBasis } from '../core/package-catalog-preparation.js';
 import { definitionSourceIdentity, isPreparedProfileDefinition, preparedDefinitionMetadataKey, PreparedProfileDefinitions, profileDefinitionMetadataKey } from '../core/prepared-profile-definitions.js';
-import { ProfileReferenceUnavailableError, profileReferenceUnavailableIssue } from '../core/profile-reference-package-inventory.js';
+import { profileDefinitionSourceKey, ProfileReferenceUnavailableError, profileReferenceUnavailableIssue } from '../core/profile-reference-package-inventory.js';
 import { getOrCreateSharedSnapshotGenerator } from '../core/snapshot-generator.js';
 import type { ProfileReferenceSource, StructureDefinitionLoader } from '../core/structure-definition-loader.js';
 import type { ElementDefinition, FhirVersionFamily, StructureDefinition } from '../core/structure-definition-types.js';
 import { createValidationIssue } from '../issues/index.js';
 import { logger } from '../logger.js';
-import { copyProfilePackageProvenance } from '../package/canonical-pin-context.js';
+import { copyProfilePackageProvenance, currentPinnedCanonicalSource, withPinnedCanonicalSource, type PinnedCanonicalSource } from '../package/canonical-pin-context.js';
 import { createSafeValidationFailureMessage, sensitiveValueMetadata, validationFailureMetadata } from '../utils/sensitive-logging-metadata.js';
 import { isFullValidationDependencySnapshotActive } from '../validation-dependency-snapshot.js';
 import { ConstraintValidator } from './constraint-validator.js';
@@ -18,7 +18,7 @@ import { ElementRulesValidator } from './deep-profile-validator.js';
 import type { ProfileConformanceCheck } from './fhirpath-as-operator-rewrite.js';
 import type { DatatypeInvariantEvaluator } from './invariant-registry.js';
 import { withSliceInstanceEvidence } from './slice-datatype-conformance.js';
-import { extractSlicingInfo as externalExtractSlicingInfo, type extractSlicingInfo, type ValueSetLoaderLike } from './slice-info-extractor.js';
+import { expandSliceValueSetWithLoader, extractSlicingInfo as externalExtractSlicingInfo, type extractSlicingInfo, type ValueSetLoaderLike } from './slice-info-extractor.js';
 import { clearSlicingPreparationScopes, currentSlicingMustSupportSeverity, recordResolvedSliceMatches, resolvePreparedTypeProfile, type ReferenceResolver, type TypeProfileResolver } from './slice-preparation-scope.js';
 import { resourceTypeFromPath } from './slicing-content-rules.js';
 import { isSliceCompatibleWithFhirVersion } from './slicing-match-policy.js';
@@ -30,18 +30,32 @@ import { ValueSetPackageResourceAccess } from './valueset-package-resource-acces
 type Extractor = typeof extractSlicingInfo;
 type Arguments = Parameters<Extractor>;
 type Result = Awaited<ReturnType<Extractor>>;
-type Descriptor = { kind: 'profile' | 'binding'; url: string }
+type Descriptor = { kind: 'profile'; url: string }
+  | { kind: 'binding'; url: string; pin?: PinnedCanonicalSource; fhirVersion?: FhirVersionFamily }
   | { kind: 'owned'; url: string; source: ProfileReferenceSource };
 type Dependency = Descriptor & { hash: string };
 type Receipt = { value: unknown } | { error: unknown };
-interface PreparedEntry { result: Result; dependencies: Dependency[]; bytes: number }
+interface PreparedEntry {
+  result: Result;
+  dependencies: Dependency[];
+  bytes: number;
+  verifiedBasis?: object;
+  verifiedBindings?: ValueSetLoaderLike | null;
+  verifiedPinKey?: string;
+}
 const MAX_ENTRIES = 64;
 const MAX_BYTES = 16 * 1024 * 1024;
 const MAX_ENTRY_BYTES = 2 * 1024 * 1024;
 
+function currentSlicingPinKey(): string {
+  const pin = currentPinnedCanonicalSource();
+  return pin ? `${pin.canonical}|${pin.version}|${pin.packageDirName}` : '';
+}
+
 /** Derived metadata has no resource values, callbacks, or retained resolver capabilities. */
 export class PreparedSlicingPlanCache {
   private readonly entries = new Map<string, PreparedEntry>();
+  private readonly pendingByBasis = new WeakMap<object, Map<string, Promise<Result>>>();
   private bytes = 0;
   private generation = 0;
 
@@ -52,28 +66,77 @@ export class PreparedSlicingPlanCache {
   }
 
   async extract(prepare: Extractor, args: Arguments, family: string): Promise<Result> {
+    const packageBasis = currentPreparedPackageBasis();
     if (!isPreparedProfileDefinition(args[1])
-      || !(isFullValidationDependencySnapshotActive() || currentPreparedPackageBasis())) return prepare(...args);
+      || !(isFullValidationDependencySnapshotActive() || packageBasis)) return prepare(...args);
     const generation = this.generation;
     const rootHash = profileDefinitionMetadataKey(args[1]);
     if (!rootHash) return prepare(...args);
     const key = JSON.stringify([rootHash, args[0], args[4], family, Boolean(args[2]), Boolean(args[3]), Boolean(args[5])]);
+    const pinKey = currentSlicingPinKey();
     const previous = this.entries.get(key);
-    const reads = new PreparationReads(args);
-    if (previous) {
-      if (await reads.verify(previous.dependencies) && generation === this.generation
-        && profileDefinitionMetadataKey(args[1]) === rootHash) {
-        this.entries.delete(key);
-        this.entries.set(key, previous);
-        return previous.result;
+    if (
+      previous
+      && packageBasis
+      && previous.verifiedBasis === packageBasis
+      && previous.verifiedBindings === args[3]
+      && previous.verifiedPinKey === pinKey
+    ) {
+      this.entries.delete(key);
+      this.entries.set(key, previous);
+      return previous.result;
+    }
+    const bindingsId = args[3] ? getTypeProfileLoaderId(args[3]) : 0;
+    const pendingKey = `${generation}|${bindingsId}|${pinKey}|${key}`;
+    if (packageBasis) {
+      const pendingMap = this.pendingByBasis.get(packageBasis);
+      const inflight = pendingMap?.get(pendingKey);
+      if (inflight) return inflight;
+    }
+    const runExtract = async (): Promise<Result> => {
+      const currentPrevious = this.entries.get(key);
+      if (
+        currentPrevious
+        && packageBasis
+        && currentPrevious.verifiedBasis === packageBasis
+        && currentPrevious.verifiedBindings === args[3]
+        && currentPrevious.verifiedPinKey === pinKey
+      ) {
+        return currentPrevious.result;
       }
-      if (this.entries.get(key) === previous) this.remove(key);
+      const fhirFamily: FhirVersionFamily = family === 'R5' || family === 'R6' ? family : 'R4';
+      const reads = new PreparationReads(args, fhirFamily);
+      if (currentPrevious) {
+        if (await reads.verify(currentPrevious.dependencies) && generation === this.generation
+          && profileDefinitionMetadataKey(args[1]) === rootHash) {
+          if (packageBasis) {
+            currentPrevious.verifiedBasis = packageBasis;
+            currentPrevious.verifiedBindings = args[3];
+            currentPrevious.verifiedPinKey = pinKey;
+          }
+          this.entries.delete(key);
+          this.entries.set(key, currentPrevious);
+          return currentPrevious.result;
+        }
+        if (this.entries.get(key) === currentPrevious) this.remove(key);
+      }
+      const result = await reads.prepare(prepare);
+      if (generation === this.generation && profileDefinitionMetadataKey(args[1]) === rootHash && reads.complete()) {
+        this.retain(key, result, reads.dependencies, packageBasis, args[3], pinKey);
+      }
+      return result;
+    };
+    if (!packageBasis) return runExtract();
+    let pendingMap = this.pendingByBasis.get(packageBasis);
+    if (!pendingMap) {
+      pendingMap = new Map();
+      this.pendingByBasis.set(packageBasis, pendingMap);
     }
-    const result = await reads.prepare(prepare);
-    if (generation === this.generation && profileDefinitionMetadataKey(args[1]) === rootHash && reads.complete()) {
-      this.retain(key, result, reads.dependencies);
-    }
-    return result;
+    const task = runExtract().finally(() => {
+      if (pendingMap.get(pendingKey) === task) pendingMap.delete(pendingKey);
+    });
+    pendingMap.set(pendingKey, task);
+    return task;
   }
 
   private remove(key: string): void {
@@ -83,7 +146,14 @@ export class PreparedSlicingPlanCache {
     this.bytes -= entry.bytes;
   }
 
-  private retain(key: string, result: Result, dependencies: Dependency[]): void {
+  private retain(
+    key: string,
+    result: Result,
+    dependencies: Dependency[],
+    verifiedBasis?: object,
+    verifiedBindings?: ValueSetLoaderLike | null,
+    verifiedPinKey?: string,
+  ): void {
     let bytes: number;
     try { bytes = serialize([result, dependencies]).byteLength; } catch { return; }
     if (bytes > MAX_ENTRY_BYTES) return;
@@ -93,7 +163,7 @@ export class PreparedSlicingPlanCache {
       if (oldest === undefined) break;
       this.remove(oldest);
     }
-    this.entries.set(key, { result, dependencies, bytes });
+    this.entries.set(key, { result, dependencies, bytes, verifiedBasis, verifiedBindings, verifiedPinKey });
     this.bytes += bytes;
   }
 }
@@ -105,7 +175,10 @@ class PreparationReads {
   private readonly hashes = new Map<string, string>();
   private usable = true;
 
-  constructor(private readonly args: Arguments) {}
+  constructor(
+    private readonly args: Arguments,
+    private readonly fhirVersion: FhirVersionFamily = 'R4',
+  ) {}
 
   async verify(dependencies: Dependency[]): Promise<boolean> {
     const observed: Array<{ value: unknown; hash: string; descriptor: Descriptor }> = [];
@@ -121,9 +194,26 @@ class PreparationReads {
 
   async prepare(extractor: Extractor): Promise<Result> {
     const [path, profile, resolver, bindings, slicingId, ownedResolver] = this.args;
-    return extractor(path, profile, resolver ? url => this.read({ kind: 'profile', url }, () => resolver(url)) : resolver,
-      bindings ? { loadValueSet: url => this.read({ kind: 'binding', url }, () => bindings.loadValueSet(url)) } : bindings,
-      slicingId, ownedResolver ? (url, source) => this.read({ kind: 'owned', url, source }, () => ownedResolver(url, source)) : ownedResolver);
+    const trackedBindings: ValueSetLoaderLike | null = bindings
+      ? {
+        ...(bindings.getPackageDirectories ? { getPackageDirectories: () => bindings.getPackageDirectories!() } : {}),
+        loadValueSet: url => {
+          const pin = currentPinnedCanonicalSource();
+          return this.read(
+            { kind: 'binding', url, ...(pin ? { pin: Object.freeze({ ...pin }) } : {}), fhirVersion: this.fhirVersion },
+            () => expandSliceValueSetWithLoader(url, bindings, this.fhirVersion),
+          );
+        },
+      }
+      : bindings;
+    return extractor(
+      path,
+      profile,
+      resolver ? url => this.read({ kind: 'profile', url }, () => resolver(url)) : resolver,
+      trackedBindings,
+      slicingId,
+      ownedResolver ? (url, source) => this.read({ kind: 'owned', url, source }, () => ownedResolver(url, source)) : ownedResolver,
+    );
   }
 
   complete(): boolean {
@@ -150,7 +240,13 @@ class PreparationReads {
   }
 
   private resolve(descriptor: Descriptor): Promise<unknown> {
-    if (descriptor.kind === 'binding') return this.args[3]?.loadValueSet(descriptor.url) ?? Promise.resolve(null);
+    if (descriptor.kind === 'binding') {
+      const bindings = this.args[3];
+      return bindings
+        ? withPinnedCanonicalSource(descriptor.pin, () =>
+            expandSliceValueSetWithLoader(descriptor.url, bindings, descriptor.fhirVersion ?? this.fhirVersion))
+        : Promise.resolve(null);
+    }
     if (descriptor.kind === 'owned') return this.args[5]?.(descriptor.url, descriptor.source) ?? Promise.resolve(null);
     return this.args[2]?.(descriptor.url) ?? Promise.resolve(null);
   }
@@ -172,9 +268,17 @@ async function capture(resolve: () => Promise<unknown>): Promise<Receipt> {
 }
 
 function identity(descriptor: Descriptor): string | undefined {
-  try { return JSON.stringify([descriptor.kind, descriptor.url,
-    'source' in descriptor ? definitionSourceIdentity(descriptor.source) : undefined]); }
-  catch { return undefined; }
+  try {
+    return JSON.stringify([
+      descriptor.kind,
+      descriptor.url,
+      'source' in descriptor ? definitionSourceIdentity(descriptor.source) : undefined,
+      descriptor.kind === 'binding' && descriptor.pin
+        ? [descriptor.pin.canonical, descriptor.pin.version, descriptor.pin.packageDirName]
+        : undefined,
+      descriptor.kind === 'binding' ? descriptor.fhirVersion : undefined,
+    ]);
+  } catch { return undefined; }
 }
 
 function copySource(source: ProfileReferenceSource): ProfileReferenceSource {
@@ -298,7 +402,7 @@ export class SlicingValidator {
 
   /** A value set's codes as the slice matchers read them; null when it cannot be expanded. */
   public loadValueSetCodes(valueSetUrl: string): Promise<string[] | null> {
-    return this.getValueSetLoader().loadValueSet(valueSetUrl);
+    return expandSliceValueSetWithLoader(valueSetUrl, this.getValueSetLoader());
   }
 
   /**
@@ -808,6 +912,19 @@ export async function validateComplexTypeProfileChoices(params: {
   return [summary, ...candidateIssues];
 }
 
+const MAX_VERIFIED_TYPE_PROFILE_ENTRIES = 2_048;
+const verifiedTypeProfileResolutionsByBasis = new WeakMap<object, Set<string>>();
+const typeProfileLoaderIds = new WeakMap<object, number>();
+let nextTypeProfileLoaderId = 1;
+
+function getTypeProfileLoaderId(loader: object): number {
+  const existing = typeProfileLoaderIds.get(loader);
+  if (existing !== undefined) return existing;
+  const next = nextTypeProfileLoaderId++;
+  typeProfileLoaderIds.set(loader, next);
+  return next;
+}
+
 /**
  * Validates that a single non-core `ElementDefinition.type.profile` reference
  * resolves against the package loader or its owning parent StructureDefinition.
@@ -827,6 +944,23 @@ export async function validateSingleTypeProfileResolution(params: {
   ) {
     return null;
   }
+  const packageBasis = currentPreparedPackageBasis();
+  const owner = typeof sdLoader.getDependencyCaptureScope === 'function'
+    ? sdLoader.getDependencyCaptureScope()
+    : undefined;
+  const parentKey = packageBasis
+    && parentStructureDef
+    && typeof sdLoader.loadReferencedProfile === 'function'
+    && isPreparedProfileDefinition(parentStructureDef)
+    ? profileDefinitionSourceKey(parentStructureDef)
+    : undefined;
+  const ownerId = owner ? getTypeProfileLoaderId(owner) : 0;
+  const cacheKey = parentKey
+    ? `${getTypeProfileLoaderId(sdLoader)}|${ownerId}|${fhirVersion}|${parentKey}|${profileUrl}`
+    : undefined;
+  if (packageBasis && cacheKey && verifiedTypeProfileResolutionsByBasis.get(packageBasis)?.has(cacheKey)) {
+    return null;
+  }
   let resolved: StructureDefinition | null = null;
   try {
     resolved = parentStructureDef && typeof sdLoader.loadReferencedProfile === 'function'
@@ -838,7 +972,19 @@ export async function validateSingleTypeProfileResolution(params: {
     }
     resolved = null;
   }
-  if (resolved) return null;
+  if (resolved) {
+    const ownerStillCurrent = owner === undefined
+      || (typeof sdLoader.getDependencyCaptureScope === 'function' && sdLoader.getDependencyCaptureScope() === owner);
+    if (packageBasis && cacheKey && ownerStillCurrent && currentPreparedPackageBasis() === packageBasis) {
+      let verified = verifiedTypeProfileResolutionsByBasis.get(packageBasis);
+      if (!verified) {
+        verified = new Set();
+        verifiedTypeProfileResolutionsByBasis.set(packageBasis, verified);
+      }
+      if (verified.size < MAX_VERIFIED_TYPE_PROFILE_ENTRIES) verified.add(cacheKey);
+    }
+    return null;
+  }
   return createValidationIssue({
     code: 'profile-type-profile-not-found',
     path: basePath,

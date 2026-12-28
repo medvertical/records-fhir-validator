@@ -1,13 +1,14 @@
 import type { TerminologyServerAttempt, UnverifiedBindingDiagnostic } from '../issues/issue-factory.js';
 import { providerCodeMembership, providerFilterMembership, supportsProviderFilter, validateProviderCode, type LocalTerminologyAuthority } from './built-in-terminology-provider.js';
 import { isVerifiedCodeSystemResult, normalizeKnownCodeSystemCanonical, rejectedCodeSystemDisplayResult, verifiedCodeSystemResult, type SubsumptionOutcome } from './code-system-validation-evidence.js';
+import { attachInstalledSupplements, getSupplementDesignations } from './codesystem-supplement-lookup.js';
 import { assessSelectedNamedMembership, importedNamedCodeRejection, isImportedNamedCodeRejection, parseMixedNamedInventory, selectedInventoryConcept } from './imported-terminology-inventory.js';
 import { assessLocalDisplay, displayUnverifiedMessage } from './terminology-api-cache.js';
 import { resolveCodeSystemVersion, snapshotTerminologyConfig } from './terminology-api-client-runtime.js';
 import { buildUnverifiableCodeSystemResult, codeSystemCodesEquivalent, fhirVersionToPackageMajor, isAssertableCodeSystem, isDeprecatedConcept, type CodeSystemValidationIssue, type CodeSystemValidationResult, type TerminologyApiClient } from './terminology-api-client.js';
 import type { FhirVersion } from './terminology-server-capabilities-probe.js';
 import { assessFiniteCodeSystem, assessStoredExpansion, finiteTerminologyAuthorityFailure, hasNonEnumerableCodeGrammar } from './terminology-two-phase-expansion.js';
-import { canDelegateCodeValidation, hasTerminologyServer, isSnomedEditionRouteMissing, isTerminologyServerEligible, listFallbackTerminologyServers, resolveTerminologyServerForSystem } from './terminology-valueset-validate-code-request.js';
+import { canDelegateCodeValidation, extractSnomedEditionIdentifier, hasTerminologyServer, isSnomedEditionRouteMissing, isTerminologyServerEligible, listFallbackTerminologyServers, resolveTerminologyServerForSystem } from './terminology-valueset-validate-code-request.js';
 import type { ValueSetCache } from './valueset-cache.js';
 import { validateCodeInCodeSystemWithFallbacks } from './valueset-code-system-validator.js';
 import { findConceptInCodeSystem, isConceptInactive, resolveInactivePropertyCode, resolveStatusPropertyCode, specialV2Concept } from './valueset-package-expansion.js';
@@ -122,10 +123,35 @@ function usableProperties(input: unknown): boolean {
   });
 }
 
+const SNOMED_UNDATED_EDITION_URI = /^https?:\/\/snomed\.info\/sct\/(\d+)\/?$/i;
+const SNOMED_DATED_EDITION_URI = /^https?:\/\/snomed\.info\/sct\/(\d+)\/version\/\d{8}\/?$/i;
+
+/**
+ * Per HL7 SNOMED CT FHIR URI rules, an undated edition URI (e.g. US Edition
+ * `http://snomed.info/sct/731000124108`) matches a dated release of the exact
+ * same edition (`http://snomed.info/sct/731000124108/version/20240901`), while
+ * two distinct dates or two distinct editions never match.
+ */
+export function snomedEditionVersionsCompatible(
+  system: string,
+  candidateVersion: string | undefined,
+  requestedVersion: string | undefined,
+): boolean {
+  if (!requestedVersion) return true;
+  if (!candidateVersion) return false;
+  if (candidateVersion === requestedVersion) return true;
+  if (normalizeKnownCodeSystemCanonical(system) !== 'http://snomed.info/sct') return false;
+  const candidateEdition = extractSnomedEditionIdentifier(candidateVersion);
+  const requestedEdition = extractSnomedEditionIdentifier(requestedVersion);
+  if (!candidateEdition || candidateEdition !== requestedEdition) return false;
+  return (SNOMED_UNDATED_EDITION_URI.test(candidateVersion) && SNOMED_DATED_EDITION_URI.test(requestedVersion))
+    || (SNOMED_DATED_EDITION_URI.test(candidateVersion) && SNOMED_UNDATED_EDITION_URI.test(requestedVersion));
+}
+
 /** A complete captured expansion can answer a filter without claiming complete concept properties. */
 export function qualifiedExpansionMembership(valueSet: ValueSet, codeSystem: CodeSystem,
   code: string, version: string | undefined): boolean | null {
-  if (!version || codeSystem.version !== version || typeof codeSystem.caseSensitive !== 'boolean') return null;
+  if (!version || !snomedEditionVersionsCompatible(codeSystem.url, codeSystem.version, version) || typeof codeSystem.caseSensitive !== 'boolean') return null;
   // This fallback has no nested definition resolver to establish expression closure.
   if (hasNonEnumerableCodeGrammar(codeSystem)
     && [...(valueSet.compose?.include ?? []), ...(valueSet.compose?.exclude ?? [])].some(entry => entry.valueSet?.length)) return null;
@@ -145,9 +171,11 @@ export function qualifiedExpansionMembership(valueSet: ValueSet, codeSystem: Cod
     if (!edition || extra !== undefined) return null;
     declared.add(edition);
   }
-  if (declared.size && concepts.some(concept => !declared.has(concept.version!))) return null;
-  if (!concepts.some(concept => concept.version === version) && !declared.has(version)) return null;
-  return concepts.some(concept => concept.version === version
+  const hasMatchingDeclared = (target: string): boolean =>
+    declared.has(target) || [...declared].some(item => snomedEditionVersionsCompatible(canonical, item, target));
+  if (declared.size && concepts.some(concept => !hasMatchingDeclared(concept.version!))) return null;
+  if (!concepts.some(concept => snomedEditionVersionsCompatible(canonical, concept.version, version)) && !hasMatchingDeclared(version)) return null;
+  return concepts.some(concept => snomedEditionVersionsCompatible(canonical, concept.version, version)
     && codeSystemCodesEquivalent(concept.code, code, codeSystem.caseSensitive, canonical));
 }
 
@@ -184,7 +212,7 @@ function intersection(values: Membership[]): Membership {
 }
 function matchesDefinition(cs: CodeSystem | null, system: string, version?: string): cs is CodeSystem {
   return Boolean(cs && normalizeKnownCodeSystemCanonical(cs.url) === system
-    && (!version || cs.version === version) && isAssertableCodeSystem(cs) && !modified(cs)
+    && snomedEditionVersionsCompatible(system, cs.version, version) && isAssertableCodeSystem(cs) && !modified(cs)
     && !finiteTerminologyAuthorityFailure({ ...cs, concept: [] }, 'CodeSystem', 1));
 }
 function modified(value: unknown): boolean {
@@ -313,11 +341,11 @@ async function matchesEntry(context: ResolutionContext, vs: ValueSet, entry: Val
   const pinned = entryVersion(entry);
   if (entry.system) {
     if (normalizeKnownCodeSystemCanonical(entry.system.split('|')[0]) !== canonical) return false;
-    if (pinned && edition && pinned !== edition) return false;
+    if (pinned && edition && !snomedEditionVersionsCompatible(canonical, pinned, edition)) return false;
     if (pinned && !edition) constraints.push(null);
     let selected = graph.selections.get(entry) ?? null;
     // An unpinned clause must speak for this edition in its own source scope.
-    if (edition && !pinned && (selected?.kind !== 'code-system' || selected.codeSystem.version !== edition))
+    if (edition && !pinned && (selected?.kind !== 'code-system' || !snomedEditionVersionsCompatible(canonical, selected.codeSystem.version, edition)))
       selected = await loadDefinition(context, vs, edition);
     const cs = selected?.kind === 'code-system' ? selected.codeSystem : null;
     const usable = matchesDefinition(cs, canonical, pinned ?? edition) ? cs : null;
@@ -399,7 +427,16 @@ export async function validateCodeInLocalCodeSystem(
 
     const { inactive, issues: lifecycleIssues } = localConceptLifecycle(codeSystem, concept, code);
 
-    const assessment = display ? assessLocalDisplay(codeSystem, concept, display, displayLanguage) : undefined;
+    if (display && typeof deps.packageLoader.getPackageDirectories === 'function') {
+      await attachInstalledSupplements(codeSystem, deps.packageLoader.getPackageDirectories());
+    }
+    const rawAssessment = display ? assessLocalDisplay(codeSystem, concept, display, displayLanguage) : undefined;
+    const nonExhaustiveSupplement = rawAssessment?.outcome === 'mismatch'
+      && (codeSystem.content === 'not-present' || codeSystem.content === 'fragment')
+      && getSupplementDesignations(codeSystem, concept.code).length > 0;
+    const assessment = nonExhaustiveSupplement
+      ? { ...rawAssessment, outcome: 'unverified' as const }
+      : rawAssessment;
     if (assessment?.outcome === 'unverified') return finalize({
       valid: true, reason: 'display-unverified', display: concept.display, displayLanguage,
       ...(inactive ? { inactive: true } : {}),
@@ -738,10 +775,17 @@ export class ValueSetCodeSystemOperations {
   }
 
   async resolveSubsumption(system: string, codeA: string, codeB: string): Promise<SubsumptionOutcome> {
+    const config = this.dependencies.getResolutionConfig();
     // The transport has no version parameter, so it cannot answer for an explicit default edition.
-    if (resolveCodeSystemVersion(this.dependencies.getResolutionConfig(), system) !== undefined) return 'unknown';
+    if (resolveCodeSystemVersion(config, system) !== undefined) return 'unknown';
     const override = this.resolveServer(system);
     if (!this.hasServer(override)) return 'unknown';
-    return this.dependencies.apiClient.subsumes(system, codeA, codeB, override);
+    const primary = await this.dependencies.apiClient.subsumes(system, codeA, codeB, override);
+    if (primary !== 'unknown') return primary;
+    for (const fallback of listFallbackTerminologyServers(config, override, system)) {
+      const candidate = await this.dependencies.apiClient.subsumes(system, codeA, codeB, fallback);
+      if (candidate !== 'unknown') return candidate;
+    }
+    return 'unknown';
   }
 }

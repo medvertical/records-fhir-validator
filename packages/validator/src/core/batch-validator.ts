@@ -1,14 +1,20 @@
 import type { ProfileApplicationSource, ValidationAspectType, ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
 import type { ProfileCache } from '../cache/profile-cache.js';
-import { deduplicateResources, groupResourcesByProfile, isRecord, preloadProfiles, resourceIdOf, resourceTypeOf, type FhirClientLike, type ProfileWarmupCoordinator } from './profile-loader-utils.js';
+import { inferCodeBasedProfiles } from './code-inferred-profiles.js';
+import { getCompiledProfilePlan } from './compiled-profile-plan.js';
+import { withBatchInputDigestScope } from './profile-conformance-reuse.js';
+import { deduplicateResources, groupResourcesByProfile, isRecord, preloadProfiles, resourceIdOf, resourceTypeOf, type DeduplicationResult, type FhirClientLike, type ProfileWarmupCoordinator } from './profile-loader-utils.js';
 import type { SnapshotGenerator } from './snapshot-generator.js';
 import type { StructureDefinitionLoader } from './structure-definition-loader.js';
-import { createValidationErrorIssue as _createValidationErrorIssue } from './validation-utils.js';
+import type { StructureDefinition } from './structure-definition-types.js';
+import { createValidationErrorIssue as _createValidationErrorIssue, getDeclaredProfiles } from './validation-utils.js';
 import type { CustomRuleSelectedRelease } from '../custom-rules/applicability.js';
 import { logger } from '../logger.js';
 import { getProfileSource, type ProfileSourceContext } from '../persistence/index.js';
 import { operationalResourceReference, validationFailureMetadata } from '../utils/sensitive-logging-metadata.js';
 import type { ReferenceResolver } from '../validators/slicing-validator.js';
+
+const MAX_EMBEDDED_PROFILE_DISCOVERY_NODES = 2_048;
 
 const PROGRESS_NOTIFICATION_BATCH_SIZE = 8;
 const PROGRESS_NOTIFICATION_FLUSH_MS = 100;
@@ -217,9 +223,12 @@ export async function executeBatchValidation<T = ValidationIssue[]>(
   try {
     throwIfBatchStopped(options);
 
-    // Step 1: Deduplicate resources by content hash
+    // Step 1: Deduplicate resources by content hash (single-item / single-Bundle
+    // inputs cannot have duplicates and skip full-tree SHA-256 serialization).
     const dedupStart = Date.now();
-    const { unique, duplicateMap } = deduplicateResources(resources, options.profileSources, options.profileApplications);
+    const { unique, duplicateMap }: DeduplicationResult<unknown> = resources.length <= 1
+      ? { unique: resources.slice(), duplicateMap: new Map<string, unknown[]>() }
+      : deduplicateResources(resources, options.profileSources, options.profileApplications);
     const dedupTime = Date.now() - dedupStart;
     logger.info(`[RecordsValidator] ✓ Deduplicated in ${dedupTime}ms: ${resources.length} → ${unique.length} unique resources`);
 
@@ -229,10 +238,11 @@ export async function executeBatchValidation<T = ValidationIssue[]>(
     const groupTime = Date.now() - groupStart;
     logger.info(`[RecordsValidator] ✓ Grouped in ${groupTime}ms into ${groupedByProfile.size} profile(s)`);
 
-    // Step 3: Pre-load all required profiles in parallel
+    // Step 3: Pre-load all required top-level and embedded Bundle/contained profiles
+    // in parallel and pre-compile their snapshots' CompiledProfilePlans once.
     const preloadStart = Date.now();
     throwIfBatchStopped(options);
-    const profileUrls = Array.from(groupedByProfile.keys());
+    const profileUrls = collectBatchPreloadProfileUrls(groupedByProfile, unique);
     await preloadProfiles(
       context.sdLoader,
       context.profileCache,
@@ -244,41 +254,64 @@ export async function executeBatchValidation<T = ValidationIssue[]>(
       profileSourceContext,
       context.profileWarmupCoordinator,
     );
+    prewarmCompiledProfilePlans(context.profileCache, profileUrls, fhirVersion);
     const preloadTime = Date.now() - preloadStart;
     logger.info(`[RecordsValidator] ✓ Pre-loaded ${profileUrls.length} profile(s) in ${preloadTime}ms`);
 
     // Step 4: Validate all resources with one bounded worker pool. Profiles
     // are already preloaded, so serial profile groups and lock-step chunks only
     // create head-of-line blocking when one resource is slower than its peers.
-    const { resultsMap, validationTime } = await validateBatchWorkItems(
+    const runValidation = () => validateBatchWorkItems(
       groupedByProfile,
       fhirVersion,
       maxConcurrency,
       options,
       context,
     );
+    const useBatchDigestScope = !options.onResourceValidated && !options.onEmbeddedResourceValidated;
+    const { resultsMap, validationTime } = useBatchDigestScope
+      ? await withBatchInputDigestScope([...unique, options.settings], runValidation, options.settings)
+      : await runValidation();
     logger.info(`[RecordsValidator] ✓ All validations complete in ${validationTime}ms`);
 
     // Step 5: Fan out results to duplicate resources
     const fanoutStart = Date.now();
     let fanoutCount = 0;
-    for (const [_hash, duplicates] of duplicateMap.entries()) {
-      const firstResource = duplicates[0];
-      const result = resultsMap.get(firstResource);
+    const fanoutNotifications = options.onResourceValidated && duplicateMap.size > 0
+      ? createBatchedNotificationQueue<T>(
+          options.onResourceValidated,
+          () => Boolean(options.shouldStop?.()),
+          () => undefined,
+        )
+      : undefined;
+    try {
+      for (const [_hash, duplicates] of duplicateMap.entries()) {
+        const firstResource = duplicates[0];
+        const result = resultsMap.get(firstResource);
 
-      if (result) {
-        // Copy issues to all duplicates and emit per-resource notifications so
-        // streaming progress and persistence sinks observe every input resource.
-        for (let i = 1; i < duplicates.length; i++) {
-          throwIfBatchStopped(options);
-          const duplicate = duplicates[i];
-          resultsMap.set(duplicate, result);
-          if (options.onResourceValidated && isRecord(duplicate)) {
-            await options.onResourceValidated(duplicate, result);
+        if (result) {
+          // Copy issues to all duplicates and emit per-resource notifications so
+          // streaming progress and persistence sinks observe every input resource.
+          for (let i = 1; i < duplicates.length; i++) {
+            throwIfBatchStopped(options);
+            const duplicate = duplicates[i];
+            resultsMap.set(duplicate, result);
+            if (fanoutNotifications && isRecord(duplicate)) {
+              fanoutNotifications.enqueue(duplicate, result);
+            }
+            fanoutCount++;
           }
-          fanoutCount++;
         }
       }
+      if (fanoutNotifications) {
+        const fanoutFailure = fanoutNotifications.getFailure();
+        if (fanoutFailure !== undefined) throw fanoutFailure;
+        throwIfBatchStopped(options);
+        await fanoutNotifications.drain();
+        throwIfBatchStopped(options);
+      }
+    } finally {
+      await fanoutNotifications?.cancel();
     }
     const fanoutTime = Date.now() - fanoutStart;
     if (fanoutCount > 0) {
@@ -410,6 +443,81 @@ async function validateBatchWorkItems<T>(
     return { resultsMap, validationTime: Date.now() - validationStart };
   } finally {
     await notifications?.cancel();
+  }
+}
+
+function collectBatchPreloadProfileUrls(
+  groupedByProfile: ReadonlyMap<string, unknown[]>,
+  uniqueResources: readonly unknown[],
+): string[] {
+  const urls = new Set<string>(groupedByProfile.keys());
+  const pending: unknown[] = [];
+  const visited = new WeakSet<object>();
+
+  for (const resource of uniqueResources) {
+    if (!isRecord(resource)) continue;
+    visited.add(resource);
+    for (const declared of getDeclaredProfiles(resource).slice(1)) {
+      urls.add(declared);
+    }
+    enqueueEmbeddedResources(resource, pending);
+  }
+
+  let inspected = 0;
+  while (pending.length > 0 && inspected < MAX_EMBEDDED_PROFILE_DISCOVERY_NODES) {
+    const current = pending.pop();
+    if (!isRecord(current) || visited.has(current)) continue;
+    visited.add(current);
+    inspected++;
+
+    const type = typeof current.resourceType === 'string' && current.resourceType.length > 0
+      ? current.resourceType
+      : undefined;
+    if (!type) continue;
+
+    const declared = getDeclaredProfiles(current);
+    if (declared.length > 0) {
+      for (const url of declared) urls.add(url);
+    } else {
+      const inferred = inferCodeBasedProfiles(current);
+      if (inferred.length > 0) {
+        for (const url of inferred) urls.add(url);
+      } else {
+        urls.add(`http://hl7.org/fhir/StructureDefinition/${type}`);
+      }
+    }
+    enqueueEmbeddedResources(current, pending);
+  }
+
+  return Array.from(urls);
+}
+
+function enqueueEmbeddedResources(resource: Record<string, unknown>, pending: unknown[]): void {
+  if (Array.isArray(resource.contained)) {
+    for (let i = resource.contained.length - 1; i >= 0; i--) {
+      pending.push(resource.contained[i]);
+    }
+  }
+  if (resource.resourceType === 'Bundle' && Array.isArray(resource.entry)) {
+    for (let i = resource.entry.length - 1; i >= 0; i--) {
+      const entry = resource.entry[i];
+      if (isRecord(entry) && entry.resource !== undefined) {
+        pending.push(entry.resource);
+      }
+    }
+  }
+}
+
+function prewarmCompiledProfilePlans(
+  profileCache: ProfileCache,
+  profileUrls: readonly string[],
+  fhirVersion: 'R4' | 'R5' | 'R6',
+): void {
+  for (const url of profileUrls) {
+    const cached = profileCache.get(`${url}:${fhirVersion}:snapshot`) as StructureDefinition | null | undefined;
+    if (cached && typeof cached === 'object' && cached.resourceType === 'StructureDefinition') {
+      getCompiledProfilePlan(cached);
+    }
   }
 }
 

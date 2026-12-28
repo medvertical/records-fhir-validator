@@ -1,15 +1,18 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
+import fhirpath from 'fhirpath';
 import { isProxy } from 'node:util/types';
+import { getInvariantFhirPathModel } from '../core/fhirpath-context.js';
 import { isFhirResource } from '../core/profile-loader-utils.js';
 import type { Constraint, ElementDefinition, StructureDefinition } from '../core/structure-definition-types.js';
 import { logger } from '../logger.js';
 import { sensitiveValueMetadata, validationFailureMetadata } from '../utils/sensitive-logging-metadata.js';
-import { FhirPathDecimalInput, type ProfileConformanceLookup } from './fhirpath-as-operator-rewrite.js';
+import { comparisonValues, FhirPathDecimalInput, invariantCompileInput, type ProfileConformanceLookup } from './fhirpath-as-operator-rewrite.js';
 import { constraintFocusResource, fixKnownInvariantExpression } from './fhirpath-expression-fixer.js';
 import { createFHIRPathContext, type FHIRPathBundleInput, type FHIRPathTerminologyResolver } from './fhirpath-functions.js';
-import { preprocessTypeLiterals } from './fhirpath-memberof-precheck.js';
+import { preprocessTypeLiterals, VersionedExpressionCache } from './fhirpath-memberof-precheck.js';
+import { checkFhirpathSandbox } from './fhirpath-sandbox.js';
 import { InvariantRegistry } from './invariant-registry.js';
-import { createSDFHIRPathInvocationTable, SDElementMatcher, SDFHIRPathExpressionCache, SDFHIRPathExpressionRuntime, SDFHIRPathMatchedEvaluationPlanBuilder, type MatchedElement, type MatchResult, type SDFHIRPathEvaluationPlan, type SDFHIRPathEvaluationScope } from './sd-element-matcher.js';
+import { createSDFHIRPathInvocationTable, SDElementMatcher, SDFHIRPathExpressionCache, SDFHIRPathExpressionRuntime, SDFHIRPathMatchedEvaluationPlanBuilder, type CompiledSDFHIRPathExpression, type MatchedElement, type MatchResult, type SDFHIRPathEvaluationPlan, type SDFHIRPathEvaluationScope } from './sd-element-matcher.js';
 import { createConstraintEvaluationError, createConstraintViolation, isUnsupportedAsyncFHIRPathError } from './sd-fhirpath-choice-utils.js';
 import { ElementContextResolver, SDConstraintCollector, type CollectedConstraint } from './sd-meta-rules.js';
 import type { ReferenceResolver } from './slice-preparation-scope.js';
@@ -168,12 +171,23 @@ export class SDFHIRPathCollectedEvaluationPlanBuilder {
     const declaredType = collected.elementTypes.length === 1
       ? collected.elementTypes[0]
       : isRootConstraint ? scope.resourceType : null;
+    const outerRoot = isFhirResource(scope.rootResource) ? scope.rootResource : undefined;
+    const focus = isFhirResource(scope.focusResource) ? scope.focusResource : undefined;
+    const scopedResource = isFhirResource(scope.resource) ? scope.resource : undefined;
+    const containingResourceType = focus?.resourceType
+      ?? outerRoot?.resourceType
+      ?? scopedResource?.resourceType
+      ?? scope.resourceType;
+    const outerRootResourceType = outerRoot?.resourceType
+      ?? focus?.resourceType
+      ?? scopedResource?.resourceType
+      ?? scope.resourceType;
     const expression = preprocessTypeLiterals(
       fixKnownInvariantExpression(constraint.expression, constraint.key, scope.fhirVersion),
       {
         elementType: declaredType,
-        resourceType: scope.resourceType,
-        rootResourceType: scope.resourceType,
+        resourceType: containingResourceType,
+        rootResourceType: outerRootResourceType,
         fhirVersion: scope.fhirVersion,
       },
     );
@@ -290,13 +304,79 @@ export class SDFHIRPathEvaluationPlanFactory {
 
 export type { SDFHIRPathEvaluationScope } from './sd-element-matcher.js';
 
+const EXECUTOR_SD_FHIRPATH_SANDBOX_LIMITS = {
+  expressionLength: 16_384,
+  functionCallCount: 512,
+  nestingDepth: 40,
+  allowRepeat: true,
+} as const;
+
+function compileExecutorSDFHIRPathExpression(
+  expression: string,
+  fhirVersion: 'R4' | 'R5' | 'R6',
+): CompiledSDFHIRPathExpression {
+  const sandbox = checkFhirpathSandbox(expression, EXECUTOR_SD_FHIRPATH_SANDBOX_LIMITS);
+  if (!sandbox.ok) {
+    throw new Error(`Unsafe StructureDefinition FHIRPath expression rejected by sandbox: ${sandbox.reason ?? 'limit exceeded'}`);
+  }
+  return fhirpath.compile(
+    invariantCompileInput(expression, fhirVersion),
+    getInvariantFhirPathModel(fhirVersion),
+    {
+      async: false,
+      preciseMath: true,
+      userInvocationTable: {
+        recordsComparisonValue: { fn: comparisonValues, arity: { 0: [] }, internalStructures: true },
+        section: { fn: () => [], arity: { 1: ['String'], 2: ['String', 'String'] } },
+        entryIn: { fn: () => [], arity: { 1: ['String'] } },
+        resourcesIn: { fn: () => [], arity: { 1: ['String'] } },
+      },
+    },
+  );
+}
+
+/**
+ * Published complex-datatype profiles (such as HL7 DE's TimingDgMP day-of-week
+ * uniqueness invariants across 7 weekdays) exceed the 8 KiB / 128-call ceiling
+ * while remaining shallowly nested and statically bounded.
+ */
+class ExecutorSDFHIRPathExpressionCache extends SDFHIRPathExpressionCache {
+  private readonly extendedCache = new VersionedExpressionCache<CompiledSDFHIRPathExpression | null>({
+    maxSize: 1000,
+    keySeparator: ':',
+    compile: compileExecutorSDFHIRPathExpression,
+    onCompileError: (expression, error) => {
+      logger.warn('[SDFHIRPathExecutor] Failed to compile expression', {
+        expressionLength: expression.length,
+        ...validationFailureMetadata(error),
+      });
+    },
+    errorValue: () => null,
+  });
+
+  override getOrCompile(
+    expression: string,
+    fhirVersion: 'R4' | 'R5' | 'R6' = 'R4',
+  ): CompiledSDFHIRPathExpression | null {
+    return this.extendedCache.getOrCompile(expression, fhirVersion);
+  }
+
+  override getStats(): ReturnType<SDFHIRPathExpressionCache['getStats']> {
+    return this.extendedCache.getStats();
+  }
+
+  override clear(): void {
+    this.extendedCache.clear();
+  }
+}
+
 export class SDFHIRPathConstraintEvaluator {
   private readonly evaluationPlans = new SDFHIRPathEvaluationPlanFactory();
   private readonly expressionRuntime: SDFHIRPathExpressionRuntime;
 
   constructor(
     valueSetCache: ValueSetCache,
-    expressionCache: SDFHIRPathExpressionCache = new SDFHIRPathExpressionCache(),
+    expressionCache: SDFHIRPathExpressionCache = new ExecutorSDFHIRPathExpressionCache(),
   ) {
     this.expressionRuntime = new SDFHIRPathExpressionRuntime(valueSetCache, expressionCache);
   }
@@ -392,7 +472,7 @@ export class SDFHIRPathConstraintRunner {
 
   constructor(
     valueSetCache: ValueSetCache = new ValueSetCache(),
-    private readonly expressionCache: SDFHIRPathExpressionCache = new SDFHIRPathExpressionCache(),
+    private readonly expressionCache: SDFHIRPathExpressionCache = new ExecutorSDFHIRPathExpressionCache(),
     private readonly constraintCollector: SDConstraintCollector = new SDConstraintCollector(),
   ) {
     this.constraintEvaluator = new SDFHIRPathConstraintEvaluator(
@@ -406,6 +486,7 @@ export class SDFHIRPathConstraintRunner {
     structureDef: StructureDefinition,
     resourceType: string,
     evaluationScope: SDFHIRPathEvaluationScope,
+    skipConstraints?: ReadonlySet<Constraint>,
   ): Promise<ValidationIssue[]> {
     const issues: ValidationIssue[] = [];
 
@@ -416,6 +497,7 @@ export class SDFHIRPathConstraintRunner {
 
       const isSliced = Boolean(matched.element?.sliceName || matched.element?.id?.includes(':'));
       for (const constraint of matched.element.constraint || []) {
+        if (skipConstraints?.has(constraint)) continue;
         if (!isSliced && !InvariantRegistry.isSpecialised(constraint.key)) {
           evaluationScope.evaluatedConstraints?.add(constraint);
         }
@@ -429,6 +511,7 @@ export class SDFHIRPathConstraintRunner {
     }
 
     for (const collected of this.constraintCollector.collect(structureDef).rootConstraints) {
+      if (skipConstraints?.has(collected.constraint)) continue;
       if (!InvariantRegistry.isSpecialised(collected.constraint.key)) {
         evaluationScope.evaluatedConstraints?.add(collected.constraint);
       }
@@ -476,6 +559,8 @@ export interface SDFHIRPathContext {
     referenceResolver?: ReferenceResolver | null;
     /** Optional sink populated with every unsliced constraint evaluated by this pass. */
     evaluatedConstraints?: Set<Constraint>;
+    /** Constraints already evaluated by an enclosing snapshot or specialised datatype validator. */
+    skipConstraints?: ReadonlySet<Constraint>;
 }
 
 export class SDFHIRPathExecutor {
@@ -559,6 +644,7 @@ export class SDFHIRPathExecutor {
             structureDef,
             resourceType,
             evaluationScope,
+            context.skipConstraints,
         );
 
         logger.debug(`[SDFHIRPathExecutor] Found ${issues.length} violations`);

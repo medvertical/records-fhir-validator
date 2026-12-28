@@ -25,10 +25,11 @@ interface ElementShapeSnapshot { element: ElementDefinition; path: string; id: u
 interface CachedPlanEntry {
   plan: CompiledProfilePlan; hasSnapshot: boolean;
   sourceElements: ElementDefinition[] | undefined; sourceLength: number;
-  frozen: boolean; mutableShape?: ElementShapeSnapshot[];
+  frozen: boolean; elementsFrozen: boolean; mutableShape?: ElementShapeSnapshot[];
 }
 
 const planCache = new WeakMap<StructureDefinition, CachedPlanEntry>();
+const deeplyFrozenArrays = new WeakSet<readonly unknown[]>();
 
 /** Return the WeakMap-cached CompiledProfilePlan for `sd`, compiling once on first access. */
 export function getCompiledProfilePlan(
@@ -38,19 +39,29 @@ export function getCompiledProfilePlan(
   const cached = planCache.get(sd);
   if (cached) {
     if (cached.frozen) return cached.plan;
+    if (cached.elementsFrozen) {
+      const fastElements = cached.hasSnapshot ? sd?.snapshot?.element : sd?.differential?.element;
+      if (fastElements === cached.sourceElements
+        && (cached.hasSnapshot || !Array.isArray(sd?.snapshot?.element) || sd.snapshot.element.length === 0)) {
+        if (isContainerFrozen(sd, cached.hasSnapshot)) cached.frozen = true;
+        return cached.plan;
+      }
+    }
     const current = selectRawElements(sd);
     if (cached.hasSnapshot === current.hasSnapshot && cached.sourceElements === current.raw
       && (current.raw?.length ?? 0) === cached.sourceLength
-      && (!options?.verifyMutable || matchesMutableShape(current.raw, cached.mutableShape))) {
+      && (cached.elementsFrozen || !options?.verifyMutable || matchesMutableShape(current.raw, cached.mutableShape))) {
+      if (cached.elementsFrozen && isContainerFrozen(sd, cached.hasSnapshot)) cached.frozen = true;
       return cached.plan;
     }
   }
   const selected = selectRawElements(sd);
-  const frozen = isDefinitionDeeplyFrozen(sd, selected.raw, selected.hasSnapshot);
-  const { plan, mutableShape } = compileProfilePlan(selected.raw, selected.hasSnapshot, frozen);
+  const elementsFrozen = !selected.raw || isArrayDeeplyFrozen(selected.raw);
+  const frozen = elementsFrozen && isContainerFrozen(sd, selected.hasSnapshot);
+  const { plan, mutableShape } = compileProfilePlan(selected.raw, selected.hasSnapshot, frozen, elementsFrozen);
   planCache.set(sd, {
     plan, hasSnapshot: selected.hasSnapshot, sourceElements: selected.raw,
-    sourceLength: selected.raw?.length ?? 0, frozen, mutableShape,
+    sourceLength: selected.raw?.length ?? 0, frozen, elementsFrozen, mutableShape,
   });
   return plan;
 }
@@ -60,17 +71,29 @@ export function shareCompiledProfilePlan(
   source: StructureDefinition, target: StructureDefinition,
   replacedElements?: ReadonlyMap<ElementDefinition, ElementDefinition>,
 ): void {
-  const existing = planCache.get(source);
+  let existing = planCache.get(source);
+  if (!existing) {
+    const sourceSelected = selectRawElements(source);
+    if (!sourceSelected.raw || !Object.isFrozen(sourceSelected.raw)) return;
+    getCompiledProfilePlan(source);
+    existing = planCache.get(source);
+  }
   if (!existing || !existing.sourceElements || !Object.isFrozen(existing.sourceElements)) return;
   const targetSelected = selectRawElements(target);
   if (targetSelected.hasSnapshot !== existing.hasSnapshot || !targetSelected.raw) return;
   const sameArray = targetSelected.raw === existing.sourceElements;
   if (!sameArray && (!replacedElements || targetSelected.raw.length !== existing.sourceLength)) return;
-  const frozen = isDefinitionDeeplyFrozen(target, targetSelected.raw, targetSelected.hasSnapshot);
+  const elementsFrozen = sameArray
+    ? existing.elementsFrozen
+    : (existing.elementsFrozen && Object.isFrozen(targetSelected.raw) && areReplacementElementsFrozen(replacedElements!))
+      || isArrayDeeplyFrozen(targetSelected.raw);
+  if (elementsFrozen) deeplyFrozenArrays.add(targetSelected.raw);
+  const frozen = elementsFrozen && isContainerFrozen(target, targetSelected.hasSnapshot);
   const plan = sameArray ? existing.plan : remapCompiledProfilePlan(existing.plan, frozen, replacedElements!);
   planCache.set(target, {
     plan, hasSnapshot: existing.hasSnapshot, sourceElements: targetSelected.raw,
-    sourceLength: existing.sourceLength, frozen, mutableShape: existing.mutableShape,
+    sourceLength: existing.sourceLength, frozen, elementsFrozen,
+    mutableShape: elementsFrozen ? undefined : existing.mutableShape,
   });
 }
 
@@ -82,18 +105,28 @@ function selectRawElements(sd: StructureDefinition): { raw: ElementDefinition[] 
   return { raw: Array.isArray(snapshot) ? snapshot : undefined, hasSnapshot: false };
 }
 
-function isDefinitionDeeplyFrozen(
-  sd: StructureDefinition, raw: ElementDefinition[] | undefined, hasSnapshot: boolean,
+function isContainerFrozen(
+  sd: StructureDefinition, hasSnapshot: boolean,
 ): boolean {
   if (!sd || typeof sd !== 'object' || !Object.isFrozen(sd)) return false;
   if (sd.snapshot && !Object.isFrozen(sd.snapshot)) return false;
   if (!hasSnapshot && Array.isArray(sd.snapshot?.element) && !isArrayDeeplyFrozen(sd.snapshot.element)) return false;
   if (!hasSnapshot && sd.differential && !Object.isFrozen(sd.differential)) return false;
-  return !raw || isArrayDeeplyFrozen(raw);
+  return true;
 }
 
 function isArrayDeeplyFrozen(items: readonly unknown[]): boolean {
-  return Object.isFrozen(items) && items.every(el => !el || typeof el !== 'object' || Object.isFrozen(el));
+  if (deeplyFrozenArrays.has(items)) return true;
+  const frozen = Object.isFrozen(items) && items.every(el => !el || typeof el !== 'object' || Object.isFrozen(el));
+  if (frozen) deeplyFrozenArrays.add(items);
+  return frozen;
+}
+
+function areReplacementElementsFrozen(replaced: ReadonlyMap<ElementDefinition, ElementDefinition>): boolean {
+  for (const replacement of replaced.values()) {
+    if (!Object.isFrozen(replacement)) return false;
+  }
+  return true;
 }
 
 function matchesMutableShape(
@@ -113,6 +146,7 @@ function compileProfilePlan(
   rawElements: ElementDefinition[] | undefined,
   hasSnapshot: boolean,
   isFrozen: boolean,
+  elementsFrozen: boolean,
 ): { plan: CompiledProfilePlan; mutableShape?: ElementShapeSnapshot[] } {
   const elements: ElementDefinition[] = [];
   const elementsByPath = new Map<string, ElementDefinition>();
@@ -129,7 +163,7 @@ function compileProfilePlan(
   const structuralMetaByElement = new Map<ElementDefinition, StructuralPlainElementMeta>();
   const constrainedPaths = new Set<string>();
   const sliceDescendantsByPrefix = new Map<string, ElementDefinition[]>();
-  const mutableShape = !isFrozen && Array.isArray(rawElements) ? [] as ElementShapeSnapshot[] : undefined;
+  const mutableShape = !elementsFrozen && Array.isArray(rawElements) ? [] as ElementShapeSnapshot[] : undefined;
   let sliceDescendantsComplete = true;
   let descendantRefs = 0;
   let hasContentReferences = false;

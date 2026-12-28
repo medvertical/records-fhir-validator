@@ -1330,7 +1330,7 @@ describe("datatype-invariant-evaluator", () => {
       expect(badBounds[0].details).toMatchObject({ constraintKey: 'bounds-check' });
     });
 
-    it('skips warning-severity rows', () => {
+    it('evaluates warning-severity rows as profile-constraint-warning', () => {
       const warnSd = datatypeSd('Range', [{
         path: 'Range',
         constraint: [{
@@ -1341,7 +1341,13 @@ describe("datatype-invariant-evaluator", () => {
         }],
       }]);
 
-      expect(evaluate(warnSd, { low: { value: 1 } })).toHaveLength(0);
+      const issues = evaluate(warnSd, { low: { value: 1 } });
+      expect(issues).toHaveLength(1);
+      expect(issues[0]).toMatchObject({
+        code: 'profile-constraint-warning',
+        severity: 'warning',
+        ruleId: 'rng-x',
+      });
     });
 
     it('treats evaluation errors as unevaluated instead of failing', () => {

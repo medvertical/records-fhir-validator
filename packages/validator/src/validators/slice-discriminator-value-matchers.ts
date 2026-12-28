@@ -1,4 +1,4 @@
-import { extensionProfileUrlMatches, getChildConstraints, getExistsDiscriminatorExpectation, getUnslicedDescendantConstraints, isProhibitedEmptyWholeElementSlice, matchChildBindingDiscriminator, matchWholeElementChildConstraints, profileListContains, toProfileArray, type ReferenceResolverFn } from './slice-discriminator-constraints.js';
+import { extensionProfileUrlMatches, getChildConstraints, getExistsDiscriminatorExpectation, getUnslicedDescendantConstraints, isProhibitedEmptyWholeElementSlice, matchChildBindingDiscriminator, matchWholeElementChildConstraints, profileListContains, toProfileArray, unwrapCodeableReferenceForBinding, type ReferenceResolverFn } from './slice-discriminator-constraints.js';
 import type { SliceDefinition } from './slice-preparation-scope.js';
 import { getTypeSpecsForDiscriminator } from './slice-type-discriminator.js';
 import { normalizeChildConstraintPath } from './slice-type-shapes.js';
@@ -107,7 +107,7 @@ export function matchValueDiscriminator(
     }
     const patternCandidates = slice.childPatterns ? getChildConstraints(slice.childPatterns, childPath) : [];
     if (patternCandidates.length > 0) return anyValueMatchesAnyConstraint(value, patternCandidates, matchesPattern);
-    const binding = matchChildBindingDiscriminator(slice, childPath, value, matchesBinding);
+    const binding = matchChildBindingDiscriminator(slice, childPath, value, matchesBinding, path);
     if (binding !== null) return binding;
     if (path === 'url' && extensionProfileUrlMatches(value, slice)) return true;
     const descendant = matchUnslicedDescendantConstraints(
@@ -121,7 +121,7 @@ export function matchValueDiscriminator(
   }
   const patternValue = slice.pattern ? getValueAtPath(slice.pattern, path) : null;
   if (patternValue !== null && patternValue !== undefined) return matchesPattern(value, patternValue);
-  return slice.bindingCodes?.size ? matchesBinding(value, slice.bindingCodes) : false;
+  return slice.bindingCodes?.size ? matchesBinding(unwrapCodeableReferenceForBinding(value), slice.bindingCodes) : false;
 }
 
 /**
@@ -171,7 +171,7 @@ export function matchPatternDiscriminator(
     if (patternCandidates.length > 0) return anyValueMatchesAnyConstraint(value, patternCandidates, matchesPattern);
     const fixedCandidates = slice.childFixed ? getChildConstraints(slice.childFixed, childPath) : [];
     if (fixedCandidates.length > 0) return anyValueMatchesAnyConstraint(value, fixedCandidates, matchesPattern);
-    const binding = matchChildBindingDiscriminator(slice, childPath, value, matchesBinding);
+    const binding = matchChildBindingDiscriminator(slice, childPath, value, matchesBinding, path);
     if (binding !== null) return binding;
     const descendant = matchUnslicedDescendantConstraints(
       value, slice, childPath, matchesPattern, matchesPattern, matchesBinding,
@@ -190,7 +190,7 @@ export function matchPatternDiscriminator(
   // the exact value is then the slice's own rule.
   const fixed = slice.fixed === undefined || path === '$this' || !path ? slice.fixed : getValueAtPath(slice.fixed, path);
   if (fixed !== undefined && fixed !== null) return matchesPattern(value, fixed);
-  if (slice.bindingCodes?.size) return matchesBinding(value, slice.bindingCodes);
+  if (slice.bindingCodes?.size) return matchesBinding(unwrapCodeableReferenceForBinding(value), slice.bindingCodes);
   return (!path || path === '$this') && !slice.bindingValueSet;
 }
 
@@ -233,7 +233,7 @@ function matchUnslicedDescendantConstraints(
     }
   }
   for (const [subPath, codes] of bindingCodeEntries) {
-    if (!matchesBinding(getValueAtPath(value, subPath), codes)) return false;
+    if (!matchesBinding(unwrapCodeableReferenceForBinding(getValueAtPath(value, subPath)), codes)) return false;
   }
   const resolvedPaths = new Set(bindingCodeEntries.map(([subPath]) => subPath));
   if (bindingVsEntries.some(([subPath]) => !resolvedPaths.has(subPath))) return false;

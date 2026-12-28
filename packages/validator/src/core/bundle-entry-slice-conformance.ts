@@ -140,6 +140,7 @@ function getTargetProfileBlockingIssues(issues: ValidationIssue[]): ValidationIs
     if (isIncompleteConformanceIssue(issue)) return false;
     if (issue.severity !== 'error' && issue.severity !== 'fatal') return false;
     if (issue.ruleId === 'profile-targetprofile-match-failed') return false;
+    if (issue.code === 'structural-example-url') return false;
     if (issue.aspect === 'structural' || issue.aspect === 'profile' || issue.aspect === 'invariant') {
       return true;
     }

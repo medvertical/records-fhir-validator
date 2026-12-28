@@ -45,19 +45,38 @@ Existing consumer locks can also retain an affected transitive `js-yaml` version
 see [the lock-refresh guidance](./SECURITY.md#dependency-checks-for-080--6-october-2026) for the
 upstream correction permitted by the existing dependency ranges.
 
+Run the CLI directly with `npx` (no local package cache setup required):
+
 ```sh
-npm install @records-fhir/validator@0.16.0 @records-fhir/validation-types@0.6.0
+# Validate a single JSON, XML, or NDJSON resource (example.org URLs allowed by default)
+npx -p @records-fhir/validator records-fhir-validator ./patient.json
+
+# Pin an Implementation Guide (auto-installs into ~/.fhir/packages when online; add --offline for air-gapped CI)
+npx -p @records-fhir/validator records-fhir-validator ./patient.json --ig de.gematik.isik#5.1.3
+
+# Validate against loose local StructureDefinition / ValueSet / CodeSystem / Questionnaire files or an offline TX Bundle
+npx -p @records-fhir/validator records-fhir-validator ./patient.json --profile-file ./fsh-generated/resources --offline
+
+# Apply the built-in MII KDS 2026 guidance preset
+npx -p @records-fhir/validator records-fhir-validator ./patient.json --advisor @mii-kds
+
+# Execute a gematik Referenzvalidator module directly from a local JAR alongside official tooling
+npx -p @records-fhir/validator records-fhir-validator ./prescription.xml --pack ./referencevalidator-cli.jar#erp --offline
+
+# Emit CI-native JUnit XML or SARIF 2.1.0 reports
+npx -p @records-fhir/validator records-fhir-validator ./fixtures --format=junit --output reports/fhir-junit.xml
+npx -p @records-fhir/validator records-fhir-validator ./fixtures --format=sarif --output results.sarif
 ```
 
-Run the CLI against a JSON, XML, or NDJSON input:
+`@records-fhir/validator` is designed as a fast JavaScript/TypeScript and CI/CD
+feedback loop **alongside** official reference validators (such as the HL7 Java
+Validator and the gematik Referenzvalidator); it does not replace official
+certification tooling or act as an authoritative arbiter.
+
+Or install locally in your project:
 
 ```sh
-npx --no-install records-fhir-validator ./patient.json
-```
-
-Validate a folder and fail CI on warnings:
-
-```sh
+npm install @records-fhir/validator@0.17.0 @records-fhir/validation-types@0.6.2
 npx --no-install records-fhir-validator ./fixtures --fail-on=warning
 ```
 
@@ -209,32 +228,72 @@ Common options:
 | Option | Default | Purpose |
 |---|---|---|
 | `--profile-url <url>` | declared or FHIR-implied profiles, then the base profile | Override profile selection with one canonical profile for every resource. |
+| `--profile-file <path>` | unset | Load loose JSON/XML `StructureDefinition`, `ValueSet`, `CodeSystem`, `Questionnaire`, or FHIR `Bundle` files (including offline terminology expansion bundles) from a file or folder. Repeatable. |
 | `--tx-server <url>` | unset | Consult this FHIR terminology server when local evidence is insufficient. |
+| `--tx-header <Name: Value>` | unset | Add a custom HTTP header for terminology server requests (repeatable; also honors `FHIR_TX_BEARER_TOKEN` env var without printing secrets). |
 | `--package-cache <path>` | Default package sources | Use only this cache. Include FHIR core and the IG dependencies. |
-| `--ig <id#version>` | unset | Pin an installed IG package version. Repeatable. |
+| `--ig <id#version>` | unset | Pin an IG package version. Auto-installs missing packages and transitive dependencies when online; exits `2` with install guidance under `--offline`. Repeatable. |
 | `--lockfile <file>` | unset | Load pinned IG package versions from a `.records-lock.json` file. |
-| `--advisor <file>` | unset | Apply advisor/suppression rules (`AdvisorRule`, HL7 `advisor.json`, Firely QC, gematik JSON). |
-| `--pack <file>` | unset | Apply a `CompiledValidationPack` JSON file (policy, pins, message transforms). |
+| `--write-lockfile <file>` | unset | Resolve the full transitive `package.json` `dependencies` closure of pinned IGs (with SHA-256 manifest/tarball integrity digests, capped at `128` packages) and write a deterministic `.records-lock.json` compatible with `--lockfile`. |
+| `--advisor <file\|@preset>` | unset | Apply advisor/guidance rules (`AdvisorRule`, HL7 `advisor.json`, Firely QC, gematik YAML/JSON, or built-in `@mii-kds`). |
+| `--pack <file[#module]>` | unset | Apply a `CompiledValidationPack` (`.json`/`.zip`) or a gematik Referenzvalidator `.zip` / `referencevalidator-cli.jar#<module>` archive. |
+| `--validation-date <date>` | unset | Simulate validation at `YYYY-MM-DD` for dated pack `dependencyLists`. |
+| `--at-date <YYYY-MM-DD>` | unset | Route dated validation-pack cutover windows using an explicit business date (`resolveCutoverDependencyList`); surfaces `cutoverDate` in `--format=json`. |
+| `--must-support` | off | Enable opt-in US Core `MustSupport` & USCDI choice-group readiness checks; appends additive `mustSupport` summary in `--format=json`. |
+| `--must-support-severity <level>` | `info` | Severity override (`info`, `warning`, `error`) for MustSupport readiness findings (requires `--must-support`). |
+| `--cross-resource` | off | Run cross-resource consistency checks across `Bundle` and `Parameters` entries (prescription/dispense order, PZN/ATC consistency, LOINC unit/method groups). |
+| `--compare-baseline <file>` | unset | Compare current findings against a prior `--format=json` baseline file via `compareValidationRuns`, appending a deterministic `deltaReport` with `reportSha256`. |
+| `--compare-ig <id#version>` | unset | Baseline IG package version for IG upgrade delta comparison (requires `--to-ig`); outputs a deterministic `ValidationDeltaReport` with `reportSha256`. |
+| `--to-ig <id#version>` | unset | Candidate IG package version for IG upgrade delta comparison (requires `--compare-ig`). |
+| `--include-fix-hints` | off | Enrich `--format=json` with deterministic and guided `remediationHints` (`generateRemediationHints`, zero clinical value fabrication). |
+| `--actor <role\|canonical>` | unset | Opt-in FHIR Actor Obligation enforcement (`producer`, `consumer`, `all`, or an `ActorDefinition` canonical/short name) with transitive `inherit-obligations` support; adds `actorObligations` summary in `--format=json`. |
+| `--actor-severity <level>` | `warning` | Severity override (`error`, `warning`, `info`) for actor obligation findings (requires `--actor`). |
+| `--logical-model <spec>` | unset | Validate logical JSON or XML instances (including JSON without `resourceType`) against a `StructureDefinition` with `kind === 'logical'` loaded from a file path or canonical URL. |
+| `--tx-log <file>` | unset | Write a deterministic JSON `TerminologyAuditLogSnapshot` (crumb-trail of local/cache/remote terminology lookups, sanitized of tokens/credentials) via symlink-safe atomic write. |
+| `--include-tx-log` | off | Embed the deterministic `txLog` terminology audit log snapshot in `--format=json` output. |
 | `--stdin` | off | Read a single FHIR JSON or XML resource from stdin (same as passing `-`). |
 | `--offline` | off | Disable package downloads and remote terminology. |
+| `--for-publication` | off | Enforce HL7 IG-Publisher publication checks such as rejecting `example.org` URLs (`structural-example-url`). |
 | `--persist-terminology-index` | off | Opt in to writing a terminology index to an eligible package store. |
+| `--workers <n>` | `1` | Number of worker threads for multi-file validation (`1`-`16`). |
 | `--fhir-version R4\|R4B\|R5\|R6` | `R4` | Select the public FHIR version. |
-| `--fail-on error\|warning\|none` | `error` | Control the process exit threshold. |
-| `--format text\|json\|sarif\|operation-outcome` | `text` | Print human-readable lines, structured JSON, SARIF 2.1.0, or FHIR `OperationOutcome`. |
+| `--fail-on error\|warning\|none` | `error` | Control the process exit threshold. Note: offline unexpandable required bindings emit `warning` (`terminology-binding-unverified`), so use `--fail-on warning` or `--tx-server <url>` to fail CI on unverified bindings. |
+| `--format text\|json\|sarif\|operation-outcome\|junit` | `text` | Print human-readable lines, structured JSON (including `validatorVersion` and `resolvedPackages` provenance on full JSON reports), SARIF 2.1.0, FHIR `OperationOutcome`, or CI-native JUnit XML. |
 | `--output <file>` | stdout | Write validation output to a file. Parent directories are created. |
 | `--summary-only` | off | Omit per-issue output and print only aggregate counts. |
 | `--include <glob>` | `**/*.json`, `**/*.xml`, `**/*.ndjson` | Include matching FHIR input files when walking folders. Repeatable or comma-separated. |
 | `--exclude <glob>` | none | Exclude matching FHIR input files when walking folders. Repeatable or comma-separated. |
 
-Example JSON, SARIF 2.1.0, `OperationOutcome`, and stdin usage:
+> **CI note on `--fail-on` and offline terminology:** When a `ValueSet` uses an intensional filter (such as SNOMED CT `is-a`) or a whole-system include that cannot be expanded offline, the validator emits `terminology-binding-unverified` with `validationComplete: false` (`warning` for `required` bindings; `information` for `extensible`/`preferred`) instead of fabricating a false error. With the default `--fail-on error`, those `warning`s will **not** fail a CI build on their own — pass `--fail-on warning` to gate on unverified bindings offline, or configure `--tx-server <url>` so unexpandable checks delegate via `$validate-code` (local-first). Offline runs still reject deterministically with an `error` when `Coding.system` is not part of the `ValueSet`'s `compose`.
+
+Example JSON, SARIF 2.1.0, JUnit XML, `OperationOutcome`, `--profile-file`, and stdin usage:
 
 ```sh
 npx --no-install records-fhir-validator ./patient.json --format=json
 npx --no-install records-fhir-validator ./fixtures --format=sarif --output results.sarif
+npx --no-install records-fhir-validator ./fixtures --format=junit --output results-junit.xml
 npx --no-install records-fhir-validator ./patient.json --format=operation-outcome
+npx --no-install records-fhir-validator ./patient.json --profile-file ./my-profiles --offline
+npx --no-install records-fhir-validator ./patient.json --advisor @mii-kds
+npx --no-install records-fhir-validator ./prescription.xml --pack ./referencevalidator-cli.jar#erp --offline
 cat ./patient.json | npx --no-install records-fhir-validator --stdin --format=json
-npx --no-install records-fhir-validator ./fixtures --lockfile .records-lock.json --advisor ./advisor.json
+npx --no-install records-fhir-validator ./fixtures --ig de.gematik.isik#5.1.3 --write-lockfile .records-lock.json
+npx --no-install records-fhir-validator ./fixtures --lockfile .records-lock.json --offline --format=json --advisor ./advisor.json
+npx --no-install records-fhir-validator ./patient.json --profile-file ./eu-profiles --actor producer --actor-severity error --format=json
+npx --no-install records-fhir-validator ./hdr-instance.json --logical-model ./StructureDefinition-EHDSHospitalDischargeReport.json --offline
+npx --no-install records-fhir-validator ./patient.json --tx-log ./tx-audit.json --include-tx-log --format=json
+npx --no-install records-fhir-validator ./patient.json --profile-file ./us-core --must-support --must-support-severity warning --include-fix-hints --format=json
+npx --no-install records-fhir-validator ./bundle.json --cross-resource --format=json
+npx --no-install records-fhir-validator ./fixtures --pack ./erp-pack.json --at-date 2027-01-15 --format=json
+npx --no-install records-fhir-validator ./fixtures --compare-baseline ./baseline.json --format=json
+npx --no-install records-fhir-validator ./fixtures --compare-ig hl7.fhir.us.core#6.1.0 --to-ig hl7.fhir.us.core#7.0.0 --format=json
 ```
+
+`@records-fhir/validator` also ships statutory DACH and US identifier/coding checks (German KVNR/LANR/ZANR/IKNR/BSNR/PZN/ICD-10-GM extensions, Austrian SVNR, Swiss AHV-13/GLN/ZSR, and US NPI/MBI/DEA/NDC), opt-in US Core MustSupport readiness, IG upgrade delta reports, dated cutover routing, cross-resource Bundle/Parameters consistency checks, and zero-fabrication remediation hints across both the CLI (`--include-fix-hints`) and `@records-fhir/mcp-server` (`remediationHints`). These checks provide a fast TypeScript/CI feedback loop **complementary to** official reference and testing tooling (such as the HL7 Java Validator, gematik Referenzvalidator, Inferno, and Matchbox); they are not ONC, CMS, or gematik certification tools and do not replace official reference validators.
+
+Capturing `.records-lock.json` via `--write-lockfile <file>` pins the full resolved transitive IG dependency closure (`id`, `version`, `pin`, `dependencies`, and SHA-256 manifest/tarball digests) alongside `validatorVersion`. Every full `--format=json` CI report also emits top-level `validatorVersion` and `resolvedPackages` metadata (and additive `actorObligations` / `txLog` payloads when `--actor` / `--include-tx-log` are enabled) so IG, obligation, or terminology decisions can be audited deterministically alongside official reference validators (such as the HL7 Java Validator, gematik Referenzvalidator, or Matchbox).
+
+In local 0.17.0 benchmarks on bundled + read-only `~/.fhir/packages` stores, persistent package-store indexing reduced `RecordsValidator` initialization + first `Patient` validation from `12,088.6 ms` to `924.0 ms` warm (`13.1x`) and `2,623.9 ms` cold (`4.6x`), while lossless conformance and slicing reuse reduced warm 100-entry IPS Document Bundle validation from `15,235 ms` local warm (`33,000 ms` prior baseline) to `2,764.1 ms` (`5.5x`–`11.9x`) with byte-identical issues. These measurements are local workload figures for fast CI/CD feedback loops complementary to official reference tooling, not certification claims.
 
 Write a CI report while validating only selected files:
 
@@ -282,10 +341,15 @@ Exit codes are stable for CI:
 
 ### Terminology servers
 
-Pass the server's FHIR base URL to the CLI:
+Pass the server's FHIR base URL to the CLI (with optional `FHIR_TX_BEARER_TOKEN` or `--tx-header` for authenticated servers):
 
 ```sh
 npx --no-install records-fhir-validator ./fixtures --tx-server https://terminology.example.org/fhir
+
+# Authenticated terminology server (Bearer token via env var + tenant header)
+FHIR_TX_BEARER_TOKEN="$TOKEN" npx --no-install records-fhir-validator ./fixtures \
+  --tx-server https://terminology.example.org/fhir \
+  --tx-header "X-Tenant-Id: my-tenant"
 ```
 
 In GitHub Actions, add the URL to the validator step's existing inputs:
@@ -295,8 +359,9 @@ with:
   tx-server: https://terminology.example.org/fhir
 ```
 
-Both options are available from version 0.10.6 and use `local-first`. Pass an
-HTTP or HTTPS FHIR base URL. Use the SDK for authenticated endpoints.
+Both options use `local-first`. Pass an HTTP or HTTPS FHIR base URL. Header
+and token values are never logged or echoed by the CLI; use the SDK for
+OAuth2 client-credentials, mTLS, or multi-server routing.
 
 Use `recordsValidator.configureTerminologyResolution()` to connect your own
 FHIR terminology server before validating. Set `serverUrl` to the server's
@@ -467,7 +532,9 @@ FHIR resource object per non-empty line.
         }
       ]
     }
-  ]
+  ],
+  "validatorVersion": "0.17.0",
+  "resolvedPackages": []
 }
 ```
 

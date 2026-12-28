@@ -1,7 +1,8 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import type { BundleCanonicalResolver } from './multi-aspect-bundle-entry-validation.js';
 import type { QuestionnaireContextRegistry } from './questionnaire-context-registry.js';
-import { getProfileSource, type ProfileSourceContext } from '../persistence/index.js';
+import { getProfileSource, getProfileSourcePackageDirectories, type ProfileSourceContext } from '../persistence/index.js';
+import { getActiveExampleUrlPackageScope } from '../validators/type-validator.js';
 import { resolveValueSetPackageDirectories } from '../validators/valueset-package-resource-access.js';
 import { findResourceByCanonicalScan, findResourceInPackages, ValueSetPackageIndexCache } from '../validators/valueset-package-search.js';
 
@@ -52,16 +53,27 @@ async function findQuestionnaire(
   // An IG ships its Questionnaires like its profiles; the reference validator
   // judges a response against the one it loaded with the IG, and its fetcher
   // also finds an IG example by the id the canonical ends in.
-  const directories = resolveValueSetPackageDirectories();
+  // Search active profile-source package directories (e.g. pinned IG views)
+  // before falling back to the unpinned user cache so newer unrelated IG
+  // releases in ~/.fhir/packages cannot hijack an older IG's Questionnaires.
   const major = context.fhirVersion?.slice(1);
   const id = canonicalUrl.slice(canonicalUrl.lastIndexOf('/') + 1);
-  const packaged = await findResourceByCanonicalScan<PackagedQuestionnaire>(
-    directories, canonicalUrl, 'Questionnaire', major, version, questionnaireIndex,
-  ).catch(() => null) ?? (FHIR_ID.test(id)
-    ? await findResourceInPackages<PackagedQuestionnaire>(
-      directories, canonicalUrl, [`example/Questionnaire-${id}.json`], major, version,
-    ).catch(() => null)
-    : null);
+  const scopedDirectories = Array.from(new Set([
+    ...(getActiveExampleUrlPackageScope()?.packageDirectories ?? []),
+    ...getProfileSourcePackageDirectories(),
+  ]));
+  const findInDirectories = async (dirs: string[]): Promise<PackagedQuestionnaire | null> => {
+    if (dirs.length === 0) return null;
+    return await findResourceByCanonicalScan<PackagedQuestionnaire>(
+      dirs, canonicalUrl, 'Questionnaire', major, version, questionnaireIndex,
+    ).catch(() => null) ?? (FHIR_ID.test(id)
+      ? await findResourceInPackages<PackagedQuestionnaire>(
+        dirs, canonicalUrl, [`example/Questionnaire-${id}.json`], major, version,
+      ).catch(() => null)
+      : null);
+  };
+  const packaged = (await findInDirectories(scopedDirectories))
+    ?? (await findInDirectories(resolveValueSetPackageDirectories()));
   return isMatchingQuestionnaire(packaged, canonicalUrl, version) ? packaged : undefined;
 }
 

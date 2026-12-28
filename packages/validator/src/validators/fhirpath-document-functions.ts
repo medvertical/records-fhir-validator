@@ -1,3 +1,5 @@
+import fhirpath from 'fhirpath';
+import { numberSource } from '../input/fhir-xml-node-converter.js';
 import type { SubsumptionOutcome } from './code-system-validation-evidence.js';
 import type { ValueSetCache } from './valueset-cache.js';
 import type { CodeBindingOutcome } from './valueset-types.js';
@@ -14,8 +16,9 @@ export type FHIRPathInvocationParameterType =
   | 'Number'
   | 'String';
 export type FHIRPathInvocationTable = Record<string, {
-  fn: (inputs: unknown[], argument: unknown) => unknown;
+  fn: (inputs: unknown[], ...args: unknown[]) => unknown;
   arity: Record<number, FHIRPathInvocationParameterType[]>;
+  internalStructures?: boolean;
 }>;
 
 export interface FHIRPathTerminologyResolver {
@@ -183,6 +186,12 @@ type ObjectRecord = Record<string, unknown>;
 interface ResourceNodeLike extends ObjectRecord {
     data: unknown;
     _data?: unknown;
+    fhirNodeDataType?: unknown;
+    parentResNode?: unknown;
+    propName?: unknown;
+    index?: unknown;
+    ctx?: unknown;
+    convertData?: () => unknown;
 }
 
 type ResourceNodeFactory = {
@@ -268,18 +277,21 @@ export function createDocumentFhirPathFunctions(
   const effectiveBundle = resolveBundle(bundle, rootResource);
   return {
     section: {
-      fn: (inputs: unknown[], arg1: unknown, arg2?: unknown) =>
-        evaluateSectionFunction(inputs, arg1, arg2, effectiveBundle),
+      fn: function (this: unknown, inputs: unknown[], arg1: unknown, arg2?: unknown) {
+        return evaluateSectionFunction(inputs, arg1, arg2, effectiveBundle, this);
+      },
       arity: { 1: ['String'], 2: ['String', 'String'] },
     },
     entryIn: {
-      fn: (inputs: unknown[], valueSetArg: unknown) =>
-        evaluateEntryInFunction(inputs, valueSetArg, effectiveBundle, cache, resolvedMemberships),
+      fn: function (this: unknown, inputs: unknown[], valueSetArg: unknown) {
+        return evaluateEntryInFunction(inputs, valueSetArg, effectiveBundle, cache, resolvedMemberships, this);
+      },
       arity: { 1: ['String'] },
     },
     resourcesIn: {
-      fn: (inputs: unknown[], valueSetArg: unknown) =>
-        evaluateResourcesInFunction(inputs, valueSetArg, effectiveBundle, cache, resolvedMemberships),
+      fn: function (this: unknown, inputs: unknown[], valueSetArg: unknown) {
+        return evaluateResourcesInFunction(inputs, valueSetArg, effectiveBundle, cache, resolvedMemberships, this);
+      },
       arity: { 1: ['String'] },
     },
   };
@@ -338,6 +350,7 @@ function evaluateSectionFunction(
   arg1: unknown,
   arg2: unknown,
   fallbackBundle: FhirRecord | undefined,
+  evaluationContext?: unknown,
 ): unknown[] {
   const s1 = asSingleString(arg1);
   const s2 = asSingleString(arg2);
@@ -360,7 +373,9 @@ function evaluateSectionFunction(
       if (comp) collectMatchingSections(comp.section, targetSystem, targetCode, matches);
     }
   }
-  return matches;
+  return evaluationContext && inputs.length > 0
+    ? matches.map(section => makeTypedResourceNode(inputs[0], evaluationContext, section))
+    : matches;
 }
 
 function evaluateEntryInFunction(
@@ -369,6 +384,7 @@ function evaluateEntryInFunction(
   bundle: FhirRecord | undefined,
   cache: ValueSetCache,
   resolvedMemberships?: ReadonlyMap<string, Set<string>>,
+  evaluationContext?: unknown,
 ): unknown[] {
   const valueSetUrl = asSingleString(valueSetArg);
   if (!valueSetUrl || !bundle) return [];
@@ -376,7 +392,7 @@ function evaluateEntryInFunction(
   if (!expanded || expanded.size === 0) return [];
 
   const resourceIndex = indexBundleEntries(bundle);
-  const results: FhirRecord[] = [];
+  const results: unknown[] = [];
   const seen = new WeakSet<object>();
 
   for (const rawSection of inputs) {
@@ -391,7 +407,7 @@ function evaluateEntryInFunction(
       if (!target || seen.has(target)) continue;
       if (resourceMatchesValueSet(target, expanded)) {
         seen.add(target);
-        results.push(target);
+        results.push(evaluationContext ? makeTypedResourceNode(rawSection, evaluationContext, target) : target);
       }
     }
   }
@@ -404,13 +420,14 @@ function evaluateResourcesInFunction(
   fallbackBundle: FhirRecord | undefined,
   cache: ValueSetCache,
   resolvedMemberships?: ReadonlyMap<string, Set<string>>,
+  evaluationContext?: unknown,
 ): unknown[] {
   const valueSetUrl = asSingleString(valueSetArg);
   if (!valueSetUrl) return [];
   const expanded = resolvedMemberships?.get(valueSetUrl) ?? cache.getExpandedCodesForMembership(valueSetUrl);
   if (!expanded || expanded.size === 0) return [];
 
-  const results: FhirRecord[] = [];
+  const results: unknown[] = [];
   const seen = new WeakSet<object>();
 
   for (const rawInput of inputs) {
@@ -423,7 +440,7 @@ function evaluateResourcesInFunction(
       if (!res || seen.has(res)) continue;
       if (resourceMatchesValueSet(res, expanded)) {
         seen.add(res);
-        results.push(res);
+        results.push(evaluationContext ? makeTypedResourceNode(rawInput, evaluationContext, res) : res);
       }
     }
   }
@@ -565,4 +582,347 @@ function asSingleString(arg: unknown): string | undefined {
 
 function toRecord(value: unknown): FhirRecord | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as FhirRecord : undefined;
+}
+
+export type BoundaryKind = 'lowBoundary' | 'highBoundary';
+
+export interface FpDecimalValue extends ObjectRecord {
+  asStr: string;
+  decimalPlaces: number;
+  toNumber(): number;
+}
+
+export interface ParsedDecimalLexeme {
+  negative: boolean;
+  intDigits: string;
+  fracDigits: string;
+  exponent: number;
+}
+
+export type TemporalClassification =
+  | { kind: 'Date'; text: string }
+  | { kind: 'DateTime'; text: string }
+  | { kind: 'Time'; text: string };
+
+export type NormalizedPrecisionArg =
+  | { kind: 'default' }
+  | { kind: 'empty' }
+  | { kind: 'invalid' }
+  | { kind: 'value'; value: number };
+
+const MAX_DECIMAL_LEXEME_LENGTH = 128;
+const MAX_DECIMAL_EXPONENT = 64;
+const MAX_BOUNDARY_DECIMAL_PRECISION = 31;
+const DECIMAL_LEXEME_RE = /^([+-])?(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/;
+const DATE_ONLY_RE = /^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$/;
+const DATETIME_RE = /^(\d{4})(?:-(\d{2})(?:-(\d{2})(?:T(?:(\d{2})(?::(\d{2})(?::(\d{2})(?:\.(\d+))?)?)?(Z|[+-]\d{2}:\d{2})?)?)?)?)?(T)?$/;
+const TIME_RE = /^T?(\d{2})(?::(\d{2})(?::(\d{2})(?:\.(\d+))?)?)?$/;
+
+const QUANTITY_DATA_TYPES = new Set([
+  'Quantity', 'SimpleQuantity', 'Age', 'Count', 'Distance', 'Duration', 'MoneyQuantity',
+]);
+const NON_TEMPORAL_PRIMITIVE_TYPES = new Set([
+  'string', 'code', 'id', 'uri', 'url', 'canonical', 'oid', 'uuid', 'markdown', 'base64Binary', 'xhtml', 'boolean',
+]);
+const DATETIME_BOUNDARY_PRECISIONS = new Set([4, 6, 8, 10, 12, 14, 17]);
+const DATE_BOUNDARY_PRECISIONS = new Set([4, 6, 8]);
+const TIME_BOUNDARY_PRECISIONS = new Set([2, 4, 6, 9]);
+
+type CompiledLiteralConverter = ReturnType<typeof fhirpath.compile<{ async: false; resolveInternalTypes: false }>>;
+let toDateCompiled: CompiledLiteralConverter | undefined;
+let toDateTimeCompiled: CompiledLiteralConverter | undefined;
+let toTimeCompiled: CompiledLiteralConverter | undefined;
+
+function buildFpDate(dateStr: string): unknown {
+  toDateCompiled ??= fhirpath.compile('%s.toDate()', undefined, { async: false, resolveInternalTypes: false });
+  const out = toDateCompiled({}, { s: dateStr });
+  return Array.isArray(out) && out.length === 1 ? out[0] : dateStr;
+}
+
+function buildFpDateTime(dateTimeStr: string): unknown {
+  toDateTimeCompiled ??= fhirpath.compile('%s.toDateTime()', undefined, { async: false, resolveInternalTypes: false });
+  const out = toDateTimeCompiled({}, { s: dateTimeStr });
+  return Array.isArray(out) && out.length === 1 ? out[0] : dateTimeStr;
+}
+
+function buildFpTime(timeStr: string): unknown {
+  toTimeCompiled ??= fhirpath.compile('%s.toTime()', undefined, { async: false, resolveInternalTypes: false });
+  const out = toTimeCompiled({}, { s: timeStr });
+  return Array.isArray(out) && out.length === 1 ? out[0] : timeStr;
+}
+
+export function isFpDecimal(value: unknown): value is FpDecimalValue {
+  return isObjectRecord(value)
+    && typeof value.asStr === 'string'
+    && typeof value.decimalPlaces === 'number'
+    && typeof value.toNumber === 'function';
+}
+
+export function isFhirPathQuantityLiteral(item: unknown): item is ObjectRecord & { value: unknown; unit: string } {
+  return isObjectRecord(item)
+    && item.constructor?.name === 'FP_Quantity'
+    && 'value' in item
+    && typeof item.unit === 'string';
+}
+
+export function isPlainQuantityLike(value: unknown): value is ObjectRecord {
+  return isObjectRecord(value)
+    && !('fhirNodeDataType' in value)
+    && !('resourceType' in value)
+    && 'value' in value
+    && ('unit' in value || 'code' in value || 'system' in value || 'comparator' in value);
+}
+
+export function extractQuantityObjectNode(item: unknown): { node: ObjectRecord; data: ObjectRecord } | null {
+  if (!isFhirPathResourceNode(item) || !isObjectRecord(item.data)) return null;
+  const nodeType = typeof item.fhirNodeDataType === 'string' ? item.fhirNodeDataType : undefined;
+  if ((nodeType && QUANTITY_DATA_TYPES.has(nodeType)) || isPlainQuantityLike(item.data)) {
+    return { node: item, data: item.data };
+  }
+  return null;
+}
+
+function extractOwnerNumberLexeme(node: unknown, numericValue: number): string | undefined {
+  if (!isFhirPathResourceNode(node)) return undefined;
+  const parent = isFhirPathResourceNode(node.parentResNode) ? node.parentResNode : undefined;
+  const owner = parent?.data;
+  if (!owner || typeof owner !== 'object') return undefined;
+  if (typeof node.index === 'number') {
+    if (Array.isArray(owner)) {
+      const fromArray = numberSource(owner, String(node.index), numericValue);
+      if (fromArray !== undefined) return fromArray;
+    } else if (typeof node.propName === 'string') {
+      const propVal = (owner as ObjectRecord)[node.propName];
+      if (Array.isArray(propVal)) {
+        const fromPropArray = numberSource(propVal, String(node.index), numericValue);
+        if (fromPropArray !== undefined) return fromPropArray;
+      }
+    }
+  }
+  if (typeof node.propName === 'string') {
+    const direct = numberSource(owner, node.propName, numericValue);
+    if (direct !== undefined) return direct;
+    if (typeof node.fhirNodeDataType === 'string' && node.fhirNodeDataType.length > 0) {
+      const choiceKey = `${node.propName}${node.fhirNodeDataType[0].toUpperCase()}${node.fhirNodeDataType.slice(1)}`;
+      return numberSource(owner, choiceKey, numericValue);
+    }
+  }
+  return undefined;
+}
+
+export function extractNumericLexeme(item: unknown, ownerObj?: object, ownerKey?: string): string | null {
+  const raw = unwrapFhirPathValue(item);
+  if (isFpDecimal(raw)) {
+    const num = raw.toNumber();
+    const recorded = (ownerObj && ownerKey !== undefined ? numberSource(ownerObj, ownerKey, num) : undefined)
+      ?? extractOwnerNumberLexeme(item, num);
+    return (recorded ?? raw.asStr).trim();
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return null;
+    const recorded = (ownerObj && ownerKey !== undefined ? numberSource(ownerObj, ownerKey, raw) : undefined)
+      ?? extractOwnerNumberLexeme(item, raw);
+    return (recorded ?? (Object.is(raw, -0) ? '-0' : String(raw))).trim();
+  }
+  return typeof raw === 'bigint' ? raw.toString() : null;
+}
+
+export function parseBoundedDecimalLexeme(lexeme: string): ParsedDecimalLexeme | null {
+  if (lexeme.length === 0 || lexeme.length > MAX_DECIMAL_LEXEME_LENGTH) return null;
+  const match = DECIMAL_LEXEME_RE.exec(lexeme);
+  if (!match) return null;
+  const exponent = match[4] !== undefined ? Number(match[4]) : 0;
+  if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > MAX_DECIMAL_EXPONENT) return null;
+  return { negative: match[1] === '-', intDigits: match[2], fracDigits: match[3] ?? '', exponent };
+}
+
+export function computeDecimalBoundary(
+  lexeme: string,
+  name: BoundaryKind,
+  requestedPrecision: number,
+): FpDecimalValue | null {
+  if (!Number.isInteger(requestedPrecision)
+    || requestedPrecision < 0
+    || requestedPrecision > MAX_BOUNDARY_DECIMAL_PRECISION) {
+    return null;
+  }
+  const parsed = parseBoundedDecimalLexeme(lexeme);
+  if (!parsed) return null;
+
+  const fracLen = parsed.fracDigits.length;
+  const workScale = Math.max(0, fracLen + 1 - parsed.exponent, requestedPrecision + 1);
+  const mantissa = BigInt(parsed.intDigits + parsed.fracDigits);
+  const scaledMag = mantissa * (10n ** BigInt(workScale + parsed.exponent - fracLen));
+  const scaledHalfUlp = 5n * (10n ** BigInt(workScale + parsed.exponent - fracLen - 1));
+  const signedExact = parsed.negative ? -scaledMag : scaledMag;
+  const boundaryExact = name === 'lowBoundary' ? signedExact - scaledHalfUlp : signedExact + scaledHalfUlp;
+
+  const divisor = 10n ** BigInt(workScale - requestedPrecision);
+  const halfDivisor = divisor / 2n;
+  let roundedMag: bigint;
+  let resultNegative: boolean;
+  if (name === 'lowBoundary') {
+    if (boundaryExact >= 0n) { roundedMag = boundaryExact / divisor; resultNegative = false; }
+    else { roundedMag = (-boundaryExact + halfDivisor) / divisor; resultNegative = true; }
+  } else if (boundaryExact >= 0n) {
+    roundedMag = (boundaryExact + halfDivisor) / divisor; resultNegative = false;
+  } else {
+    roundedMag = (-boundaryExact) / divisor; resultNegative = roundedMag > 0n;
+  }
+
+  const digits = roundedMag.toString().padStart(requestedPrecision + 1, '0');
+  const unsigned = requestedPrecision === 0
+    ? digits
+    : `${digits.slice(0, -requestedPrecision)}.${digits.slice(-requestedPrecision)}`;
+  return fhirpath.FP_Decimal.getDecimal(`${resultNegative ? '-' : ''}${unsigned}`) as unknown as FpDecimalValue;
+}
+
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) return (year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)) ? 29 : 28;
+  return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
+}
+
+function isValidCalendarDate(year: number, month: number | null, day: number | null): boolean {
+  if (month === null) return true;
+  if (month < 1 || month > 12) return false;
+  return day === null || (day >= 1 && day <= daysInMonth(year, month));
+}
+
+function pad2(n: number): string { return n < 10 ? `0${n}` : String(n); }
+
+function formatMilliseconds(rawFraction: string | undefined, isHigh: boolean): string {
+  if (!rawFraction) return isHigh ? '999' : '000';
+  return rawFraction.length >= 3 ? rawFraction.slice(0, 3) : rawFraction.padEnd(3, isHigh ? '9' : '0');
+}
+
+export function classifyTemporalInput(item: unknown): TemporalClassification | null {
+  if (isFhirPathResourceNode(item)) {
+    if (item.data === null || item.data === undefined) return null;
+    const nodeType = typeof item.fhirNodeDataType === 'string' ? item.fhirNodeDataType : undefined;
+    if (nodeType && NON_TEMPORAL_PRIMITIVE_TYPES.has(nodeType)) return null;
+    if (typeof item.data === 'string') {
+      if (nodeType === 'date') return { kind: 'Date', text: item.data };
+      if (nodeType === 'dateTime' || nodeType === 'instant') return { kind: 'DateTime', text: item.data };
+      if (nodeType === 'time') return { kind: 'Time', text: item.data };
+    }
+    const converted = typeof item.convertData === 'function' ? item.convertData() : item.data;
+    return converted !== item ? classifyTemporalObjectOrString(converted, nodeType) : null;
+  }
+  return classifyTemporalObjectOrString(item, undefined);
+}
+
+function classifyTemporalObjectOrString(raw: unknown, hintedType: string | undefined): TemporalClassification | null {
+  if (isObjectRecord(raw) && typeof raw.asStr === 'string') {
+    const ctorName = raw.constructor?.name;
+    if (ctorName === 'FP_Date') return { kind: 'Date', text: raw.asStr };
+    if (ctorName === 'FP_DateTime' || ctorName === 'FP_Instant') return { kind: 'DateTime', text: raw.asStr };
+    if (ctorName === 'FP_Time') return { kind: 'Time', text: raw.asStr };
+  }
+  if (typeof raw !== 'string') return null;
+  if (hintedType === 'date') return { kind: 'Date', text: raw };
+  if (hintedType === 'dateTime' || hintedType === 'instant') return { kind: 'DateTime', text: raw };
+  if (hintedType === 'time') return { kind: 'Time', text: raw };
+  if (raw.startsWith('T') || TIME_RE.test(raw)) return { kind: 'Time', text: raw };
+  if (raw.includes('T')) return { kind: 'DateTime', text: raw };
+  return DATE_ONLY_RE.test(raw) ? { kind: 'Date', text: raw } : null;
+}
+
+export function computeTemporalPrecision(temporal: TemporalClassification): number | null {
+  if (temporal.kind === 'Time') {
+    const m = TIME_RE.exec(temporal.text);
+    if (!m) return null;
+    const hour = Number(m[1]);
+    const minute = m[2] !== undefined ? Number(m[2]) : null;
+    const second = m[3] !== undefined ? Number(m[3]) : null;
+    if (hour > 23 || (minute !== null && minute > 59) || (second !== null && second > 60)) return null;
+    return m[4] !== undefined ? 9 : second !== null ? 6 : minute !== null ? 4 : 2;
+  }
+  const m = DATETIME_RE.exec(temporal.text);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = m[2] !== undefined ? Number(m[2]) : null;
+  const day = m[3] !== undefined ? Number(m[3]) : null;
+  if (!isValidCalendarDate(year, month, day)) return null;
+  const hour = m[4] !== undefined ? Number(m[4]) : null;
+  const minute = m[5] !== undefined ? Number(m[5]) : null;
+  const second = m[6] !== undefined ? Number(m[6]) : null;
+  if ((hour !== null && hour > 23) || (minute !== null && minute > 59) || (second !== null && second > 60)) return null;
+  if (temporal.kind === 'Date' && hour !== null) return null;
+  return m[7] !== undefined ? 17 : second !== null ? 14 : minute !== null ? 12 : hour !== null ? 10 : day !== null ? 8 : month !== null ? 6 : 4;
+}
+
+export function computeTemporalBoundary(
+  temporal: TemporalClassification,
+  isHigh: boolean,
+  requestedPrecision: number | undefined,
+): unknown | null {
+  if (temporal.kind === 'Time') {
+    const prec = requestedPrecision ?? 9;
+    if (!TIME_BOUNDARY_PRECISIONS.has(prec)) return null;
+    const m = TIME_RE.exec(temporal.text);
+    if (!m) return null;
+    const hour = Number(m[1]);
+    const minute = m[2] !== undefined ? Number(m[2]) : (isHigh ? 59 : 0);
+    const secondRaw = m[3] !== undefined ? Number(m[3]) : (isHigh ? 59 : 0);
+    const second = secondRaw === 60 ? 59 : secondRaw;
+    if (hour > 23 || minute > 59 || second > 59) return null;
+    let formatted = pad2(hour);
+    if (prec >= 4) formatted += `:${pad2(minute)}`;
+    if (prec >= 6) formatted += `:${pad2(second)}`;
+    if (prec >= 9) formatted += `.${formatMilliseconds(m[4], isHigh)}`;
+    return buildFpTime(formatted);
+  }
+  const isDateOnly = temporal.kind === 'Date';
+  const prec = requestedPrecision ?? (isDateOnly ? 8 : 17);
+  if (!(isDateOnly ? DATE_BOUNDARY_PRECISIONS : DATETIME_BOUNDARY_PRECISIONS).has(prec)) return null;
+  const m = DATETIME_RE.exec(temporal.text);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const parsedMonth = m[2] !== undefined ? Number(m[2]) : null;
+  const parsedDay = m[3] !== undefined ? Number(m[3]) : null;
+  if (!isValidCalendarDate(year, parsedMonth, parsedDay)) return null;
+  const month = parsedMonth ?? (isHigh ? 12 : 1);
+  const day = parsedDay ?? (isHigh ? daysInMonth(year, month) : 1);
+  const hour = m[4] !== undefined ? Number(m[4]) : (isHigh ? 23 : 0);
+  const minute = m[5] !== undefined ? Number(m[5]) : (isHigh ? 59 : 0);
+  const secondRaw = m[6] !== undefined ? Number(m[6]) : (isHigh ? 59 : 0);
+  const second = secondRaw === 60 ? 59 : secondRaw;
+  if (hour > 23 || minute > 59 || second > 59) return null;
+  const yearStr = String(year).padStart(4, '0');
+  if (prec === 4) return isDateOnly ? buildFpDate(yearStr) : buildFpDateTime(yearStr);
+  const ymStr = `${yearStr}-${pad2(month)}`;
+  if (prec === 6) return isDateOnly ? buildFpDate(ymStr) : buildFpDateTime(ymStr);
+  const ymdStr = `${ymStr}-${pad2(day)}`;
+  if (prec === 8) return isDateOnly ? buildFpDate(ymdStr) : buildFpDateTime(ymdStr);
+  const tz = m[8] ?? (parsedDay === null && requestedPrecision === undefined ? '' : (isHigh ? '-12:00' : '+14:00'));
+  let timePart = pad2(hour);
+  if (prec >= 12) timePart += `:${pad2(minute)}`;
+  if (prec >= 14) timePart += `:${pad2(second)}`;
+  if (prec >= 17) timePart += `.${formatMilliseconds(m[7], isHigh)}`;
+  return buildFpDateTime(`${ymdStr}T${timePart}${tz}`);
+}
+
+export function normalizeBoundaryPrecisionArg(precisionArg: unknown, fnName: string): NormalizedPrecisionArg {
+  if (precisionArg === undefined) return { kind: 'default' };
+  if (Array.isArray(precisionArg)) {
+    if (precisionArg.length === 0) return { kind: 'empty' };
+    if (precisionArg.length > 1) throw new Error(`${fnName}() precision argument must be a singleton Integer`);
+    return normalizeSinglePrecision(precisionArg[0]);
+  }
+  return normalizeSinglePrecision(precisionArg);
+}
+
+function normalizeSinglePrecision(rawArg: unknown): NormalizedPrecisionArg {
+  if (isFhirPathResourceNode(rawArg) && (rawArg.data === null || rawArg.data === undefined)) return { kind: 'empty' };
+  const val = unwrapFhirPathValue(rawArg);
+  if (isFpDecimal(val)) {
+    const n = val.toNumber();
+    return Number.isInteger(n) ? { kind: 'value', value: n } : { kind: 'invalid' };
+  }
+  if (typeof val === 'number') return Number.isInteger(val) ? { kind: 'value', value: val } : { kind: 'invalid' };
+  if (typeof val === 'bigint') {
+    const n = Number(val);
+    return Number.isSafeInteger(n) ? { kind: 'value', value: n } : { kind: 'invalid' };
+  }
+  return { kind: 'invalid' };
 }

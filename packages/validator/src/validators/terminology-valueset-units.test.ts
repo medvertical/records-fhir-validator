@@ -360,6 +360,30 @@ describe("terminology-batch-coalescer", () => {
       expect(transport.get).toHaveBeenCalledTimes(4);
     });
 
+    it('rejects queued batch items on HTTP 503 gateway overload without fanning out individual retry storms or poisoning batch capability', async () => {
+      await probeBatchServer(SERVER_A);
+      transport.post.mockRejectedValueOnce(new TerminologyHttpError('Service Unavailable', {
+        response: { status: 503, statusText: 'Service Unavailable', data: { resourceType: 'OperationOutcome' } },
+      }));
+
+      const broker = new TerminologyRequestBroker({ batchOptions: { windowMs: 10, maxBatchSize: 20 } });
+      const client = new TerminologyApiClient(
+        { strategy: 'server-first', serverUrl: SERVER_A },
+        undefined, undefined, undefined, broker,
+      );
+
+      const results = await Promise.all([
+        client.validateCodeAttempt('s1', SYSTEM, VS_URL, 'required'),
+        client.validateCodeAttempt('s2', SYSTEM, VS_URL, 'required'),
+        client.validateCodeAttempt('s3', SYSTEM, VS_URL, 'required'),
+      ]);
+
+      expect(results.map(r => r.reason)).toEqual(['server-failure', 'server-failure', 'server-failure']);
+      expect(transport.post).toHaveBeenCalledTimes(1);
+      expect(transport.get).not.toHaveBeenCalled();
+      expect(isTerminologyServerBatchUnsupported(SERVER_A)).toBe(false);
+    });
+
     it('never mixes separate servers or different auth/header signatures into one batch', async () => {
       const authOne: TerminologyResolutionConfig['auth'] = { type: 'bearer', token: 'token-1' };
       const authTwo: TerminologyResolutionConfig['auth'] = { type: 'bearer', token: 'token-2' };

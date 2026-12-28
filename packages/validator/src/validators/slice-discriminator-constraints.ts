@@ -352,6 +352,96 @@ export function hasUnslicedDescendantConstraint(
   );
 }
 
+const CODEABLE_REFERENCE_KEYS = new Set(['id', 'extension', 'concept', 'reference', '_reference']);
+
+export function unwrapCodeableReferenceForBinding(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(unwrapCodeableReferenceForBinding);
+  if (!isRecord(value) || 'coding' in value || 'code' in value || !isRecord(value.concept)) return value;
+  if (!Object.keys(value).every(key => CODEABLE_REFERENCE_KEYS.has(key))) return value;
+  return value.concept;
+}
+
+export function childBindingPathApplies(
+  relativePath: string,
+  rawDiscriminatorPaths: readonly string[],
+): boolean {
+  const strippedRelative = stripSliceLabels(relativePath);
+  const concreteRelative = normalizeChoiceLabeledPath(relativePath);
+  const isChoiceSlice = strippedRelative !== concreteRelative;
+
+  for (const rawPath of rawDiscriminatorPaths) {
+    if (!rawPath || rawPath === '$this' || rawPath.startsWith('resolve()')) continue;
+    const trimmed = rawPath.startsWith('$this.') ? rawPath.slice('$this.'.length) : rawPath;
+    const definitionPath = normalizeChildConstraintPath(trimmed);
+    const instancePath = normalizeChoiceInstancePath(trimmed);
+    const isSpecificChoice = instancePath !== definitionPath;
+
+    if (isSpecificChoice) {
+      if (isChoiceSlice) {
+        if (concreteRelative === instancePath || instancePath.startsWith(`${concreteRelative}.`)) return true;
+      } else if (strippedRelative === definitionPath || definitionPath.startsWith(`${strippedRelative}.`)) {
+        return true;
+      }
+      continue;
+    }
+
+    if (
+      concreteRelative === instancePath
+      || instancePath.startsWith(`${concreteRelative}.`)
+      || strippedRelative === definitionPath
+      || definitionPath.startsWith(`${strippedRelative}.`)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function normalizeChoiceInstancePath(path: string): string {
+  return path.replace(
+    /([A-Za-z][A-Za-z0-9]*)\.ofType\((?:FHIR\.)?([A-Za-z][A-Za-z0-9]*)\)/g,
+    (_match, property: string, type: string) => `${property}${type[0].toUpperCase()}${type.slice(1)}`,
+  );
+}
+
+function normalizeChoiceLabeledPath(path: string): string {
+  return path
+    .split('.')
+    .map(segment => normalizeSliceLabeledSegment(segment))
+    .join('.');
+}
+
+function getMatchingChildBindingEntries<T>(
+  map: ReadonlyMap<string, T> | undefined,
+  candidateDefPath: string,
+  rawDiscriminatorPath?: string,
+): Array<[string, T]> {
+  if (!map || map.size === 0) return [];
+  if (map.has(candidateDefPath)) return [[candidateDefPath, map.get(candidateDefPath)!]];
+
+  const rawTrimmed = rawDiscriminatorPath
+    ? (rawDiscriminatorPath.startsWith('$this.') ? rawDiscriminatorPath.slice('$this.'.length) : rawDiscriminatorPath)
+    : candidateDefPath;
+  const instanceTarget = normalizeChoiceInstancePath(rawTrimmed);
+  const definitionTarget = normalizeChildConstraintPath(rawTrimmed);
+  const isSpecificChoice = instanceTarget !== definitionTarget && candidateDefPath === definitionTarget;
+
+  const matches: Array<[string, T]> = [];
+  for (const [key, value] of map.entries()) {
+    const strippedKey = stripSliceLabels(key);
+    const concreteKey = normalizeChoiceLabeledPath(key);
+    const keyIsChoiceSlice = strippedKey !== concreteKey;
+    if (isSpecificChoice) {
+      if (keyIsChoiceSlice ? concreteKey === instanceTarget : strippedKey === candidateDefPath) {
+        matches.push([key, value]);
+      }
+    } else if (concreteKey === candidateDefPath || strippedKey === candidateDefPath) {
+      matches.push([key, value]);
+    }
+  }
+  return matches;
+}
+
 /**
  * A binding discriminates only through the codes its value set expands to. A
  * value set with no local expansion (MDC clock types) leaves the slice
@@ -363,7 +453,9 @@ export function hasDirectDiscriminatorEvidence(slice: SliceDefinition, path: str
   for (const candidate of candidateChildConstraintPaths(normalizedChildPath)) {
     if (slice.childFixed && getChildConstraints(slice.childFixed, candidate).length > 0) return true;
     if (slice.childPatterns && getChildConstraints(slice.childPatterns, candidate).length > 0) return true;
-    if (slice.childBindingCodes?.has(candidate)) return true;
+    if (getMatchingChildBindingEntries(slice.childBindingCodes, candidate, path).some(([, codes]) => codes.size > 0)) {
+      return true;
+    }
   }
   if (hasUnslicedDescendantConstraint(slice, normalizedChildPath)) return true;
   if ((!normalizedChildPath || normalizedChildPath === '$this') && hasWholeElementChildConstraintEvidence(slice)) {
@@ -383,11 +475,15 @@ export function hasUnresolvedChildBindingDiscriminator(
   if (discriminator.type !== 'value' && discriminator.type !== 'pattern') return false;
   const normalizedChildPath = normalizeChildConstraintPath(discriminator.path);
   const paths = candidateChildConstraintPaths(normalizedChildPath);
-  const directUnresolved = paths.some(path => slice.childBindingValueSets?.has(path)
-    && !slice.childBindingCodes?.get(path)?.size
-    && !paths.some(candidate =>
+  const directUnresolved = paths.some(path => {
+    const bindingEntries = getMatchingChildBindingEntries(slice.childBindingValueSets, path, discriminator.path);
+    if (bindingEntries.length === 0) return false;
+    const hasUnresolvedEntry = bindingEntries.some(([key]) => !slice.childBindingCodes?.get(key)?.size);
+    if (!hasUnresolvedEntry) return false;
+    return !paths.some(candidate =>
       (slice.childFixed && getChildConstraints(slice.childFixed, candidate).length > 0)
-      || (slice.childPatterns && getChildConstraints(slice.childPatterns, candidate).length > 0)));
+      || (slice.childPatterns && getChildConstraints(slice.childPatterns, candidate).length > 0));
+  });
   if (directUnresolved) return true;
   if (normalizedChildPath === '$this') return false;
   if (hasDirectDiscriminatorEvidence(slice, discriminator.path)) return false;
@@ -421,11 +517,18 @@ export function matchChildBindingDiscriminator(
   childPath: string,
   elementValue: unknown,
   matchesCodes: (value: unknown, codes: Set<string>) => boolean,
+  rawDiscriminatorPath?: string,
 ): boolean | null {
+  const unwrapped = unwrapCodeableReferenceForBinding(elementValue);
   for (const path of candidateChildConstraintPaths(childPath)) {
-    const codes = slice.childBindingCodes?.get(path);
-    if (codes?.size) return matchesCodes(elementValue, codes);
-    if (slice.childBindingValueSets?.has(path)) return false;
+    const codeEntries = getMatchingChildBindingEntries(slice.childBindingCodes, path, rawDiscriminatorPath)
+      .filter(([, codes]) => codes.size > 0);
+    if (codeEntries.length > 0) {
+      return codeEntries.some(([, codes]) => matchesCodes(unwrapped, codes));
+    }
+    if (getMatchingChildBindingEntries(slice.childBindingValueSets, path, rawDiscriminatorPath).length > 0) {
+      return false;
+    }
   }
   return null;
 }
@@ -458,7 +561,7 @@ export function matchWholeElementChildConstraints(
       hasConstraint = true;
       const actual = getChildConstraintValue(elementValue, childPath);
       if (hasRequired && isOptionalChildConstraint(slice, childPath) && (actual === undefined || actual === null)) continue;
-      if (!matchesBindingFn(actual, codes)) return false;
+      if (!matchesBindingFn(unwrapCodeableReferenceForBinding(actual), codes)) return false;
     }
   }
   return hasConstraint ? true : null;

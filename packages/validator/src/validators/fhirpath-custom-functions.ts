@@ -1,13 +1,33 @@
 import fhirpath from 'fhirpath';
+import { createRequire } from 'node:module';
 import { findConcreteChoiceProperty } from '../core/fhir-primitive-sidecar.js';
 import { getFhirPathModel } from '../core/fhirpath-context.js';
 import { isRecord } from '../core/profile-loader-utils.js';
-import { createConformsToFunction, type ProfileConformanceLookup } from './fhirpath-as-operator-rewrite.js';
-import { createDocumentFhirPathFunctions, unwrapFhirPathNavigable, unwrapFhirPathValue } from './fhirpath-document-functions.js';
+import { recordNumberSource } from '../input/fhir-xml-node-converter.js';
+import { assertDecimalSourceAvailable, createConformsToFunction, unquoteFhirPathQuantityUnit, type ProfileConformanceLookup } from './fhirpath-as-operator-rewrite.js';
+import {
+    classifyTemporalInput,
+    computeDecimalBoundary,
+    computeTemporalBoundary,
+    computeTemporalPrecision,
+    createDocumentFhirPathFunctions,
+    extractNumericLexeme,
+    extractQuantityObjectNode,
+    isFhirPathQuantityLiteral,
+    isFhirPathResourceNode,
+    isFpDecimal,
+    isPlainQuantityLike,
+    normalizeBoundaryPrecisionArg,
+    parseBoundedDecimalLexeme,
+    unwrapFhirPathNavigable,
+    unwrapFhirPathValue,
+    type BoundaryKind as BoundaryFunctionName,
+} from './fhirpath-document-functions.js';
 import { resolveFunction, type FHIRPathEvaluationContext } from './fhirpath-sandbox.js';
-import { highBoundaryFunction, htmlChecksFunction, lowBoundaryFunction } from './narrative-xhtml-rules.js';
+import { htmlChecksFunction } from './narrative-xhtml-rules.js';
 import { makeSubsumesCacheSuffix } from './terminology-api-cache.js';
 import type { TerminologyOperationCache } from './terminology-operation-cache.js';
+import { convertUcumValue } from './ucum-quantity-conversion.js';
 import { ValueSetCache } from './valueset-cache.js';
 
 /**
@@ -348,7 +368,378 @@ export const supersetOfFunction = {
     arity: { 1: ['Any'] }
 };
 
-export { createBoundaryFunction, highBoundaryFunction, htmlChecksFunction, lowBoundaryFunction } from './narrative-xhtml-rules.js';
+export { htmlChecksFunction } from './narrative-xhtml-rules.js';
+
+type FhirVersion = 'R4' | 'R5' | 'R6';
+type InvocationEntry = NonNullable<NonNullable<Parameters<typeof fhirpath.compile>[2]>['userInvocationTable']>[string];
+
+const UCUM_SYSTEM = 'http://unitsofmeasure.org';
+const DEFAULT_BOUNDARY_DECIMAL_PRECISION = 8;
+
+const CALENDAR_UNIT_NORMALIZED: Record<string, string> = {
+    year: 'year', years: 'year',
+    month: 'month', months: 'month',
+    week: 'week', weeks: 'week',
+    day: 'day', days: 'day',
+    hour: 'hour', hours: 'hour',
+    minute: 'minute', minutes: 'minute',
+    second: 'second', seconds: 'second',
+    millisecond: 'millisecond', milliseconds: 'millisecond',
+};
+
+const CALENDAR_TO_UCUM: Record<string, string> = {
+    week: 'wk',
+    day: 'd',
+    hour: 'h',
+    minute: 'min',
+    second: 's',
+    millisecond: 'ms',
+};
+
+const FHIR_UCUM_TO_CALENDAR: Record<string, string> = {
+    a: 'year',
+    mo: 'month',
+    wk: 'week',
+    d: 'day',
+    h: 'hour',
+    min: 'minute',
+    s: 'second',
+    ms: 'millisecond',
+};
+
+const ABOVE_WEEK_CALENDAR_UNITS = new Set(['year', 'month']);
+
+function cloneWithPrototype<T extends object>(source: T, overrides: Record<string, unknown>): T {
+    const clone = Object.create(Object.getPrototypeOf(source) as object | null) as T;
+    return Object.assign(clone, source, overrides);
+}
+
+/**
+ * Pure-TS FHIRPath 2.0 / R5 `lowBoundary([precision])` and `highBoundary([precision])`
+ * supporting Decimal, Integer, Quantity (literals & FHIR Quantity datatypes),
+ * Date, DateTime (with R5 +14:00 / -12:00 default timezone offsets), and Time.
+ */
+export function createBoundaryFunction(
+    name: BoundaryFunctionName,
+    _fhirVersion: FhirVersion = 'R5',
+): InvocationEntry {
+    const isHigh = name === 'highBoundary';
+    return {
+        fn: (inputs: unknown[], precision?: unknown): unknown[] => {
+            assertDecimalSourceAvailable(inputs);
+            if (inputs.length === 0) return [];
+            if (inputs.length > 1) throw new Error(`${name}() requires a singleton input collection`);
+
+            const normPrec = normalizeBoundaryPrecisionArg(precision, name);
+            if (normPrec.kind === 'empty' || normPrec.kind === 'invalid') return [];
+            const explicitPrecision = normPrec.kind === 'value' ? normPrec.value : undefined;
+            const decPrecision = explicitPrecision ?? DEFAULT_BOUNDARY_DECIMAL_PRECISION;
+
+            const item = inputs[0];
+            if (isFhirPathResourceNode(item) && (item.data === null || item.data === undefined)) {
+                return [];
+            }
+
+            if (isFhirPathQuantityLiteral(item)) {
+                assertDecimalSourceAvailable([item.value]);
+                const lexeme = extractNumericLexeme(item.value);
+                if (lexeme === null) return [];
+                const bound = computeDecimalBoundary(lexeme, name, decPrecision);
+                if (!bound) return [];
+                return [cloneWithPrototype(item, {
+                    value: bound,
+                    asStr: `${bound.asStr} ${item.unit}`,
+                })];
+            }
+
+            const qtyNode = extractQuantityObjectNode(item);
+            if (qtyNode) {
+                const rawValue = qtyNode.data.value;
+                if (rawValue === undefined || rawValue === null) return [];
+                assertDecimalSourceAvailable([rawValue]);
+                const lexeme = extractNumericLexeme(rawValue, qtyNode.data, 'value');
+                if (lexeme === null) return [];
+                const bound = computeDecimalBoundary(lexeme, name, decPrecision);
+                if (!bound) return [];
+                const numericBound = bound.toNumber();
+                const updatedData: ObjectRecord = { ...qtyNode.data, value: numericBound };
+                recordNumberSource(updatedData, 'value', bound.asStr, numericBound);
+                return [cloneWithPrototype(qtyNode.node, {
+                    data: updatedData,
+                    _convertedDataReady: false,
+                    convertedData: undefined,
+                })];
+            }
+
+            if (isPlainQuantityLike(item)) {
+                const rawValue = item.value;
+                if (rawValue === undefined || rawValue === null) return [];
+                assertDecimalSourceAvailable([rawValue]);
+                const lexeme = extractNumericLexeme(rawValue, item, 'value');
+                if (lexeme === null) return [];
+                const bound = computeDecimalBoundary(lexeme, name, decPrecision);
+                if (!bound) return [];
+                const numericBound = bound.toNumber();
+                const updated: ObjectRecord = { ...item, value: numericBound };
+                recordNumberSource(updated, 'value', bound.asStr, numericBound);
+                return [updated];
+            }
+
+            const numericLexeme = extractNumericLexeme(item);
+            if (numericLexeme !== null) {
+                const bound = computeDecimalBoundary(numericLexeme, name, decPrecision);
+                return bound ? [bound] : [];
+            }
+
+            const temporal = classifyTemporalInput(item);
+            if (temporal) {
+                const bound = computeTemporalBoundary(temporal, isHigh, explicitPrecision);
+                return bound !== null ? [bound] : [];
+            }
+
+            return [];
+        },
+        arity: { 0: [], 1: ['Integer'] },
+        internalStructures: true,
+    };
+}
+
+export const lowBoundaryFunction = createBoundaryFunction('lowBoundary');
+export const highBoundaryFunction = createBoundaryFunction('highBoundary');
+
+/**
+ * Pure-TS FHIRPath 2.0 / R5 `precision()` on Decimal (preserving raw JSON/XML
+ * decimal trailing zeros where available), Integer, Date, DateTime, and Time.
+ */
+export const precisionFunction: InvocationEntry = {
+    fn: (inputs: unknown[]): unknown[] => {
+        assertDecimalSourceAvailable(inputs);
+        if (inputs.length === 0) return [];
+        if (inputs.length > 1) throw new Error('precision() requires a singleton input collection');
+
+        const item = inputs[0];
+        if (isFhirPathResourceNode(item) && (item.data === null || item.data === undefined)) {
+            return [];
+        }
+
+        const numericLexeme = extractNumericLexeme(item);
+        if (numericLexeme !== null) {
+            const parsed = parseBoundedDecimalLexeme(numericLexeme);
+            if (!parsed) return [];
+            return [Math.max(0, parsed.fracDigits.length - parsed.exponent)];
+        }
+
+        const temporal = classifyTemporalInput(item);
+        if (temporal) {
+            const prec = computeTemporalPrecision(temporal);
+            return prec !== null ? [prec] : [];
+        }
+
+        return [];
+    },
+    arity: { 0: [] },
+    internalStructures: true,
+};
+
+type ComparableOperand =
+    | { kind: 'ucum'; code: string; mappedCalendarUnit?: string }
+    | { kind: 'calendar'; unit: string }
+    | { kind: 'coded'; system: string | undefined; code: string }
+    | { kind: 'free-unit'; unit: string };
+
+function isValidUcumCode(code: string): boolean {
+    if (!code) return false;
+    const ucum = Reflect.get(fhirpath, 'ucumUtils') as { validateUnitString?: (u: string) => unknown } | undefined;
+    if (typeof ucum?.validateUnitString === 'function') {
+        const res = ucum.validateUnitString(code);
+        if (isObjectRecord(res) && typeof res.status === 'string') {
+            return res.status === 'valid';
+        }
+    }
+    return convertUcumValue(1, code, code) !== null;
+}
+
+function areUcumCodesCommensurable(leftCode: string, rightCode: string): boolean {
+    if (!isValidUcumCode(leftCode) || !isValidUcumCode(rightCode)) return false;
+    if (leftCode === rightCode) return true;
+    return convertUcumValue(1, leftCode, rightCode) !== null;
+}
+
+function extractComparableOperand(rawItem: unknown): ComparableOperand | 'empty' | null {
+    if (isFhirPathResourceNode(rawItem) && (rawItem.data === null || rawItem.data === undefined)) {
+        return 'empty';
+    }
+    if (isFhirPathQuantityLiteral(rawItem)) {
+        const rawUnit = rawItem.unit;
+        if (Object.hasOwn(CALENDAR_UNIT_NORMALIZED, rawUnit)) {
+            return { kind: 'calendar', unit: CALENDAR_UNIT_NORMALIZED[rawUnit] };
+        }
+        return { kind: 'ucum', code: unquoteFhirPathQuantityUnit(rawUnit) };
+    }
+
+    const qtyNode = extractQuantityObjectNode(rawItem);
+    const qtyRecord = qtyNode ? qtyNode.data : (isPlainQuantityLike(rawItem) ? rawItem : undefined);
+    if (qtyRecord) {
+        if (qtyRecord.comparator !== undefined) return null;
+        const val = unwrapFhirPathValue(qtyRecord.value);
+        const validNumber = (typeof val === 'number' && Number.isFinite(val)) || isFpDecimal(val);
+        if (!validNumber) return null;
+
+        const system = typeof qtyRecord.system === 'string' && qtyRecord.system.length > 0
+            ? qtyRecord.system
+            : undefined;
+        const code = typeof qtyRecord.code === 'string' && qtyRecord.code.length > 0
+            ? qtyRecord.code
+            : undefined;
+        const unit = typeof qtyRecord.unit === 'string' && qtyRecord.unit.length > 0
+            ? qtyRecord.unit
+            : undefined;
+
+        if (system === UCUM_SYSTEM && code !== undefined) {
+            const mapped = Object.hasOwn(FHIR_UCUM_TO_CALENDAR, code)
+                ? FHIR_UCUM_TO_CALENDAR[code]
+                : undefined;
+            return { kind: 'ucum', code, ...(mapped ? { mappedCalendarUnit: mapped } : {}) };
+        }
+        if (code !== undefined) {
+            if (system === undefined) {
+                return isValidUcumCode(code) ? { kind: 'ucum', code } : { kind: 'coded', system: undefined, code };
+            }
+            return { kind: 'coded', system, code };
+        }
+        if (unit !== undefined) {
+            if (system === UCUM_SYSTEM) {
+                return { kind: 'ucum', code: unit };
+            }
+            if (system === undefined && Object.hasOwn(CALENDAR_UNIT_NORMALIZED, unit)) {
+                return { kind: 'calendar', unit: CALENDAR_UNIT_NORMALIZED[unit] };
+            }
+            return { kind: 'free-unit', unit };
+        }
+        return { kind: 'ucum', code: '1' };
+    }
+
+    const unwrapped = unwrapFhirPathValue(rawItem);
+    if ((typeof unwrapped === 'number' && Number.isFinite(unwrapped))
+        || typeof unwrapped === 'bigint'
+        || isFpDecimal(unwrapped)) {
+        return { kind: 'ucum', code: '1' };
+    }
+    if (isFhirPathQuantityLiteral(unwrapped)) {
+        const rawUnit = unwrapped.unit;
+        if (Object.hasOwn(CALENDAR_UNIT_NORMALIZED, rawUnit)) {
+            return { kind: 'calendar', unit: CALENDAR_UNIT_NORMALIZED[rawUnit] };
+        }
+        return { kind: 'ucum', code: unquoteFhirPathQuantityUnit(rawUnit) };
+    }
+    return null;
+}
+
+function evaluateOperandsComparable(left: ComparableOperand, right: ComparableOperand): boolean {
+    if (left.kind === 'calendar' && right.kind === 'calendar') {
+        return true;
+    }
+    if (left.kind === 'calendar' && right.kind === 'ucum') {
+        if (ABOVE_WEEK_CALENDAR_UNITS.has(left.unit)) {
+            return right.mappedCalendarUnit !== undefined;
+        }
+        const leftUcum = CALENDAR_TO_UCUM[left.unit];
+        return leftUcum !== undefined && areUcumCodesCommensurable(leftUcum, right.code);
+    }
+    if (left.kind === 'ucum' && right.kind === 'calendar') {
+        return evaluateOperandsComparable(right, left);
+    }
+    if (left.kind === 'ucum' && right.kind === 'ucum') {
+        return areUcumCodesCommensurable(left.code, right.code);
+    }
+    if (left.kind === 'coded' && right.kind === 'coded') {
+        return left.system === right.system && left.code === right.code;
+    }
+    if (left.kind === 'free-unit' && right.kind === 'free-unit') {
+        return left.unit === right.unit;
+    }
+    return false;
+}
+
+/**
+ * Pure-TS FHIRPath 2.0 / R5 `comparable(quantity)` using bundled UCUM unit
+ * commensurability (`@lhncbc/ucum-lhc`) and FHIRPath calendar-duration rules.
+ */
+export const comparableFunction: InvocationEntry = {
+    fn: (inputs: unknown[], otherArg?: unknown): unknown[] => {
+        if (inputs.length === 0) return [];
+        if (inputs.length > 1) throw new Error('comparable() requires a singleton input collection');
+
+        const otherItems = Array.isArray(otherArg)
+            ? otherArg
+            : (otherArg === undefined ? [] : [otherArg]);
+        if (otherItems.length === 0) return [];
+        if (otherItems.length > 1) throw new Error('comparable() argument must be a singleton collection');
+
+        const left = extractComparableOperand(inputs[0]);
+        const right = extractComparableOperand(otherItems[0]);
+        if (left === 'empty' || right === 'empty') return [];
+        if (!left || !right) return [false];
+        return [evaluateOperandsComparable(left, right)];
+    },
+    arity: { 1: ['Any'] },
+    internalStructures: true,
+};
+
+interface FhirPathRuntimeWithR5Defaults {
+    compile: typeof fhirpath.compile;
+    evaluate: typeof fhirpath.evaluate;
+    recordsR5SpecFunctionsWrapped?: true;
+}
+
+function installDefaultR5SpecFunctions(): void {
+    const req = createRequire(import.meta.url);
+    const runtime = req('fhirpath') as FhirPathRuntimeWithR5Defaults;
+    if (runtime.recordsR5SpecFunctionsWrapped) return;
+
+    const defaults: Record<string, InvocationEntry> = {
+        lowBoundary: lowBoundaryFunction,
+        highBoundary: highBoundaryFunction,
+        comparable: comparableFunction,
+        precision: precisionFunction,
+    };
+    const origCompile = runtime.compile;
+    const origEvaluate = runtime.evaluate;
+    type CompileOpts = Parameters<typeof origCompile>[2];
+    type EvalOpts = Parameters<typeof origEvaluate>[4];
+
+    const withDefaults = (opts: { userInvocationTable?: Record<string, unknown> } | undefined): Record<string, unknown> => {
+        const existing = opts?.userInvocationTable;
+        if (existing
+            && Object.hasOwn(existing, 'lowBoundary')
+            && Object.hasOwn(existing, 'highBoundary')
+            && Object.hasOwn(existing, 'comparable')
+            && Object.hasOwn(existing, 'precision')) {
+            return opts as Record<string, unknown>;
+        }
+        return {
+            ...(opts ?? {}),
+            userInvocationTable: { ...defaults, ...(existing ?? {}) },
+        };
+    };
+
+    runtime.compile = ((...args: Parameters<typeof origCompile>) => {
+        const compiled = origCompile(args[0], args[1], withDefaults(args[2]) as CompileOpts);
+        return ((data: unknown, env?: unknown, additional?: { userInvocationTable?: Record<string, unknown> }) =>
+            Reflect.apply(compiled as (...callArgs: unknown[]) => unknown, undefined, [
+                data,
+                env,
+                additional?.userInvocationTable ? withDefaults(additional) : additional,
+            ])) as ReturnType<typeof origCompile>;
+    }) as typeof origCompile;
+
+    runtime.evaluate = ((...args: Parameters<typeof origEvaluate>) =>
+        origEvaluate(args[0], args[1], args[2], args[3], withDefaults(args[4]) as EvalOpts)) as typeof origEvaluate;
+
+    runtime.recordsR5SpecFunctionsWrapped = true;
+}
+
+installDefaultR5SpecFunctions();
 
 /**
  * Build the `userInvocationTable` for fhirpath.js `evaluate()` options.
@@ -372,6 +763,8 @@ export function buildUserInvocationTable(
         htmlChecks: htmlChecksFunction,
         lowBoundary: lowBoundaryFunction,
         highBoundary: highBoundaryFunction,
+        comparable: comparableFunction,
+        precision: precisionFunction,
         ...createDocumentFhirPathFunctions(rootResource, bundle, cache),
     };
 }

@@ -1,10 +1,13 @@
 import { resolve } from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
 import { createCliPackValidateRequest } from './cli-args.js';
-import { createDefaultCliValidateRequest, prepareCliExecutionContext, validateSingleFile } from './cli-runner.js';
+import { runWithCliEhdsScopes } from './cli-ehds-options.js';
+import { runWithCliReleaseScopes } from './cli-release-options.js';
+import { buildCliExampleUrlScope, createDefaultCliValidateRequest, disposeCliValidateRequest, prepareCliExecutionContext, validateSingleFile } from './cli-runner.js';
 import type { CliOptions, CliWorkerRequest, CliWorkerResponse } from './cli-worker-pool.js';
 import { setEngineLogger } from './logger.js';
 import { withBatchProfileMetadataCache } from './validation-dependency-snapshot.js';
+import { withExampleUrlPackageScope } from './validators/type-validator.js';
 
 setEngineLogger({
   debug: () => {},
@@ -78,20 +81,35 @@ async function runWorkerLoop(): Promise<void> {
     })()
     : createDefaultCliValidateRequest(options);
 
-  await withBatchProfileMetadataCache(async () => {
-    while (true) {
-      const message = await nextMessage();
-      if (!message || message.type === 'shutdown') {
-        break;
-      }
-      const outcome = await validateSingleFile(message.file, options, validateRequest, executionContext);
-      postSafe({
-        type: 'result',
-        index: message.index,
-        outcome,
-      });
-    }
-  });
+  try {
+    await withExampleUrlPackageScope(buildCliExampleUrlScope(options, executionContext), () =>
+      withBatchProfileMetadataCache(async () => {
+        while (true) {
+          const message = await nextMessage();
+          if (!message || message.type === 'shutdown') {
+            break;
+          }
+          const scoped = await runWithCliEhdsScopes(options, () =>
+            runWithCliReleaseScopes(options, () =>
+              validateSingleFile(message.file, options, validateRequest, executionContext),
+            ),
+          );
+          postSafe({
+            type: 'result',
+            index: message.index,
+            outcome: {
+              ...scoped.value.value,
+              ...(scoped.actorObligations ? { actorObligations: scoped.actorObligations } : {}),
+              ...(scoped.txLog ? { txLog: scoped.txLog } : {}),
+              ...(scoped.value.mustSupportSummaries ? { mustSupportSummaries: scoped.value.mustSupportSummaries } : {}),
+            },
+          });
+        }
+      }),
+    );
+  } finally {
+    disposeCliValidateRequest(validateRequest);
+  }
 
   activePort.close();
 }

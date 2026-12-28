@@ -151,6 +151,20 @@ export class ReferenceFormatValidator {
             }));
         }
 
+        if (isConditional) {
+            const query = ref.slice(ref.indexOf('?') + 1);
+            if (!isValidConditionalReferenceQuery(query)) {
+                issues.push(createValidationIssue({
+                    code: 'reference-conditional-query-invalid',
+                    severityOverride: 'error',
+                    path: `${path}.reference`,
+                    resourceType,
+                    customMessage: `The query part of the conditional reference is not a valid query string (${ref})`,
+                    details: { reference: ref },
+                }));
+            }
+        }
+
         // Additional validation: check if resource type is valid (for relative references)
         if (isRelative) {
             const match = ref.match(REFERENCE_PATTERNS.relative);
@@ -227,6 +241,20 @@ export class ReferenceFormatValidator {
             this.traverseAndValidate(record[key], `${path}.${key}`, resourceType, issues, visited);
         }
     }
+}
+
+const CONDITIONAL_PARAM_NAME = /^[A-Za-z_][A-Za-z0-9_.:-]*$/;
+
+function isValidConditionalReferenceQuery(query: string): boolean {
+    if (!query || query.includes('?')) return false;
+    const pairs = query.split('&');
+    for (const pair of pairs) {
+        if (!pair) return false;
+        const eqIndex = pair.indexOf('=');
+        if (eqIndex <= 0) return false;
+        if (!CONDITIONAL_PARAM_NAME.test(pair.slice(0, eqIndex))) return false;
+    }
+    return true;
 }
 
 // Bundle.entry.resource is the only FHIR element pair where an `entry` node

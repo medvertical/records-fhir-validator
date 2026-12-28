@@ -3,10 +3,18 @@ import type { ProfileCache } from '../cache/profile-cache.js';
 import { BatchValidationAbortedError } from './batch-validator.js';
 import { buildBundleDocumentContextIssues, validateBundleCompositionTargets, withoutSupersededSliceMinimums, type BundleDocumentContextChildResult } from './bundle-document-context.js';
 import { createPinnedBundleEntrySliceResolvers, getBundleEntryAlternativeProfiles, getBundleEntryRequiredProfile } from './bundle-entry-slice-definitions.js';
+import { matchCodeInferredProfile } from './code-inferred-profiles.js';
+import { getCompiledProfilePlan } from './compiled-profile-plan.js';
 import type { CustomRuleExecutor, InvariantExecutor, MetadataExecutor, ProfileExecutor, ReferenceExecutor, StructuralExecutor, TerminologyExecutor } from './executors/index.js';
 import { normalizeFhirReferenceKey } from './fhir-primitive-sidecar.js';
-import { getImplementationGuideGlobalProfile, type SupportingResourceRegistry } from './implementation-guide-conformance.js';
+import { getImplementationGuideGlobalProfile, getImplementationGuideGlobalProfiles, type SupportingResourceRegistry } from './implementation-guide-conformance.js';
+import {
+  lookupRegisteredContainedSiblings,
+  registerResolverContainedSiblings,
+  resolveContainedSiblingTable,
+} from './multi-aspect-target-profile-conformance.js';
 import { collectParametersEmbeddedResources } from './parameters-resource-validation.js';
+import { lookupBundleEntryConformanceResult } from './profile-conformance-reuse.js';
 import { createProfileFallbackIssue, type FhirClientLike } from './profile-loader-utils.js';
 import type { QuestionnaireContextRegistry } from './questionnaire-context-registry.js';
 import type { SnapshotGenerator } from './snapshot-generator.js';
@@ -425,7 +433,8 @@ export async function appendBundleEntryValidationResults(
 
   throwIfStopped(shouldStop);
   const contextChildren = await appendCompositionTargetResults(
-    bundle, childResults, parentAspects, validateOne, { fhirVersion, recursionDepth, shouldStop },
+    bundle, childResults, parentAspects, validateOne,
+    { fhirVersion, recursionDepth, shouldStop, sdLoader, supportingResources },
   );
   throwIfStopped(shouldStop);
   const contextIssues = buildBundleDocumentContextIssues(bundle, contextChildren, parentStructureDef);
@@ -439,14 +448,134 @@ export async function appendBundleEntryValidationResults(
   appendIssuesToAspect(parentAspects, "profile", transformDocumentContextIssues(contextIssues));
 }
 
+const IMPOSE_PROFILE_EXTENSION_URL = 'http://hl7.org/fhir/StructureDefinition/structuredefinition-imposeProfile';
+const META_PROFILE_URI_PATTERN = /^[a-zA-Z][a-zA-Z0-9+.-]*:\S+$/;
+const sdConstrainsMetaProfileCache = new WeakMap<readonly unknown[], boolean>();
+
+function structureDefConstrainsMetaProfile(structureDef: StructureDefinition, resourceType: string): boolean {
+  const elements = structureDef.snapshot?.element;
+  if (!elements?.length) return true;
+  const frozen = Object.isFrozen(elements) && structureDef.type === resourceType;
+  if (frozen) {
+    const cached = sdConstrainsMetaProfileCache.get(elements);
+    if (cached !== undefined) return cached;
+  }
+  const plan = getCompiledProfilePlan(structureDef, { verifyMutable: true });
+  let constrains = plan.constrainedPaths.has(`${resourceType}.meta.profile`);
+  if (!constrains) {
+    const metaEl = plan.elementsByPath.get(`${resourceType}.meta`);
+    if (metaEl && (
+      metaEl.max === '0'
+      || metaEl.type?.some(t => Boolean(t.profile?.length))
+      || Object.keys(metaEl).some(k => (k.startsWith('fixed') || k.startsWith('pattern')) && metaEl[k] !== undefined)
+    )) {
+      constrains = true;
+    }
+  }
+  if (!constrains) {
+    for (const el of plan.elements) {
+      if (el.constraint?.some(c => typeof c.expression === 'string' && (
+        c.expression.includes('meta.profile')
+        || (el.path === `${resourceType}.meta` && c.expression.includes('profile'))
+      ))) {
+        constrains = true;
+        break;
+      }
+    }
+  }
+  if (frozen) sdConstrainsMetaProfileCache.set(elements, constrains);
+  return constrains;
+}
+
+function canReuseConformanceResultForCompositionTarget(
+  child: BundleDocumentContextChildResult,
+  profileUrl: string,
+  cached: MultiAspectValidateResult,
+  supportingResources?: SupportingResourceRegistry,
+): boolean {
+  if (!META_PROFILE_URI_PATTERN.test(profileUrl)) return false;
+  const resource = child.entryResource;
+  const sd = cached.structureDef;
+  if (!sd) return false;
+  if (Array.isArray(resource.contained) && resource.contained.length > 0) return false;
+  if (child.resourceType === 'Bundle' || child.resourceType === 'Parameters') return false;
+  if (matchCodeInferredProfile(resource) !== null) return false;
+  if (sd.extension?.some(ext => ext.url === IMPOSE_PROFILE_EXTENSION_URL && typeof ext.valueCanonical === 'string')) {
+    return false;
+  }
+  if (getImplementationGuideGlobalProfiles(child.resourceType, supportingResources).length > 0) return false;
+  const meta = resource.meta;
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta) || '_profile' in meta) return false;
+  if ('profile' in meta) {
+    const rawProfiles = (meta as Record<string, unknown>).profile;
+    if (
+      !Array.isArray(rawProfiles)
+      || rawProfiles.length !== 1
+      || typeof rawProfiles[0] !== 'string'
+      || !META_PROFILE_URI_PATTERN.test(rawProfiles[0])
+    ) {
+      return false;
+    }
+  }
+  if (structureDefConstrainsMetaProfile(sd, child.resourceType)) return false;
+  for (const aspect of cached.aspects) {
+    const allIssues = aspect.evidenceIssues ? [...aspect.issues, ...aspect.evidenceIssues] : aspect.issues;
+    for (const issue of allIssues) {
+      if (issue.code === 'structural-cardinality-min' || issue.code === 'profile-canonical-alias') return false;
+      if (
+        typeof issue.path === 'string'
+        && (issue.path === 'meta.profile' || issue.path.startsWith('meta.profile[') || issue.path.includes('.meta.profile'))
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 async function appendCompositionTargetResults(
   bundle: Record<string, unknown>,
   children: BundleChildValidationResult[],
   parentAspects: AspectResult[],
   validateOne: ValidateOneFn,
-  context: { fhirVersion: "R4" | "R5" | "R6"; recursionDepth: number; shouldStop?: () => boolean },
+  context: {
+    fhirVersion: "R4" | "R5" | "R6";
+    recursionDepth: number;
+    shouldStop?: () => boolean;
+    sdLoader?: MultiAspectDeps['sdLoader'];
+    supportingResources?: SupportingResourceRegistry;
+  },
 ): Promise<BundleDocumentContextChildResult[]> {
   const contextChildren = children.map(toDocumentContextChildResult);
+  const owner = typeof context.sdLoader?.getDependencyCaptureScope === 'function'
+    ? context.sdLoader.getDependencyCaptureScope()
+    : undefined;
+  const tryReuse = owner
+    ? (child: BundleDocumentContextChildResult, profileUrl: string) => {
+        const cached = lookupBundleEntryConformanceResult<MultiAspectValidateResult>({
+          owner,
+          bundle,
+          resource: child.entryResource,
+          fhirVersion: context.fhirVersion,
+          profileUrl,
+        });
+        if (!cached || !canReuseConformanceResultForCompositionTarget(child, profileUrl, cached, context.supportingResources)) {
+          return undefined;
+        }
+        const clonedAspects: AspectResult[] = cached.aspects.map(aspect => ({
+          ...aspect,
+          issues: [...aspect.issues],
+          ...(aspect.evidenceIssues ? { evidenceIssues: [...aspect.evidenceIssues] } : {}),
+          ...(aspect.bindingEvidence ? { bindingEvidence: [...aspect.bindingEvidence] } : {}),
+        }));
+        const clonedResult: MultiAspectValidateResult = { ...cached, aspects: clonedAspects };
+        return {
+          issues: clonedAspects.flatMap(aspect => aspect.issues),
+          resourceType: clonedResult.structureDef?.type,
+          value: clonedResult,
+        };
+      }
+    : undefined;
   const additional = await validateBundleCompositionTargets(bundle, contextChildren, async (resource, profileUrl) => {
     const result = await validateBundleEntryTarget(
       { entryResource: resource, profileUrl }, validateOne, context.fhirVersion,
@@ -454,7 +583,7 @@ async function appendCompositionTargetResults(
     );
     return { issues: result.aspects.flatMap(aspect => aspect.issues),
       resourceType: result.structureDef?.type, value: result };
-  });
+  }, tryReuse);
   for (const { child, assessment } of additional) {
     if (assessment.value) mergeEntryAspects(parentAspects, assessment.value.aspects, child.index, child.entryResource, child.resourceType);
   }
@@ -650,6 +779,8 @@ export class BundleReferenceIndexCache {
   }
 }
 
+export { resolveContainedSiblingTable };
+
 export function createBundleReferenceResolver(
   bundle: Record<string, unknown> | undefined,
   rootResource: Record<string, unknown>,
@@ -672,7 +803,7 @@ export function createBundleReferenceResolver(
     }
   }
 
-  return (reference: string) => {
+  const resolver: ReferenceResolver = (reference: string) => {
     if (!reference) return null;
 
     if (reference.startsWith('#')) {
@@ -688,6 +819,10 @@ export function createBundleReferenceResolver(
       ?? (relativeKey ? bundleIndex?.relative.get(relativeKey) : null)
       ?? null;
   };
+  if (containedById && containedById.size > 0) {
+    registerResolverContainedSiblings(resolver, containedById);
+  }
+  return resolver;
 }
 
 /**
@@ -723,7 +858,10 @@ export function combineReferenceResolvers(
 ): ReferenceResolver | null {
   if (!primary) return fallback ?? null;
   if (!fallback) return primary;
-  return reference => primary(reference) ?? fallback(reference);
+  const combined: ReferenceResolver = reference => primary(reference) ?? fallback(reference);
+  const siblings = lookupRegisteredContainedSiblings(primary) ?? lookupRegisteredContainedSiblings(fallback);
+  if (siblings) registerResolverContainedSiblings(combined, siblings);
+  return combined;
 }
 
 /**

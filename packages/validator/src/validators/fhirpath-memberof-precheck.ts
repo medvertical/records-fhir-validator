@@ -140,7 +140,7 @@ export function emptyFHIRPathCacheStats(): CombinedFHIRPathCacheStats {
 const SD_FHIRPATH_SANDBOX_LIMITS = {
   expressionLength: 8_192,
   functionCallCount: 128,
-  nestingDepth: 24,
+  nestingDepth: 40,
   allowRepeat: true,
 } as const;
 

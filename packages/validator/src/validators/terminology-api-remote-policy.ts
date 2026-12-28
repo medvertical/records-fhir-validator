@@ -369,7 +369,8 @@ export class TerminologyBatchCoalescer {
       }
       this.dispatchBatchEntries(items, entries, batchResponse.headers, startedAt);
     } catch (error: unknown) {
-      if (getTerminologyHttpErrorResponse(error)?.status === 429) {
+      const status = getTerminologyHttpErrorResponse(error)?.status;
+      if (status === 429 || (status !== undefined && status >= 502)) {
         for (const item of items) item.reject(error);
         return;
       }

@@ -171,6 +171,10 @@ export function reconcileInvocationDisplayUnknowns(
     if (issue.code !== 'terminology-display-unverified' || !details || typeof details !== 'object' || details.localDisplayAuthority !== false
       || typeof details.code !== 'string' || typeof details.system !== 'string' || typeof details.display !== 'string'
       || !Array.isArray(details.requestedCodeSystemVersions)) return true;
+    const isPositiveDisplayReceipt = (result: CodeSystemValidationResult | undefined): boolean =>
+      result !== undefined && isVerifiedCodeSystemResult(result)
+      && result.valid && result.reason === undefined && !result.incompleteCodeSystem
+      && !result.issues?.some(entry => entry.severity === 'error');
     const results = details.requestedCodeSystemVersions.map(version => {
       if (version !== null && typeof version !== 'string') return undefined;
       const query = exactKey([details.code as string, details.system as string, details.display as string,
@@ -178,9 +182,14 @@ export function reconcileInvocationDisplayUnknowns(
       const result = query === undefined ? undefined : evidence.displayExact.get(query);
       return result;
     });
-    const accepted = results.some(result => result !== undefined && isVerifiedCodeSystemResult(result)
-      && result.valid && result.reason === undefined && !result.incompleteCodeSystem
-      && !result.issues?.some(entry => entry.severity === 'error'));
+    const barePositiveAccepted = details.codeSystemVersion === undefined
+      && isExternalCodeSystem(details.system)
+      && (() => {
+        const bareQuery = exactKey([details.code as string, details.system as string, details.display as string,
+          fhirVersion, undefined, displayLanguage]);
+        return bareQuery !== undefined && isPositiveDisplayReceipt(evidence.displayExact.get(bareQuery));
+      })();
+    const accepted = results.some(isPositiveDisplayReceipt) || barePositiveAccepted;
     const rejected = results.length > 0 && results.every(result => result !== undefined && hasAuthoritativeDisplayMismatch(result));
     return !accepted && !rejected;
   });

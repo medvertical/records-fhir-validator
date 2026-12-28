@@ -9,6 +9,14 @@ This package ships in lockstep with `@records-fhir/validator`; cross-
 package changes are noted in that package's CHANGELOG. This file
 captures changes that affect type-package consumers directly.
 
+## [0.6.2] — 2026-12-28
+
+Ships with `@records-fhir/validator` 0.17.0.
+
+### Changed
+
+- Rebuild emitted declarations and source maps with TypeScript 7.1.2 (`@typescript/native`) for clean publish-parity alignment alongside `@records-fhir/validator@0.17.0`.
+
 ## [0.6.1] — 2026-12-23
 
 Ships with `@records-fhir/validator` 0.16.5.

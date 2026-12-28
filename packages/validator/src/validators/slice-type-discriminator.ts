@@ -1,3 +1,4 @@
+import { findConcreteChoiceProperty, isConcreteChoiceProperty, splitConcreteChoiceProperty } from '../core/fhir-primitive-sidecar.js';
 import { getFhirPathModel } from '../core/fhirpath-context.js';
 import type { SliceDefinition } from './slice-preparation-scope.js';
 import { isExtensionOnlyObject, isRecord, matchesComplexDatatypeShape, matchesQuantityTypeShape, PRIMITIVE_TYPE_CODES, splitResolveDiscriminatorPath } from './slice-type-shapes.js';
@@ -53,13 +54,34 @@ export function matchResolvedTypeDiscriminator(
 }
 
 export function matchTypeDiscriminator(element: unknown, slice: SliceDefinition, path: string): boolean {
-  const value = getValueAtPath(element, path);
-  if (value === null || value === undefined) return false;
-
-  const valueType = inferType(value);
   const typeSpecs = getTypeSpecsForDiscriminator(slice, path);
+  if (typeSpecs.length === 0) return false;
 
-  return typeSpecs.some(t => typeCodeMatchesValue(t.code, valueType, value));
+  const value = getValueAtPath(element, path);
+  if (value !== null && value !== undefined) {
+    const valueType = inferType(value);
+    return typeSpecs.some(t => typeCodeMatchesValue(t.code, valueType, value));
+  }
+
+  if (!path || path === '$this' || path.endsWith('[x]') || !hasChoiceChildTypeSpec(slice, path)) {
+    return false;
+  }
+
+  const resolvedChoice = resolveChoiceValueForTypeDiscriminator(element, path);
+  if (!resolvedChoice || resolvedChoice.value === null || resolvedChoice.value === undefined) {
+    return false;
+  }
+
+  if (resolvedChoice.concreteType) {
+    return typeSpecs.some(t => concreteChoiceTypeMatchesExpected(
+      t.code,
+      resolvedChoice.concreteType!,
+      resolvedChoice.value,
+    ));
+  }
+
+  const choiceValueType = inferType(resolvedChoice.value);
+  return typeSpecs.some(t => typeCodeMatchesValue(t.code, choiceValueType, resolvedChoice.value));
 }
 
 export function getTypeSpecsForDiscriminator(
@@ -73,6 +95,12 @@ export function getTypeSpecsForDiscriminator(
   if (slice.childTypes && path && path !== '$this') {
     const childSpecs = slice.childTypes.get(path);
     if (childSpecs && childSpecs.length > 0) return childSpecs;
+    // Polymorphic choice discriminators omit `[x]` (e.g. `content` for
+    // `Communication.payload.content[x]`), while slice differentials/snapshots
+    // often constrain concrete choice shortcuts (`contentString`, `contentAttachment`)
+    // or `content[x]:contentString`.
+    const choiceSpecs = getChoiceChildTypeSpecs(slice.childTypes, path);
+    if (choiceSpecs.length > 0) return choiceSpecs;
     // `item.resolve()` discriminates on what the reference at `item` points
     // to, so the constraint lives on `item` itself. Looking up the literal
     // path with the call attached finds nothing and the discriminator counts
@@ -95,6 +123,90 @@ export function getTypeSpecsForDiscriminator(
     if (childSpecs.length > 0) return childSpecs;
   }
   return slice.type ?? [];
+}
+
+function splitPathParentAndLeaf(path: string): { parentPath: string; leaf: string } {
+  const lastDot = path.lastIndexOf('.');
+  return lastDot === -1
+    ? { parentPath: '', leaf: path }
+    : { parentPath: path.slice(0, lastDot), leaf: path.slice(lastDot + 1) };
+}
+
+function getChoiceChildTypeSpecs(
+  childTypes: Map<string, Array<{ code: string; profile?: string[]; targetProfile?: string[] }>>,
+  path: string,
+): Array<{ code: string; profile?: string[]; targetProfile?: string[] }> {
+  const basePath = path.endsWith('[x]') ? path.slice(0, -3) : path;
+  const { parentPath, leaf } = splitPathParentAndLeaf(basePath);
+  if (!leaf || leaf.includes('(') || leaf.includes(':')) return [];
+  const parentPrefix = parentPath ? `${parentPath}.` : '';
+  const slicePrefix = `${basePath}[x]:`;
+
+  const concreteSpecs: Array<{ code: string; profile?: string[]; targetProfile?: string[] }> = [];
+  for (const [key, specs] of childTypes.entries()) {
+    if (specs.length === 0) continue;
+    if (key.startsWith(slicePrefix)) {
+      const sliceLeaf = key.slice(slicePrefix.length);
+      if (!sliceLeaf.includes('.') && isConcreteChoiceProperty(sliceLeaf, leaf)) {
+        concreteSpecs.push(...specs);
+      }
+      continue;
+    }
+    if (parentPrefix && !key.startsWith(parentPrefix)) continue;
+    const candidateLeaf = parentPrefix ? key.slice(parentPrefix.length) : key;
+    if (!candidateLeaf.includes('.') && !candidateLeaf.includes(':') && isConcreteChoiceProperty(candidateLeaf, leaf)) {
+      concreteSpecs.push(...specs);
+    }
+  }
+  if (concreteSpecs.length > 0) return concreteSpecs;
+
+  const genericChoice = childTypes.get(`${basePath}[x]`);
+  return genericChoice && genericChoice.length > 0 ? genericChoice : [];
+}
+
+function hasChoiceChildTypeSpec(slice: SliceDefinition, path: string): boolean {
+  return Boolean(slice.childTypes && getChoiceChildTypeSpecs(slice.childTypes, path).length > 0);
+}
+
+function choiceSuffixToTypeCode(suffix: string): string {
+  const lowerFirst = suffix.charAt(0).toLowerCase() + suffix.slice(1);
+  return PRIMITIVE_TYPE_CODES.has(lowerFirst) ? lowerFirst : suffix;
+}
+
+function resolveChoiceValueForTypeDiscriminator(
+  element: unknown,
+  path: string,
+): { value: unknown; concreteType?: string } | null {
+  const basePath = path.endsWith('[x]') ? path.slice(0, -3) : path;
+  const { parentPath, leaf } = splitPathParentAndLeaf(basePath);
+  const parent = parentPath ? getValueAtPath(element, parentPath) : element;
+  if (isRecord(parent)) {
+    const concreteKey = findConcreteChoiceProperty(parent, leaf);
+    if (concreteKey) {
+      const value = parent[concreteKey];
+      const split = splitConcreteChoiceProperty(concreteKey);
+      return {
+        value,
+        ...(split ? { concreteType: choiceSuffixToTypeCode(split.typeSuffix) } : {}),
+      };
+    }
+  }
+  const fallbackValue = getValueAtPath(element, `${basePath}[x]`);
+  return fallbackValue !== null && fallbackValue !== undefined ? { value: fallbackValue } : null;
+}
+
+function concreteChoiceTypeMatchesExpected(
+  expectedType: string | undefined,
+  concreteType: string,
+  value: unknown,
+): boolean {
+  if (!expectedType) return false;
+  if (expectedType === concreteType) return true;
+  if (concreteType === 'Quantity' && matchesQuantityTypeShape(expectedType, value)) return true;
+  if (expectedType === 'Resource' || expectedType === 'DomainResource') {
+    return typeCodeMatchesValue(expectedType, concreteType, value);
+  }
+  return false;
 }
 
 function childTypeCode(typeCode: string, path: string): string | undefined {

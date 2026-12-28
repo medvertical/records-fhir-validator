@@ -145,9 +145,17 @@ async function expandTypeHierarchy(paths: string[], lookup: TypeDefinitionLookup
     const rest = dot < 0 ? '' : path.slice(dot);
     let name: string | undefined = head;
     for (let depth = 0; name && depth < MAX_TYPE_HIERARCHY_DEPTH; depth += 1) {
+      if (rest === '' && (name === 'Element' || name === 'Resource' || name === 'Base')) {
+        expanded.add('Base');
+      }
       const definition = await lookup(name);
       if (!definition) break;
-      if (definition.type) expanded.add(`${definition.type}${rest}`);
+      if (definition.type) {
+        expanded.add(`${definition.type}${rest}`);
+        if (rest === '' && (definition.type === 'Element' || definition.type === 'Resource' || definition.type === 'Base')) {
+          expanded.add('Base');
+        }
+      }
       const base = definition.baseDefinition?.split('|')[0];
       const baseName = base?.slice(base.lastIndexOf('/') + 1);
       name = baseName && baseName !== name ? baseName : undefined;
@@ -335,7 +343,7 @@ function matchElementExpression(
 ): EntryVerdict {
   // Canonical URLs / logical-model targets are out of scope for this matcher.
   if (expression.includes(':')) return 'unknown';
-  if (expression === 'Element' || expression === 'Any' || expression === '*') return 'match';
+  if (expression === 'Base' || expression === 'Element' || expression === 'Any' || expression === '*') return 'match';
 
   if (site.attachment === 'nested-extension') {
     if (expression === 'Extension') return 'match';
@@ -713,7 +721,7 @@ export async function validateExtensionContextUsage(
     ? input.site.attachment === 'element'
       ? await input.resolveLogicalPaths?.(input.site) ?? null
       : input.site.attachment === 'nested-extension'
-        ? ['Extension', 'Element', input.site.elementPath]
+        ? ['Extension', 'Element', 'Base', input.site.elementPath]
         : null
     : null;
   const site = logicalPaths ? { ...input.site, logicalPaths } : input.site;

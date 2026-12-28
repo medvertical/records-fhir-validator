@@ -13,6 +13,7 @@ import type { ProfileSourceContext } from '../persistence/index.js';
 import { prefetchSliceReferenceTargets, sliceReferencePrefetchLimits, type ReferenceResourceFetcher } from '../reference/reference-resource-fetcher.js';
 import { governValidationIssues } from '../strictness/index.js';
 import { checkAcceptedEncoding, evaluateSupportedProfilePolicy, type ValidationPackPolicyConfig } from '../validation-pack/validation-pack-routing.js';
+import { isLogicalModelStructureDefinition, resolveLogicalModelRootIdentity } from '../validators/logical-model-types.js';
 import type { ReferenceResolver } from '../validators/slicing-validator.js';
 
 type ResourcePreparationDeps = Pick<
@@ -93,12 +94,12 @@ export class MultiAspectResourcePreparation {
     containingResource?: Record<string, unknown>,
   ): Promise<MultiAspectResourcePreparationResult> {
     const resourceRecord = resource as Record<string, unknown>;
-    const resourceType = resourceRecord.resourceType as string;
+    const rawResourceType = typeof resourceRecord.resourceType === 'string' ? resourceRecord.resourceType : '';
     if (!enclosingBundle && !containingResource) {
       const encodingIssue = checkAcceptedEncoding(
         getResourceRawFormat(resourceRecord),
         this.options.deps.validationPackPolicy,
-        resourceType,
+        rawResourceType,
       );
       if (encodingIssue) {
         return this.buildPolicyFailureResult(encodingIssue, 'structural', fhirVersion);
@@ -117,9 +118,18 @@ export class MultiAspectResourcePreparation {
       && typeof resourceRecord.version === 'string' && resourceRecord.version.length > 0;
     if (stores.length && hasCanonicalIdentity && !isPinExemptCanonical(profileUrl)) observeLiveConformanceInput();
     const resolutionProfileUrl = await applyResourcePinToCanonical(stores, resourceRecord, profileUrl, fhirVersion);
-    const loadResult = await this.loadProfile(resolutionProfileUrl, resourceType, fhirVersion);
+    const loadResult = await this.loadProfile(resolutionProfileUrl, rawResourceType, fhirVersion);
     this.options.throwIfStopped?.();
-    const profileFallbackIssue = this.createFallbackIssue(loadResult, profileUrl, resourceType);
+    const logicalStructureDef = isLogicalModelStructureDefinition(loadResult.structureDef)
+      ? loadResult.structureDef
+      : null;
+    const isLogicalModel = logicalStructureDef !== null;
+    const resourceType = logicalStructureDef
+      ? (rawResourceType || resolveLogicalModelRootIdentity(logicalStructureDef).rootPath)
+      : rawResourceType;
+    const profileFallbackIssue = isLogicalModel
+      ? null
+      : this.createFallbackIssue(loadResult, profileUrl, resourceType);
     if (!loadResult.structureDef) {
       return {
         kind: 'missing-profile',
@@ -132,7 +142,7 @@ export class MultiAspectResourcePreparation {
 
     const profileSourceContext = createValidationSourceContext({ ...this.options, fhirVersion });
     if (resourceType === 'QuestionnaireResponse') observeLiveConformanceInput();
-    const contextQuestionnaire = resourceType === 'QuestionnaireResponse'
+    const contextQuestionnaire = !isLogicalModel && resourceType === 'QuestionnaireResponse'
       ? await resolveContextQuestionnaire(
         resourceRecord,
         this.options.deps.questionnaireRegistry,
@@ -140,11 +150,13 @@ export class MultiAspectResourcePreparation {
         createBundleCanonicalResolver(enclosingBundle, this.bundleReferenceIndexCache),
       )
       : undefined;
-    const bundleReferenceResolver = createBundleReferenceResolver(
-      enclosingBundle ?? (resourceType === 'Bundle' ? resourceRecord : undefined),
-      containingResource ?? resourceRecord,
-      this.bundleReferenceIndexCache,
-    );
+    const bundleReferenceResolver = isLogicalModel
+      ? null
+      : createBundleReferenceResolver(
+        enclosingBundle ?? (resourceType === 'Bundle' ? resourceRecord : undefined),
+        containingResource ?? resourceRecord,
+        this.bundleReferenceIndexCache,
+      );
 
     return {
       kind: 'ready',
@@ -162,13 +174,15 @@ export class MultiAspectResourcePreparation {
         enclosingBundle,
         contextQuestionnaire,
         localReferenceResolver: bundleReferenceResolver,
-        referenceResolver: combineReferenceResolvers(
-          combineReferenceResolvers(
-            bundleReferenceResolver,
-            await this.prefetchSliceReferences(resourceRecord, loadResult.structureDef, bundleReferenceResolver),
+        referenceResolver: isLogicalModel
+          ? null
+          : combineReferenceResolvers(
+            combineReferenceResolvers(
+              bundleReferenceResolver,
+              await this.prefetchSliceReferences(resourceRecord, loadResult.structureDef, bundleReferenceResolver),
+            ),
+            this.externalReferenceResolver,
           ),
-          this.externalReferenceResolver,
-        ),
       },
     };
   }
@@ -203,6 +217,11 @@ export class MultiAspectResourcePreparation {
     let promise = this.profileLoadCache.get(key);
     if (!promise) {
       const deps = this.options.deps;
+      const resolutionContext = {
+        organizationId: this.options.organizationId,
+        serverId: this.options.serverId,
+        fhirVersion,
+      };
       promise = loadProfileOrBase(
         deps.sdLoader,
         deps.snapshotGenerator,
@@ -211,11 +230,7 @@ export class MultiAspectResourcePreparation {
         fhirVersion,
         deps.profileCache,
         deps.fhirClient,
-        {
-          organizationId: this.options.organizationId,
-          serverId: this.options.serverId,
-          fhirVersion,
-        },
+        resolutionContext,
         this.typedSettings,
       );
       this.profileLoadCache.set(key, promise);

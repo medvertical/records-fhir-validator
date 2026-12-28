@@ -6,7 +6,7 @@ import { sliceInstanceEvidence } from './slice-datatype-conformance.js';
 import { getElementTypes, getNonEmptyString, getProfileElements, localSliceConstraintElements, type TypeSpec } from './slice-info-input.js';
 import type { SliceDefinition } from './slice-preparation-scope.js';
 import { stripCanonicalVersion } from './slice-type-discriminator.js';
-import { normalizeDiscriminatorPath } from './slice-type-shapes.js';
+import { normalizeDiscriminatorPath, splitResolveDiscriminatorPath } from './slice-type-shapes.js';
 import { extractFixedEntry, extractFixedFromElement, extractPatternEntry, extractPatternFromElement, getValueAtPath } from './slice-utils.js';
 
 /**
@@ -437,22 +437,58 @@ export async function prepareDeclaredProfileAncestry(
   elements: unknown[],
   slicing: SlicingDefinition,
   resolveProfile: ProfileResolverFn | null,
+  referenceResolver: ((ref: string) => unknown | null) | null = null,
 ): Promise<void> {
   if (!resolveProfile) return;
   const profilePaths = (slicing.discriminator ?? [])
     .filter(discriminator => discriminator.type === 'profile')
-    .map(discriminator => normalizeDiscriminatorPath(discriminator.path || '$this'))
-    .filter(path => !path.includes('resolve()'));
+    .map(discriminator => normalizeDiscriminatorPath(discriminator.path || '$this'));
   if (profilePaths.length === 0) return;
 
   const chainCache = new Map<string, string[]>();
   for (const element of elements) {
     for (const path of profilePaths) {
+      const resolveStep = splitResolveDiscriminatorPath(path);
+      if (resolveStep) {
+        if (!referenceResolver) continue;
+        const refValue = resolveStep.referencePath === '$this'
+          ? element
+          : getValueAtPath(element, resolveStep.referencePath);
+        for (const refCandidate of Array.isArray(refValue) ? refValue : [refValue]) {
+          const target = resolveReferenceTarget(refCandidate, referenceResolver);
+          if (!target) continue;
+          const targetValue = !resolveStep.remainder || resolveStep.remainder === '$this'
+            ? target
+            : getValueAtPath(target, resolveStep.remainder);
+          for (const candidate of Array.isArray(targetValue) ? targetValue : [targetValue]) {
+            await attachAncestry(candidate, resolveProfile, chainCache);
+          }
+        }
+        continue;
+      }
       const value = !path || path === '$this' ? element : getValueAtPath(element, path);
       for (const candidate of Array.isArray(value) ? value : [value]) {
         await attachAncestry(candidate, resolveProfile, chainCache);
+        if (referenceResolver) {
+          const target = resolveReferenceTarget(candidate, referenceResolver);
+          if (target) await attachAncestry(target, resolveProfile, chainCache);
+        }
       }
     }
+  }
+}
+
+function resolveReferenceTarget(
+  value: unknown,
+  referenceResolver: (ref: string) => unknown | null,
+): unknown | null {
+  if (!isRecord(value) || typeof value.reference !== 'string' || value.reference.trim().length === 0) {
+    return null;
+  }
+  try {
+    return referenceResolver(value.reference);
+  } catch {
+    return null;
   }
 }
 

@@ -5,7 +5,7 @@ import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
 import { currentPreparedPackageBasis, isPackageCatalogPreparationActive, preparedPackageCatalog, preparedPackageCatalogBasis } from './package-catalog-preparation.js';
 import { copyPreparedProfileDefinition, isPreparedProfileDefinition, preparedProfileBasis, prepareFileProfileDefinition, sealPreparedProfileDefinition } from './prepared-profile-definitions.js';
 import { addProfileToIndex, clearSharedCanonicalDirectoryCaches, currentPackageCanonicalSignature, invalidateSharedCanonicalDirectory, packageDirectorySignature, readPackageCanonicalFilenames, readProfileFileResult, type IndexedProfile, type PackageProfileIndex } from './sd-loader-package-profile-reader.js';
-import { loadFromPersistentIndex, parsePackageName, saveToPersistentIndexBestEffort, walkPackageSource, type ProfileIndexWriter } from './sd-loader-persistent-index.js';
+import { clearFastPackageHeaderCaches, invalidateFastPackageHeaderDirectory, loadFromPersistentIndex, parsePackageName, resolveDedicatedIndexCachePath, saveToPersistentIndexBestEffort, walkPackageSource, type ProfileIndexWriter } from './sd-loader-persistent-index.js';
 import { compareVersions } from '../package-resolver/canonical-pinner.js';
 import { canonicalVersionMatches, isPartialCanonicalVersion, matchesRequestedFhirVersion, type FhirVersionFamily, type StructureDefinition } from './structure-definition-types.js';
 import { logger } from '../logger.js';
@@ -90,7 +90,10 @@ export async function scanCacheDirectory(
       );
     } else if (
       !hasVersionPins
-      && process.env.RECORDS_PERSIST_PROFILE_INDEX === 'true'
+      && (
+        process.env.RECORDS_PERSIST_PROFILE_INDEX === 'true'
+        || Boolean(resolveDedicatedIndexCachePath('sdloader-profile-index', path.resolve(sourcePath)))
+      )
       && (walkResult.sourceProfiles.size > 0 || walkResult.packageDetails.length > 0)
     ) {
       await saveToPersistentIndexBestEffort(
@@ -358,10 +361,12 @@ const PROFILE_INDEX_BUILD_CONCURRENCY = 16;
 
 const sharedVerifiedLocalProfiles = new VerifiedLocalProfileCache(packageDirectory => {
   invalidateSharedCanonicalDirectory(packageDirectory);
+  invalidateFastPackageHeaderDirectory(packageDirectory);
 });
 
 export function clearSharedPackageProfileIndexCaches(): void {
   clearSharedCanonicalDirectoryCaches();
+  clearFastPackageHeaderCaches();
   sharedVerifiedLocalProfiles.clear();
 }
 
@@ -443,6 +448,7 @@ export class PackageProfileIndexCache {
   invalidateDirectory(packageDirectory: string): void {
     this.profileIndexes.delete(packageDirectory);
     invalidateSharedCanonicalDirectory(packageDirectory);
+    invalidateFastPackageHeaderDirectory(packageDirectory);
   }
 
   clear(): void {

@@ -173,9 +173,10 @@ export class ProfileValidator {
 
         if (profile === null && isObjectRecord(sidecars[index])) {
           issues.push(createValidationIssue({
-            code: 'metadata-profile-invalid-url',
+            code: 'metadata-profile-no-value',
             path: `${resourceType}.${path}`,
             resourceType,
+            aspectOverride: 'metadata',
             severityOverride: 'warning',
             customMessage: `${path} has no value, so it does not claim any profile`,
             details: { actualValue: profile, reason: 'profile-no-value' },
@@ -545,11 +546,6 @@ export class SecurityValidator {
         }));
       }
     } else {
-      // KNOWN_SYSTEMS is a hardcoded shortlist, so an unlisted system said only
-      // that Records had not heard of it. Two separate things are actually
-      // wrong, and the reference validator names both: the code system cannot
-      // be resolved, so the code cannot be checked at all, and the label is
-      // therefore not known to be in the bound value set.
       issues.push(createValidationIssue({
         code: 'terminology-codesystem-unresolvable',
         path: `${path}.system`,
@@ -559,15 +555,19 @@ export class SecurityValidator {
         severityOverride: 'warning',
         details: { system, ...(code ? { code } : {}) },
       }));
-      issues.push(createValidationIssue({
-        code: 'metadata-security-unknown-system',
-        path: `${path}.code`,
-        resourceType,
-        customMessage:
-          `The code provided (${system}#${code}) is not in the value set 'All Security Labels'`,
-        severityOverride: 'warning',
-        details: { system, code },
-      }));
+      // TerminologyExecutor validates extensible security-labels membership for
+      // well-formed CodeSystem URIs; retain local fallback only for bare tokens.
+      if (!validateUriFormat(system).isValid) {
+        issues.push(createValidationIssue({
+          code: 'metadata-security-unknown-system',
+          path: `${path}.code`,
+          resourceType,
+          customMessage:
+            `The code provided (${system}#${code}) is not in the value set 'All Security Labels'`,
+          severityOverride: 'warning',
+          details: { system, code },
+        }));
+      }
     }
 
     return issues;

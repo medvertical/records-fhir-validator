@@ -2,11 +2,26 @@ import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/index.js';
 import { KNOWN_FHIR_RESOURCE_TYPES } from '../reference/reference-resource-types.js';
 import { validateQuestionnaireQuantityAnswer } from './questionnaire-quantity-answer.js';
+import type { QuestionnaireAnswerConstraint } from './questionnaire-sdc-expressions.js';
 import { validateQuestionnaireCodingAnswer, type AnswerOption, type QuestionnaireItem, type QuestionnaireResponseAnswer } from './terminology-api-client.js';
 import { ValueSetCache } from './valueset-cache.js';
 
 const REFERENCE_RESOURCE_EXT_URL = 'http://hl7.org/fhir/StructureDefinition/questionnaire-referenceResource';
+const ANSWER_CONSTRAINT_R5_EXT_URL =
+  'http://hl7.org/fhir/5.0/StructureDefinition/extension-Questionnaire.item.answerConstraint';
+const ANSWER_CONSTRAINT_SDC_EXT_URL =
+  'http://hl7.org/fhir/StructureDefinition/questionnaire-answerConstraint';
 const LOWERCASE_UUID_RE = /^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export interface ContainedQuestionnaireValueSet {
+  readonly id: string;
+  readonly name?: string;
+  readonly title?: string;
+  readonly codes: ReadonlySet<string>;
+  readonly unqualifiedCodes: ReadonlySet<string>;
+  readonly displays: ReadonlyMap<string, string>;
+  readonly isComplete: boolean;
+}
 
 /**
  * Validate a QuestionnaireResponse `valueReference` answer against URL syntax,
@@ -121,35 +136,182 @@ function extractReferenceResourceType(ref: string): string | undefined {
   return /^[A-Z][A-Za-z0-9]*$/.test(candidate) ? candidate : undefined;
 }
 
+export function extractContainedQuestionnaireValueSets(
+    contained: unknown,
+): Map<string, ContainedQuestionnaireValueSet> {
+    const result = new Map<string, ContainedQuestionnaireValueSet>();
+    if (!Array.isArray(contained)) return result;
+
+    for (const entry of contained) {
+        const record = asRecord(entry);
+        if (record?.resourceType !== 'ValueSet' || typeof record.id !== 'string' || record.id.length === 0) {
+            continue;
+        }
+        const codes = new Set<string>();
+        const unqualifiedCodes = new Set<string>();
+        const displays = new Map<string, string>();
+        let isComplete = false;
+
+        const expansion = asRecord(record.expansion);
+        if (Array.isArray(expansion?.contains)) {
+            collectExpansionContains(expansion.contains, codes, unqualifiedCodes, displays);
+            const hasLimitedExpansion = Array.isArray(expansion.parameter) && expansion.parameter.some(param => {
+                const p = asRecord(param);
+                return p?.name === 'limitedExpansion' && p.valueBoolean === true;
+            });
+            isComplete = !hasLimitedExpansion;
+        } else {
+            const compose = asRecord(record.compose);
+            if (Array.isArray(compose?.include) && compose.include.length > 0) {
+                isComplete = collectComposeConcepts(compose, codes, unqualifiedCodes, displays);
+            }
+        }
+
+        result.set(record.id, {
+            id: record.id,
+            ...(typeof record.name === 'string' && record.name.length > 0 ? { name: record.name } : {}),
+            ...(typeof record.title === 'string' && record.title.length > 0 ? { title: record.title } : {}),
+            codes,
+            unqualifiedCodes,
+            displays,
+            isComplete,
+        });
+    }
+
+    return result;
+}
+
+function collectExpansionContains(
+    contains: unknown[],
+    codes: Set<string>,
+    unqualifiedCodes: Set<string>,
+    displays: Map<string, string>,
+): void {
+    const stack: unknown[] = [...contains].reverse();
+    while (stack.length > 0) {
+        const item = asRecord(stack.pop());
+        if (!item) continue;
+        if (item.abstract !== true && typeof item.code === 'string' && item.code.length > 0) {
+            const system = typeof item.system === 'string' ? item.system : '';
+            const key = system ? `${system}|${item.code}` : item.code;
+            if (system) codes.add(key);
+            else unqualifiedCodes.add(item.code);
+            if (typeof item.display === 'string') displays.set(key, item.display);
+        }
+        if (Array.isArray(item.contains)) {
+            for (let i = item.contains.length - 1; i >= 0; i--) stack.push(item.contains[i]);
+        }
+    }
+}
+
+function collectComposeConcepts(
+    compose: Record<string, unknown>,
+    codes: Set<string>,
+    unqualifiedCodes: Set<string>,
+    displays: Map<string, string>,
+): boolean {
+    let complete = true;
+    const includes = Array.isArray(compose.include) ? compose.include : [];
+    for (const rawInc of includes) {
+        const inc = asRecord(rawInc);
+        if (!inc) continue;
+        if ((Array.isArray(inc.filter) && inc.filter.length > 0)
+            || (Array.isArray(inc.valueSet) && inc.valueSet.length > 0)) {
+            complete = false;
+        }
+        const system = typeof inc.system === 'string' ? inc.system : '';
+        if (Array.isArray(inc.concept)) {
+            for (const rawConcept of inc.concept) {
+                const concept = asRecord(rawConcept);
+                if (!concept || typeof concept.code !== 'string' || concept.code.length === 0) continue;
+                const key = system ? `${system}|${concept.code}` : concept.code;
+                if (system) codes.add(key);
+                else unqualifiedCodes.add(concept.code);
+                if (typeof concept.display === 'string') displays.set(key, concept.display);
+            }
+        } else {
+            complete = false;
+        }
+    }
+
+    const excludes = Array.isArray(compose.exclude) ? compose.exclude : [];
+    for (const rawExc of excludes) {
+        const exc = asRecord(rawExc);
+        if (!exc) continue;
+        if ((Array.isArray(exc.filter) && exc.filter.length > 0)
+            || (Array.isArray(exc.valueSet) && exc.valueSet.length > 0)) {
+            continue;
+        }
+        const system = typeof exc.system === 'string' ? exc.system : '';
+        if (Array.isArray(exc.concept)) {
+            for (const rawConcept of exc.concept) {
+                const concept = asRecord(rawConcept);
+                if (!concept || typeof concept.code !== 'string') continue;
+                if (system) codes.delete(`${system}|${concept.code}`);
+                else unqualifiedCodes.delete(concept.code);
+            }
+        } else if (system) {
+            for (const existing of [...codes]) {
+                if (existing.startsWith(`${system}|`)) codes.delete(existing);
+            }
+        }
+    }
+    return complete;
+}
+
+export function resolveQuestionnaireAnswerConstraint(
+    question: QuestionnaireItem,
+): QuestionnaireAnswerConstraint | undefined {
+    const direct = (question as { answerConstraint?: unknown }).answerConstraint;
+    if (direct === 'optionsOnly' || direct === 'optionsOrType' || direct === 'optionsOrString') {
+        return direct;
+    }
+    if (!Array.isArray(question.extension)) return undefined;
+    for (const ext of question.extension) {
+        if (
+            (ext?.url === ANSWER_CONSTRAINT_R5_EXT_URL || ext?.url === ANSWER_CONSTRAINT_SDC_EXT_URL)
+            && (ext.valueCode === 'optionsOnly' || ext.valueCode === 'optionsOrType' || ext.valueCode === 'optionsOrString')
+        ) {
+            return ext.valueCode;
+        }
+    }
+    return undefined;
+}
+
 export function validateQuestionnaireAnswerTypes(
     answers: QuestionnaireResponseAnswer[],
     question: QuestionnaireItem,
     basePath: string,
     cache: ValueSetCache = new ValueSetCache(),
+    containedValueSets?: ReadonlyMap<string, ContainedQuestionnaireValueSet>,
 ): ValidationIssue[] {
     const issues: ValidationIssue[] = [];
-    const expectedType = question.type;
+    const expectedType: string = question.type;
+    const answerConstraint = resolveQuestionnaireAnswerConstraint(question);
     const hasOptions = Array.isArray(question.answerOption) && question.answerOption.length > 0;
+    const questionForCoding = answerConstraint === 'optionsOrType'
+        && !question.extension?.some(ext => ext?.url === ANSWER_CONSTRAINT_R5_EXT_URL && ext.valueCode === 'optionsOrType')
+        ? {
+            ...question,
+            extension: [
+                ...(question.extension ?? []),
+                { url: ANSWER_CONSTRAINT_R5_EXT_URL, valueCode: 'optionsOrType' },
+            ],
+        }
+        : question;
 
     for (let i = 0; i < answers.length; i++) {
         const answer = answers[i];
         const path = `${basePath}[${i}]`;
         const actualType = getAnswerType(answer);
 
-        if (!isTypeCompatible(actualType, expectedType)) {
+        if (!isTypeCompatible(actualType, expectedType, answerConstraint)) {
             if (actualType === 'unknown') {
                 const unrecognizedValueKeys = answer.unrecognizedValueKeys
                     ?? Object.keys(answer as Record<string, unknown>).filter(key => key.startsWith('value'));
                 if (unrecognizedValueKeys.length > 0) {
-                    for (const key of unrecognizedValueKeys) {
-                        issues.push(createValidationIssue({
-                            code: 'structural-unknown-element',
-                            path,
-                            resourceType: 'QuestionnaireResponse',
-                            customMessage: `Unrecognized property '${key}'`,
-                            severityOverride: 'error',
-                        }));
-                    }
+                    // StructuralExecutor already reports the unrecognized choice property
+                    // on the element itself; only emit ele-1 when no valid child remains.
                     const hasValidChild = answer.hasOtherFhirChildren
                         ?? Object.keys(answer as Record<string, unknown>).some(key => !key.startsWith('value') && key !== 'id');
                     if (!hasValidChild) {
@@ -164,8 +326,8 @@ export function validateQuestionnaireAnswerTypes(
                     continue;
                 }
             }
-            if (expectedType === 'choice' && actualType === 'string'
-                && !hasOptions && !question.answerValueSet) {
+            if ((expectedType === 'choice' || expectedType === 'coding') && actualType === 'string'
+                && !hasOptions && !question.answerValueSet && !answerConstraint) {
                 issues.push(createValidationIssue({
                     code: 'qr-type-mismatch',
                     path,
@@ -186,17 +348,27 @@ export function validateQuestionnaireAnswerTypes(
         }
 
         if (hasOptions) {
-            issues.push(...validateAnswerOption(answer, question, actualType, path));
+            issues.push(...validateAnswerOption(answer, question, actualType, path, answerConstraint));
         }
 
         if (answer.valueCoding) {
             issues.push(...validateQuestionnaireCodingAnswer(
                 answer,
-                question,
+                questionForCoding,
                 path,
                 cache,
                 hasOptions,
             ));
+            if (!hasOptions && typeof question.answerValueSet === 'string'
+                && question.answerValueSet.startsWith('#') && containedValueSets) {
+                issues.push(...validateCodingInContainedAnswerValueSet(
+                    answer,
+                    question.answerValueSet,
+                    answerConstraint,
+                    path,
+                    containedValueSets,
+                ));
+            }
         }
 
         issues.push(...validateAnswerContentConstraints(answer, question, path, cache));
@@ -204,6 +376,64 @@ export function validateQuestionnaireAnswerTypes(
 
     if (hasOptions && answers.length > 1) {
         issues.push(...validateExclusiveOptions(answers, question, basePath));
+    }
+
+    return issues;
+}
+
+function validateCodingInContainedAnswerValueSet(
+    answer: QuestionnaireResponseAnswer,
+    answerValueSet: string,
+    answerConstraint: QuestionnaireAnswerConstraint | undefined,
+    answerPath: string,
+    containedValueSets: ReadonlyMap<string, ContainedQuestionnaireValueSet>,
+): ValidationIssue[] {
+    const coding = answer.valueCoding;
+    if (!coding || !coding.system || !coding.system.trim() || !coding.code) return [];
+
+    const vs = containedValueSets.get(answerValueSet.slice(1));
+    if (!vs) {
+        if (answerConstraint === 'optionsOrType') return [];
+        return [createValidationIssue({
+            code: 'qr-answer-valueset-not-found',
+            path: answerPath,
+            resourceType: 'QuestionnaireResponse',
+            customMessage: `ValueSet '${answerValueSet}' not found`,
+            severityOverride: 'warning',
+        })];
+    }
+
+    const issues: ValidationIssue[] = [];
+    const qualifiedKey = `${coding.system}|${coding.code}`;
+    if (typeof coding.display === 'string') {
+        const expectedDisplay = vs.displays.get(qualifiedKey) ?? vs.displays.get(coding.code);
+        if (expectedDisplay !== undefined && expectedDisplay.trim().toLowerCase() !== coding.display.trim().toLowerCase()) {
+            issues.push(createValidationIssue({
+                code: 'qr-display-mismatch',
+                path: `${answerPath}.value.ofType(Coding).display`,
+                resourceType: 'QuestionnaireResponse',
+                customMessage:
+                    `Wrong Display Name '${coding.display}' for ${coding.system}#${coding.code}. ` +
+                    `Valid display is '${expectedDisplay}'`,
+                severityOverride: 'error',
+            }));
+        }
+    }
+
+    if (answerConstraint !== 'optionsOrType' && vs.isComplete) {
+        const inSet = vs.codes.has(qualifiedKey) || vs.unqualifiedCodes.has(coding.code);
+        if (!inSet) {
+            const label = vs.title ?? vs.name ?? vs.id;
+            issues.push(createValidationIssue({
+                code: 'qr-code-not-in-valueset',
+                path: answerPath,
+                resourceType: 'QuestionnaireResponse',
+                customMessage:
+                    `The code '${coding.code}' in the system '${coding.system}' is not in ` +
+                    `the options value set (ValueSet[${label}]) specified by the questionnaire`,
+                severityOverride: 'error',
+            }));
+        }
     }
 
     return issues;
@@ -298,10 +528,11 @@ function validateAnswerOption(
     question: QuestionnaireItem,
     answerType: string,
     answerPath: string,
+    answerConstraint?: QuestionnaireAnswerConstraint,
 ): ValidationIssue[] {
     const options = question.answerOption!;
 
-    if (question.type === 'open-choice' && answerType === 'string') {
+    if ((question.type === 'open-choice' || answerConstraint === 'optionsOrString') && answerType === 'string') {
         const str = answer.valueString;
         if (typeof str === 'string' && options.some(opt =>
             opt.valueCoding && (opt.valueCoding.code === str || opt.valueCoding.display === str))) {
@@ -317,6 +548,8 @@ function validateAnswerOption(
         }
         return [];
     }
+
+    if (answerConstraint === 'optionsOrType') return [];
 
     if (options.some(opt => optionMatchesAnswer(opt, answer))) return [];
 
@@ -419,10 +652,23 @@ function getAnswerType(answer: QuestionnaireResponseAnswer): string {
     return 'unknown';
 }
 
-function isTypeCompatible(answerType: string, questionType: string): boolean {
+function isTypeCompatible(
+    answerType: string,
+    questionType: string,
+    answerConstraint?: QuestionnaireAnswerConstraint,
+): boolean {
     if (answerType === questionType) return true;
-    if (questionType === 'choice' && answerType === 'coding') return true;
-    if (questionType === 'open-choice' && (answerType === 'coding' || answerType === 'string')) return true;
+    if ((questionType === 'choice' || questionType === 'coding') && answerType === 'coding') return true;
+    if ((questionType === 'choice' || questionType === 'coding')
+        && answerConstraint === 'optionsOrString'
+        && answerType === 'string') {
+        return true;
+    }
+    if (questionType === 'open-choice') {
+        return answerConstraint === 'optionsOnly'
+            ? answerType === 'coding'
+            : (answerType === 'coding' || answerType === 'string');
+    }
     if (questionType === 'text' && answerType === 'string') return true;
     return false;
 }

@@ -7,6 +7,7 @@ import { logger } from '../../logger.js';
 import type { ProfileSourceContext } from '../../persistence/index.js';
 import { deepBindingValidator } from '../../validators/deep-binding-validator.js';
 import type { FHIRPathTerminologyResolver } from '../../validators/fhirpath-functions.js';
+import { collectTerminologyAuditLog, runWithTerminologyAuditLog, type TerminologyAuditLogOptions, type TerminologyAuditLogSnapshot } from '../../validators/terminology-audit-log.js';
 import { ValueSetCache } from '../../validators/valueset-cache.js';
 import { ValueSetValidator, type TerminologyResolutionConfig } from '../../validators/valueset-validator.js';
 
@@ -72,6 +73,28 @@ export class TerminologyExecutor {
   }
 
   async validate(context: TerminologyValidationContext): Promise<ValidationIssue[]> {
+    if (!context.auditLog && !context.onAuditLog) {
+      return this.executeValidate(context);
+    }
+    return runWithTerminologyAuditLog(context.auditLog, async collector => {
+      const issues = await this.executeValidate(context);
+      context.onAuditLog?.(collector.snapshot());
+      return issues;
+    });
+  }
+
+  async validateWithAuditLog(
+    context: TerminologyValidationContext,
+    options?: TerminologyAuditLogOptions,
+  ): Promise<{ issues: ValidationIssue[]; auditLog: TerminologyAuditLogSnapshot }> {
+    const { result, auditLog } = await collectTerminologyAuditLog(
+      options ?? context.auditLog,
+      () => this.executeValidate(context),
+    );
+    return { issues: result, auditLog };
+  }
+
+  private async executeValidate(context: TerminologyValidationContext): Promise<ValidationIssue[]> {
     const pipelineIssues = await this.validationPipeline.validate(context);
     return [
       ...pipelineIssues,

@@ -560,7 +560,12 @@ function withInvocationProfileResolution(options: ResolvedSlicingValidationOptio
 }
 
 async function prepareResolvedSlices(options: ResolvedSlicingValidationOptions): Promise<SliceDefinition[]> {
-  await prepareDeclaredProfileAncestry(options.elements, options.slicing, options.typeProfileResolver);
+  await prepareDeclaredProfileAncestry(
+    options.elements,
+    options.slicing,
+    options.typeProfileResolver,
+    options.referenceResolver,
+  );
   await prepareSliceProfileTypes(options.elements, options.slices, options.slicing, options.typeProfileResolver, {
     fhirVersion: options.fhirVersion, rootResource: options.rootResource, elementPath: options.elementPath,
   });

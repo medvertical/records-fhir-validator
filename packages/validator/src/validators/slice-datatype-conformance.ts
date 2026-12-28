@@ -27,8 +27,13 @@ export function sliceInstanceEvidence(): SliceInstanceEvidence {
   return scopes.getStore() ?? standalone;
 }
 
-type ResolvedProfile = Pick<StructureDefinition, 'type' | 'snapshot'>;
+type ResolvedProfile = Pick<StructureDefinition, 'type' | 'snapshot'> & { url?: string };
 type ProfileResolverFn = (profileUrl: string) => Promise<ResolvedProfile | null>;
+
+const MAX_NESTED_DATATYPE_PROFILE_DEPTH = 12;
+const QUANTITY_SPECIALIZATIONS = new Set([
+  'Age', 'Count', 'Distance', 'Duration', 'MoneyQuantity', 'SimpleQuantity',
+]);
 
 export type { SliceProfileConformanceContext };
 
@@ -52,17 +57,23 @@ export async function prepareDatatypeProfileConformance(
   if (!resolveProfile || !byProfileAtThis || values.length === 0) return;
 
   const unavailableSlices = new Set<string>();
-  const profilesBySlice = new Map<string, Array<Pick<StructureDefinition, 'snapshot'>>>();
+  const profilesBySlice = new Map<string, Array<Pick<StructureDefinition, 'snapshot'> & { url?: string }>>();
+  const nestedProfileLookup = new Map<string, ResolvedProfile | null>();
   for (const slice of slices) {
     const urls = getTypeSpecsForDiscriminator(slice, '$this').flatMap(spec => spec.profile ?? []);
     if (urls.length === 0) { unavailableSlices.add(slice.sliceName); continue; }
     const profiles = await Promise.all(urls.map(url => resolveProfile(url).catch(() => null)));
     if (profiles.some(profile => !profile?.snapshot?.element?.length)) unavailableSlices.add(slice.sliceName);
-    profilesBySlice.set(slice.sliceName, profiles.filter((profile): profile is ResolvedProfile => Boolean(profile?.snapshot?.element?.length)));
+    const resolved = profiles.filter((profile): profile is ResolvedProfile => Boolean(profile?.snapshot?.element?.length));
+    profilesBySlice.set(slice.sliceName, resolved);
+    for (const profile of resolved) {
+      await preloadNestedDatatypeProfiles(profile, resolveProfile, nestedProfileLookup, 1);
+    }
   }
   for (const value of values) {
     const memberships = new Map(slices.map(slice => [slice.sliceName, profileConformance(
       value, profilesBySlice.get(slice.sliceName) ?? [], context, unavailableSlices.has(slice.sliceName),
+      nestedProfileLookup,
     )]));
     const evidence = sliceInstanceEvidence();
     evidence.conformingSlices.delete(value);
@@ -143,7 +154,35 @@ function conformsTo(value: Record<string, unknown>, profile: Pick<StructureDefin
   const elements = profile.snapshot?.element ?? [];
   const root = elements[0]?.path ?? '';
   return elements.every((element, index) => element.id?.includes(':')
-    || ((index === 0 || withinCardinality(value, element, root)) && holdsFixedValue(value, element, root)));
+    || ((index === 0 || (withinCardinality(value, element, root) && holdsAllowedChoiceType(value, element, root)))
+      && holdsFixedValue(value, element, root)));
+}
+
+function holdsAllowedChoiceType(value: Record<string, unknown>, element: ElementDefinition, root: string): boolean {
+  if (!element.path.endsWith('[x]') || !Array.isArray(element.type) || element.type.length === 0) return true;
+  const segments = segmentsBelow(root, element.path);
+  const choiceName = segments.pop() ?? '';
+  const base = choiceName.slice(0, -'[x]'.length);
+  const allowedCodes = element.type
+    .map(t => t.code)
+    .filter((code): code is string => typeof code === 'string' && code.length > 0);
+  if (allowedCodes.length === 0) return true;
+  return nodesAt([value], segments).every(parent => {
+    if (!isRecord(parent)) return true;
+    for (const key of Object.keys(parent)) {
+      const logicalKey = key.startsWith('_') ? key.slice(1) : key;
+      if (!isConcreteChoiceProperty(logicalKey, base)) continue;
+      if (parent[key] === undefined || parent[key] === null) continue;
+      const suffix = logicalKey.slice(base.length);
+      if (!allowedCodes.some(code => choiceCodeMatchesSuffix(code, suffix))) return false;
+    }
+    return true;
+  });
+}
+
+function choiceCodeMatchesSuffix(code: string, suffix: string): boolean {
+  if (code.toLowerCase() === suffix.toLowerCase()) return true;
+  return suffix === 'Quantity' && QUANTITY_SPECIALIZATIONS.has(code);
 }
 
 function withinCardinality(value: Record<string, unknown>, element: ElementDefinition, root: string): boolean {
@@ -156,15 +195,23 @@ function withinCardinality(value: Record<string, unknown>, element: ElementDefin
   });
 }
 
-/** One alternative must satisfy both its basic constraints and its own invariants. */
+/** One alternative must satisfy its basic constraints, invariants, and nested datatype profiles. */
 function profileConformance(
   value: Record<string, unknown>,
-  profiles: Array<Pick<StructureDefinition, 'snapshot'>>,
+  profiles: Array<Pick<StructureDefinition, 'snapshot'> & { url?: string }>,
   context: SliceProfileConformanceContext,
   unavailable = false,
+  nestedProfileLookup?: ReadonlyMap<string, ResolvedProfile | null>,
+  depth = 0,
+  visited: ReadonlySet<string> = new Set(),
+  relPrefix = '$this',
 ): boolean | undefined {
+  if (depth > MAX_NESTED_DATATYPE_PROFILE_DEPTH) return true;
   let unknown = unavailable;
   for (const profile of profiles) {
+    const canonical = typeof profile.url === 'string' ? profile.url.split('|')[0] : '';
+    const visitKey = canonical ? `${relPrefix}|${canonical}` : '';
+    if (visitKey && visited.has(visitKey)) return true;
     if (!conformsTo(value, profile)) continue;
     const invariantState = satisfiesProfileInvariants(
       value,
@@ -172,10 +219,144 @@ function profileConformance(
       context,
       (projectedValue, root, elementPath) => valuesAt([projectedValue], segmentsBelow(root, elementPath)),
     );
-    if (invariantState === true) return true;
-    unknown ||= invariantState === undefined;
+    if (invariantState === false) continue;
+    const nextVisited = visitKey ? new Set([...visited, visitKey]) : visited;
+    const nestedState = nestedProfileLookup
+      ? evaluateNestedDatatypeProfiles(value, profile, context, nestedProfileLookup, depth + 1, nextVisited, relPrefix)
+      : true;
+    if (nestedState === false) continue;
+    if (invariantState === true && nestedState === true) return true;
+    unknown = true;
   }
   return unknown ? undefined : false;
+}
+
+async function preloadNestedDatatypeProfiles(
+  profile: Pick<StructureDefinition, 'snapshot'>,
+  resolveProfile: ProfileResolverFn,
+  lookup: Map<string, ResolvedProfile | null>,
+  depth: number,
+): Promise<void> {
+  if (depth > MAX_NESTED_DATATYPE_PROFILE_DEPTH) return;
+  const elements = profile.snapshot?.element ?? [];
+  const root = elements[0]?.path ?? '';
+  for (const element of elements) {
+    if (!element.path || element.path === root || element.sliceName || element.id?.includes(':')) continue;
+    for (const url of collectNestedComplexDatatypeProfileUrls(element)) {
+      if (lookup.has(url)) continue;
+      const loaded = await resolveProfile(url).catch(() => null);
+      const usable = loaded?.snapshot?.element?.length ? loaded : null;
+      lookup.set(url, usable);
+      if (usable) {
+        await preloadNestedDatatypeProfiles(usable, resolveProfile, lookup, depth + 1);
+      }
+    }
+  }
+}
+
+function collectNestedComplexDatatypeProfileUrls(element: ElementDefinition): string[] {
+  if (!Array.isArray(element.type) || element.type.length === 0) return [];
+  const urls: string[] = [];
+  for (const typeSpec of element.type) {
+    if (!typeSpec?.code || typeSpec.code === 'Extension' || typeSpec.code === 'Reference' || typeSpec.code === 'canonical') {
+      continue;
+    }
+    for (const rawUrl of typeSpec.profile ?? []) {
+      if (typeof rawUrl !== 'string' || !rawUrl) continue;
+      if (rawUrl.split('|')[0] === `http://hl7.org/fhir/StructureDefinition/${typeSpec.code}`) continue;
+      urls.push(rawUrl);
+    }
+  }
+  return urls;
+}
+
+function evaluateNestedDatatypeProfiles(
+  value: Record<string, unknown>,
+  profile: Pick<StructureDefinition, 'snapshot'>,
+  context: SliceProfileConformanceContext,
+  nestedProfileLookup: ReadonlyMap<string, ResolvedProfile | null>,
+  depth: number,
+  visited: ReadonlySet<string>,
+  relPrefix: string,
+): boolean | undefined {
+  if (depth > MAX_NESTED_DATATYPE_PROFILE_DEPTH) return true;
+  const elements = profile.snapshot?.element ?? [];
+  const root = elements[0]?.path ?? '';
+  let unknown = false;
+  for (const element of elements) {
+    if (!element.path || element.path === root || element.sliceName || element.id?.includes(':')) continue;
+    const candidateSpecs = (element.type ?? []).filter(t =>
+      t?.code && t.code !== 'Extension' && t.code !== 'Reference' && t.code !== 'canonical');
+    if (candidateSpecs.length === 0 || !candidateSpecs.some(t => t.profile?.length)) continue;
+    const segments = segmentsBelow(root, element.path);
+    const childOccurrences = resolveTypedChildOccurrences(value, segments);
+    for (const child of childOccurrences) {
+      const matchingSpecs = element.path.endsWith('[x]') && child.choiceSuffix
+        ? candidateSpecs.filter(t => choiceCodeMatchesSuffix(t.code, child.choiceSuffix!))
+        : candidateSpecs;
+      if (matchingSpecs.length === 0) return false;
+      if (matchingSpecs.some(t => !t.profile?.length
+        || t.profile.some(u => u.split('|')[0] === `http://hl7.org/fhir/StructureDefinition/${t.code}`))) {
+        continue;
+      }
+      const urls = [...new Set(matchingSpecs.flatMap(t => t.profile ?? []))];
+      const resolvedCandidates: Array<Pick<StructureDefinition, 'snapshot'> & { url?: string }> = [];
+      let hasUnavailable = false;
+      for (const url of urls) {
+        const loaded = nestedProfileLookup.get(url);
+        if (!loaded?.snapshot?.element?.length) hasUnavailable = true;
+        else resolvedCandidates.push(loaded);
+      }
+      const childContext: SliceProfileConformanceContext = context.elementPath
+        ? { ...context, elementPath: `${context.elementPath}.${segments.join('.')}` }
+        : context;
+      const childState = profileConformance(
+        child.value,
+        resolvedCandidates,
+        childContext,
+        hasUnavailable,
+        nestedProfileLookup,
+        depth,
+        visited,
+        `${relPrefix}.${child.relPath}`,
+      );
+      if (childState === false) return false;
+      if (childState === undefined) unknown = true;
+    }
+  }
+  return unknown ? undefined : true;
+}
+
+function resolveTypedChildOccurrences(
+  rootValue: Record<string, unknown>,
+  segments: string[],
+): Array<{ value: Record<string, unknown>; relPath: string; choiceSuffix?: string }> {
+  if (segments.length === 0) return [];
+  const leaf = segments[segments.length - 1];
+  const parents = nodesAt([rootValue], segments.slice(0, -1));
+  const results: Array<{ value: Record<string, unknown>; relPath: string; choiceSuffix?: string }> = [];
+  parents.forEach((parent, pIdx) => {
+    if (!isRecord(parent)) return;
+    if (leaf.endsWith('[x]')) {
+      const base = leaf.slice(0, -'[x]'.length);
+      for (const [key, child] of Object.entries(parent)) {
+        if (!isConcreteChoiceProperty(key, base)) continue;
+        const suffix = key.slice(base.length);
+        [child].flat().forEach((item, idx) => {
+          if (isRecord(item) && typeof item.resourceType !== 'string') {
+            results.push({ value: item, relPath: `${pIdx}.${key}[${idx}]`, choiceSuffix: suffix });
+          }
+        });
+      }
+      return;
+    }
+    [parent[leaf] ?? []].flat().forEach((item, idx) => {
+      if (isRecord(item) && typeof item.resourceType !== 'string') {
+        results.push({ value: item, relPath: `${pIdx}.${leaf}[${idx}]` });
+      }
+    });
+  });
+  return results;
 }
 
 /** A value the profile fixes or patterns holds wherever the element occurs. */

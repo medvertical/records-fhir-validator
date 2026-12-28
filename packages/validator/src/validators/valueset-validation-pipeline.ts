@@ -57,8 +57,8 @@ export async function expandValueSet(
   const strategy = resolutionConfig.strategy;
   const canDelegate = canDelegateValueSetExpansion(resolutionConfig);
 
-  const readServerExpansionProvenance = (): ValueSetExpansionProvenance => {
-    const serverUrl = resolutionConfig.serverUrl;
+  const readServerExpansionProvenance = (overrideUrl?: string): ValueSetExpansionProvenance => {
+    const serverUrl = overrideUrl ?? resolutionConfig.serverUrl;
     if (serverUrl) {
       const serverScope = getTerminologyServerScope(serverUrl, resolutionConfig.auth);
       const ttlSeconds = resolutionConfig.serverDelegation?.cacheTTLSeconds ?? 3_600;
@@ -72,20 +72,32 @@ export async function expandValueSet(
 
   let remoteDelegationMissed = false;
   const fetchServerExpansion = async (): Promise<{ codes: Set<string>; provenance: ValueSetExpansionProvenance } | null> => {
-    if (typeof apiClient.expandValueSetWithProvenance === 'function') {
-      const result = await apiClient.expandValueSetWithProvenance(valueSetUrl);
-      if (!result || result.codes.size === 0) {
-        remoteDelegationMissed = true;
-        return null;
+    const tryServer = async (
+      override?: { url: string; auth?: typeof resolutionConfig.auth },
+    ): Promise<{ codes: Set<string>; provenance: ValueSetExpansionProvenance } | null> => {
+      if (typeof apiClient.expandValueSetWithProvenance === 'function') {
+        const result = override
+          ? await apiClient.expandValueSetWithProvenance(valueSetUrl, override)
+          : await apiClient.expandValueSetWithProvenance(valueSetUrl);
+        if (!result || result.codes.size === 0) return null;
+        return { codes: result.codes, provenance: result.provenance ?? readServerExpansionProvenance(override?.url) };
       }
-      return { codes: result.codes, provenance: result.provenance ?? readServerExpansionProvenance() };
+      const codes = override
+        ? await apiClient.expandValueSet(valueSetUrl, override)
+        : await apiClient.expandValueSet(valueSetUrl);
+      if (!codes || codes.size === 0) return null;
+      return { codes, provenance: readServerExpansionProvenance(override?.url) };
+    };
+
+    const primary = await tryServer();
+    if (primary) return primary;
+    const fallbacks = listFallbackTerminologyServers(resolutionConfig, undefined, undefined, undefined, fhirVersion);
+    for (const fallback of fallbacks) {
+      const candidate = await tryServer(fallback);
+      if (candidate) return candidate;
     }
-    const codes = await apiClient.expandValueSet(valueSetUrl);
-    if (!codes || codes.size === 0) {
-      remoteDelegationMissed = true;
-      return null;
-    }
-    return { codes, provenance: readServerExpansionProvenance() };
+    remoteDelegationMissed = true;
+    return null;
   };
 
   let expansionFailed = false;

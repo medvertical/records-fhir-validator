@@ -10,7 +10,7 @@ import { getImplementationGuideGlobalProfile, getImplementationGuideGlobalProfil
 import { collectUnresolvedDeclaredProfileWarnings, combineReferenceResolvers, createBundleEntryValidationFailureIssue, createBundleReferenceResolver, mapBundleEntryIssues, type BundleCanonicalResolver, type BundleReferenceIndexCache } from './multi-aspect-bundle-entry-validation.js';
 import { annotateIssueCausalEvidence, issueCausalBasis } from './multi-aspect-target-profile-conformance.js';
 import { applyCodeInferredProfileAttribution, createCodeInferredProfileSignpostIssue, isBaseResourceStructureDefinition, mandatedProfileAdditions, mandatedProfileBeside, shouldRunCustomRules, shouldValidateBestPractices, shouldValidateBundleEntryResources } from './multi-aspect-validation-session.js';
-import { createProfileFallbackIssue, createProfileResourceTypeMismatchIssue, isFhirResource, loadProfileOrBase, loadProfileWithSnapshot, type FhirClientLike, type FhirResource } from './profile-loader-utils.js';
+import { createProfileFallbackIssue, createProfileResourceTypeMismatchIssue, isFhirResource, loadProfileForValidation, loadProfileOrBase, loadProfileWithSnapshot, type FhirClientLike, type FhirResource } from './profile-loader-utils.js';
 import type { QuestionnaireContextRegistry } from './questionnaire-context-registry.js';
 import type { SnapshotGenerator } from './snapshot-generator.js';
 import type { StructureDefinitionLoader } from './structure-definition-loader.js';
@@ -27,10 +27,12 @@ import { profileCanonicalMetadata, validationFailureMetadata } from '../utils/se
 import type { ValidationPackPolicyConfig } from '../validation-pack/validation-pack-routing.js';
 import { BestPracticeValidator, validateBestPractices } from '../validators/best-practice-validator.js';
 import type { TerminologyResourceValidator } from '../validators/codesystem-resource-validator.js';
+import { isLogicalModelStructureDefinition, validateLogicalModel } from '../validators/logical-model-validator.js';
 import { withQuestionnaireLookup } from '../validators/questionnaire-derivation-validator.js';
 import type { LaunchContextMap } from '../validators/questionnaire-sdc-expressions.js';
 import type { ReferenceResolver } from '../validators/slicing-validator.js';
 import { universalConstraintsValidator } from '../validators/universal-constraints-validator.js';
+import type { ValueSetValidator } from '../validators/valueset-validator.js';
 
 export async function checkRecordsValidatorAvailability(
   sdLoader: StructureDefinitionLoader,
@@ -277,16 +279,19 @@ export async function prepareSingleResourceProfile(
     profileSourceContext,
     settings,
   );
-  const profileFallbackIssue = loadResult.incompatibleProfileType
-    ? createProfileResourceTypeMismatchIssue(
-      declaredProfileUrl,
-      resource.resourceType,
-      loadResult.incompatibleProfileType,
-      loadResult.usedBaseFallback,
-    )
-    : loadResult.usedBaseFallback
-      ? createProfileFallbackIssue(declaredProfileUrl, resource.resourceType, sdLoader)
-      : null;
+  const isLogicalModel = isLogicalModelStructureDefinition(loadResult.structureDef);
+  const profileFallbackIssue = isLogicalModel
+    ? null
+    : loadResult.incompatibleProfileType
+      ? createProfileResourceTypeMismatchIssue(
+        declaredProfileUrl,
+        resource.resourceType,
+        loadResult.incompatibleProfileType,
+        loadResult.usedBaseFallback,
+      )
+      : loadResult.usedBaseFallback
+        ? createProfileFallbackIssue(declaredProfileUrl, resource.resourceType, sdLoader)
+        : null;
   if (!loadResult.structureDef) {
     return {
       declaredProfileUrl,
@@ -413,6 +418,7 @@ export interface RecordsSingleResourceValidationContext {
   referenceExecutor: ReferenceExecutor;
   bestPracticeValidator: BestPracticeValidator;
   terminologyResourceValidator: TerminologyResourceValidator;
+  valuesetValidator?: ValueSetValidator;
   questionnaireRegistry?: QuestionnaireContextRegistry;
   supportingResources?: SupportingResourceRegistry;
   /** Set on secondary profile passes so global/mandated profiles cannot mutually recurse. */
@@ -450,14 +456,39 @@ export async function executeRecordsResourceValidation(
     organizationId,
     serverId,
   } = input;
+  const profileSourceContext = createValidationSourceContext({ organizationId, serverId, fhirVersion, settings });
   if (!isFhirResource(resource)) {
+    if (profileUrl) {
+      context.sdLoader.setProfileResolutionContext(profileSourceContext, settings);
+      const logicalCandidate = await loadProfileForValidation(
+        context.sdLoader,
+        context.snapshotGenerator,
+        profileUrl,
+        fhirVersion,
+        context.profileCache,
+        fhirClient,
+        profileSourceContext,
+        settings,
+      ).catch(() => null);
+      if (isLogicalModelStructureDefinition(logicalCandidate)) {
+        context.onStructureDef?.(logicalCandidate);
+        const result = await validateLogicalModel(resource, logicalCandidate, {
+          fhirVersion,
+          profileUrl,
+          sdLoader: context.sdLoader,
+          snapshotGenerator: context.snapshotGenerator,
+          valuesetValidator: context.valuesetValidator,
+          supportingResources: context.supportingResources,
+        });
+        return result.issues;
+      }
+    }
     return [createValidationErrorIssue(
       'structural',
       'missing-resourcetype',
       'Resource is missing resourceType field',
     )];
   }
-  const profileSourceContext = createValidationSourceContext({ organizationId, serverId, fhirVersion, settings });
   // Batch validation and bundle-entry recursion already resolve `#id` and
   // bundle-local references. A top-level single resource must not be the one
   // path where a resolve() discriminator counts its own contained targets as
@@ -490,6 +521,18 @@ export async function executeRecordsResourceValidation(
     },
   );
   context.onStructureDef?.(structureDef ?? undefined);
+
+  if (isLogicalModelStructureDefinition(structureDef)) {
+    const result = await validateLogicalModel(resource, structureDef, {
+      fhirVersion,
+      profileUrl: declaredProfileUrl,
+      sdLoader: context.sdLoader,
+      snapshotGenerator: context.snapshotGenerator,
+      valuesetValidator: context.valuesetValidator,
+      supportingResources: context.supportingResources,
+    });
+    return result.issues;
+  }
 
   if (!structureDef) {
     return [createValidationErrorIssue(

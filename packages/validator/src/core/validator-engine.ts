@@ -715,6 +715,7 @@ export class RecordsValidator {
       referenceExecutor: this.components.referenceExecutor,
       bestPracticeValidator: this.components.bestPracticeValidator,
       terminologyResourceValidator: this.components.terminologyResourceValidator,
+      valuesetValidator: this.components.valuesetValidator,
       questionnaireRegistry: this.components.questionnaireRegistry,
       supportingResources: this.components.supportingResources,
       skipMandatedProfiles: options.skipEmbeddedValidation,

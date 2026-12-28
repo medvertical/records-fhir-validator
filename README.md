@@ -1,14 +1,4 @@
 
-<p>
-  <a href="https://validator.records.medvertical.com">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/medvertical/records-fhir-validator/main/assets/records-signet-dark.svg" />
-      <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/medvertical/records-fhir-validator/main/assets/records-signet-light.svg" />
-      <img src="https://raw.githubusercontent.com/medvertical/records-fhir-validator/main/assets/records-signet-light.svg" alt="Records FHIR Validator" width="44" height="44" />
-    </picture>
-  </a>
-</p>
-
 # Records FHIR Validator
 
 Pure TypeScript FHIR validator for CI pipelines, GitHub Actions, and
@@ -28,19 +18,11 @@ GitHub Action, or Node.js SDK. The SDK also supports authentication and multiple
 [![R4 acceptance](https://img.shields.io/badge/R4%20acceptance-530%2F530-brightgreen)](#current-candidate-release-acceptance)
 [![MII clean](https://img.shields.io/badge/MII%20clean-441%2F441-brightgreen)](#current-candidate-release-acceptance)
 
-<p>
-  <a href="https://validator.records.medvertical.com">
-    <img src="https://raw.githubusercontent.com/medvertical/records-fhir-validator/main/assets/validator-preview.png" alt="Records FHIR Validator live in the browser at validator.records.medvertical.com showing synthetic FHIR Patient JSON and structured validation findings" width="840" />
-  </a>
-</p>
-
 ## Documentation, Online Validator & Related Tools
 
-- **Documentation, benchmarks & coverage:** [medvertical.com/validator](https://medvertical.com/validator) · [FHIR validators compared](https://medvertical.com/compare/fhir-validators)
+- **Documentation, benchmarks & coverage:** [medvertical.com/validator](https://medvertical.com/validator)
 - **Free online FHIR validator (browser UI, zero account, no PHI stored):** [validator.records.medvertical.com](https://validator.records.medvertical.com)
-- **Free browser-local FHIR utilities (zero uploads):** [FHIR XML ⇄ JSON Converter](https://validator.records.medvertical.com/xml-to-json) · [FHIRPath Tester & Playground (R4/R5)](https://validator.records.medvertical.com/fhirpath) · [FHIR JSON & Bundle Viewer](https://validator.records.medvertical.com/viewer)
-- **Public FHIR test servers & guides:** [21 Public FHIR Test Servers](https://medvertical.com/fhir-test-servers) · [SQL-on-FHIR v2 Guide](https://medvertical.com/sql-on-fhir) · [HL7 FHIR Data Quality Guide](https://medvertical.com/fhir-data-quality)
-- **Free stateless HTTP `$validate` API (synthetic payloads, zero persistence):** `POST https://validator.records.medvertical.com/api/public-validator/fhir/$validate?fhirVersion=R4` ([OpenAPI 3.1](https://validator.records.medvertical.com/openapi.json) · [IG catalog](https://validator.records.medvertical.com/api/public-validator/catalog))
+- **Free stateless HTTP `$validate` API (synthetic payloads, zero persistence):** `POST https://validator.records.medvertical.com/api/public-validator/fhir/$validate?fhirVersion=R4` ([IG catalog](https://validator.records.medvertical.com/api/public-validator/catalog))
 - **TypeScript embedding guide:** [medvertical.com/developers/validator](https://medvertical.com/developers/validator)
 - **CLI & CI/CD quality gates (`@records-fhir/cli`):** [medvertical.com/developers/cli](https://medvertical.com/developers/cli)
 - **Continuous FHIR server monitoring, DQA & EHDS/CMS audit evidence:** [MedVertical Records](https://medvertical.com/records) ([EHDS](https://medvertical.com/ehds) · [Germany ISiK/MII](https://medvertical.com/germany) · [CMS-0057-F](https://medvertical.com/cms-readiness))
@@ -64,9 +46,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: medvertical/records-fhir-validator@v0.16.5
+      - uses: medvertical/records-fhir-validator@v0.17.0
         with:
-          validator-version: '0.16.5'
+          validator-version: '0.17.0'
           paths: |
             examples/**/*.json
             test/fixtures/**/*.json
@@ -77,9 +59,9 @@ jobs:
 The same two pins apply when validating against a specific profile:
 
 ```yaml
-- uses: medvertical/records-fhir-validator@v0.16.5
+- uses: medvertical/records-fhir-validator@v0.17.0
   with:
-    validator-version: '0.16.5'
+    validator-version: '0.17.0'
     paths: resources/**/*.json
     profile-url: http://hl7.org/fhir/StructureDefinition/Patient
     fhir-version: R4
@@ -95,7 +77,7 @@ Action pinning (always pair a fixed Action ref with an exact `validator-version`
 | Goal | Pin in `uses:` | Notes |
 |---|---|---|
 | Latest stable in current major | `medvertical/records-fhir-validator@v0` | Floating tag, force-moved on stable releases only |
-| Exact released version | `medvertical/records-fhir-validator@v0.16.5` | Immutable consumer tag |
+| Exact released version | `medvertical/records-fhir-validator@v0.17.0` | Immutable consumer tag |
 | Fixed Action source | `medvertical/records-fhir-validator@<commit-sha>` | Full commit SHA; npm version still needs its own pin |
 
 The floating major tag is an explicit opt-in to Action updates. These two pins
@@ -128,7 +110,7 @@ within the dependency's existing range.
 ```
 
 ```sh
-npm install @records-fhir/validator@0.16.5 @records-fhir/validation-types@0.6.1
+npm install @records-fhir/validator@0.17.0 @records-fhir/validation-types@0.6.2
 ```
 
 Run the CLI against one file, a folder, or stdin:
@@ -244,8 +226,8 @@ The CLI text mode prints one issue per line with `file:line:col` locations and e
 
 ## What Is Included
 
-- `@records-fhir/validator` 0.16.5 - Apache-2.0 validation engine.
-- `@records-fhir/validation-types` 0.6.1 - Apache-2.0 validation-domain types.
+- `@records-fhir/validator` 0.17.0 - Apache-2.0 validation engine.
+- `@records-fhir/validation-types` 0.6.2 - Apache-2.0 validation-domain types.
 - Composite GitHub Action at repository root.
 - Standalone examples under `packages/validator/examples/`.
 - Boundary audit and smoke-test scripts.
@@ -302,7 +284,7 @@ The exporting package versions are listed above. They are not the measured versi
 
 ### Current candidate release acceptance
 
-Candidate validator 0.16.5; validation-types 0.6.1.
+Candidate validator 0.17.0; validation-types 0.6.2.
 Scoped R4 JSON acceptance was **530/530**. The raw criterion passed **527/530**, with 0 raw failures, 3 skips and 0 runtime errors. The 3 cases accepted by contract retain their Unknown verdicts.
 MII clean precision: **441/441**, with **111 explicit exclusions**. This is clean-corpus precision, not reference parity or site certification.
 Export verification authenticates the selected artifacts, unchanged validation/measurement inputs and retained input archives. Consumer guidance and evidence-verification tooling are compared separately; the original full inventory and measurement epoch remain unchanged. This does not verify a built runtime or installed profile packages, replay validation, or create a fresh measurement.

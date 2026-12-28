@@ -94,7 +94,9 @@ export class SnapshotElementMerger {
     differentialIds: readonly string[], diffBindingIds: ReadonlySet<string>,
   ): void {
     const element = elements[index];
-    const profile = element.type?.length === 1 && element.type[0].profile?.length === 1 ? element.type[0].profile[0] : undefined;
+    const type = element.type?.length === 1 && element.type[0].profile?.length === 1 ? element.type[0] : undefined;
+    const profile = type?.profile?.[0];
+    if (hasProfileElementReference(type?._profile?.[0])) return;
     const profileKey = snapshotTypeProfileKey(element);
     const profileElements = profileKey ? typeProfiles.get(profileKey) ?? (profile ? typeProfiles.get(profile) : undefined) : undefined;
     const id = element.id ?? element.path;
@@ -171,9 +173,11 @@ export class SnapshotElementMerger {
         element.id = id;
         return element;
       }
-      if (activeSlices.length > 0 && element.path && !element.id) {
+      if (activeSlices.length > 0 && element.path) {
         const parent = activeSlices.at(-1)!;
-        element.id = `${parent.id}${element.path.slice(parent.path.length)}`;
+        if (!element.id || (element.id === parent.id && element.path.startsWith(`${parent.path}.`))) {
+          element.id = `${parent.id}${element.path.slice(parent.path.length)}`;
+        }
       }
       return element;
     });
@@ -306,9 +310,23 @@ function restrictMax(baseMax?: string, diffMax?: string): string {
   return Math.min(Number.parseInt(baseMax, 10), Number.parseInt(diffMax, 10)).toString();
 }
 
+const PROFILE_ELEMENT_EXTENSION_URL =
+  'http://hl7.org/fhir/StructureDefinition/elementdefinition-profile-element';
+
+function hasProfileElementReference(sidecar: unknown): boolean {
+  if (!sidecar || typeof sidecar !== 'object' || Array.isArray(sidecar)) return false;
+  const extensions = (sidecar as Record<string, unknown>).extension;
+  if (!Array.isArray(extensions)) return false;
+  return extensions.some(
+    ext => Boolean(ext && typeof ext === 'object' && !Array.isArray(ext)
+      && (ext as Record<string, unknown>).url === PROFILE_ELEMENT_EXTENSION_URL),
+  );
+}
+
 type ElementType = {
   code: string;
   profile?: string[];
+  _profile?: Array<Record<string, unknown> | null>;
   targetProfile?: string[];
   _targetProfile?: Array<Record<string, unknown> | null>;
   aggregation?: string[];
@@ -320,13 +338,17 @@ function mergeTypes(baseTypes?: ElementType[], diffTypes?: ElementType[]): Eleme
   const merged = diffTypes.map(diffType => {
     const baseType = baseTypes.find(candidate => candidate.code === diffType.code);
     if (!baseType) return diffType;
-    const mergedType = {
+    const mergedType: ElementType = {
       ...baseType,
       ...(diffType.profile ? { profile: diffType.profile } : {}),
+      ...(diffType._profile ? { _profile: diffType._profile } : {}),
       ...(diffType.targetProfile ? { targetProfile: diffType.targetProfile } : {}),
       ...(diffType._targetProfile ? { _targetProfile: diffType._targetProfile } : {}),
       ...(diffType.aggregation ? { aggregation: diffType.aggregation } : {}),
     };
+    if (diffType.profile && !diffType._profile && '_profile' in mergedType) {
+      delete mergedType._profile;
+    }
     copySnapshotTypeSource(diffType.profile ? diffType : baseType, mergedType);
     copySnapshotTargetProfileSource(diffType.targetProfile ? diffType : baseType, mergedType);
     return mergedType;

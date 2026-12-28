@@ -1,8 +1,9 @@
 import { DEFAULT_ENGINE_VALIDATION_SETTINGS_R4, type ValidationIssue } from '@records-fhir/validation-types';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { crc32 } from 'node:zlib';
 import * as tar from 'tar';
 import { afterEach, describe, expect, it } from 'vitest';
 import { convertGematikRules } from '../../advisor/advisor-rules.js';
@@ -13,6 +14,7 @@ import { parseFhirJson, parseFhirXml } from '../../input/index.js';
 import { readStablePackageFile } from '../../package/package-profile-patterns.js';
 import { parseCompiledValidationPack, type CompiledValidationPack } from '../compiled-validation-pack-schema.js';
 import { materializePackPackageView, storePackageArchive } from '../content-addressed-package-store.js';
+import { compileGematikArchiveToPack, parseStrictYamlSubset } from '../gematik-refv-archive-compiler.js';
 import { buildDependencyListPackagePins, buildRecordsConfigFromPack, evaluatePackWithOrSemantics } from '../minimal-zip-reader.js';
 import { applyValidationPackIssuePolicies, checkAcceptedEncoding, evaluateSupportedProfilePolicy, matchesPackSelector, resolveCandidateDependencyLists, resolveHapiMessageIdCodes } from '../validation-pack-routing.js';
 import { createIsolatedSlicingValueSetLoader } from '../../validators/slicing-validator.js';
@@ -560,5 +562,338 @@ describe('validation-pack core semantics', () => {
       settings: DEFAULT_ENGINE_VALIDATION_SETTINGS_R4,
     });
     expect(aspectXmlResult.aspects[0].issues.some(issue => issue.code === 'validation-pack-encoding-not-accepted')).toBe(false);
+  });
+});
+
+function buildStoredZip(files: Record<string, Uint8Array>): Buffer {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+
+  for (const [entryName, content] of Object.entries(files)) {
+    const nameBytes = Buffer.from(entryName, 'utf8');
+    const dataBytes = Buffer.from(content);
+    const checksum = crc32(dataBytes) >>> 0;
+
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt32LE(checksum, 14);
+    local.writeUInt32LE(dataBytes.length, 18);
+    local.writeUInt32LE(dataBytes.length, 22);
+    local.writeUInt16LE(nameBytes.length, 26);
+    localParts.push(local, nameBytes, dataBytes);
+
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt32LE(checksum, 16);
+    central.writeUInt32LE(dataBytes.length, 20);
+    central.writeUInt32LE(dataBytes.length, 24);
+    central.writeUInt16LE(nameBytes.length, 28);
+    central.writeUInt32LE(offset, 42);
+    centralParts.push(central, nameBytes);
+
+    offset += 30 + nameBytes.length + dataBytes.length;
+  }
+
+  const centralSize = centralParts.reduce((acc, buf) => acc + buf.length, 0);
+  const entryCount = Object.keys(files).length;
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entryCount, 8);
+  eocd.writeUInt16LE(entryCount, 10);
+  eocd.writeUInt32LE(centralSize, 12);
+  eocd.writeUInt32LE(offset, 16);
+
+  return Buffer.concat([...localParts, ...centralParts, eocd]);
+}
+
+async function createMinimalRefvTgz(
+  workDir: string,
+  name: string,
+  version: string,
+  canonical: string,
+  sdUrl: string,
+): Promise<Uint8Array> {
+  const src = path.join(workDir, `src-${name}-${version}`);
+  const pkgDir = path.join(src, 'package');
+  await mkdir(pkgDir, { recursive: true });
+  await writeFile(path.join(pkgDir, 'package.json'), JSON.stringify({ name, version, canonical }));
+  await writeFile(path.join(pkgDir, '.index.json'), JSON.stringify({
+    'index-version': 1,
+    files: [
+      { filename: 'StructureDefinition-sample.json', resourceType: 'StructureDefinition', id: 'sample', url: sdUrl, version },
+      { filename: 'StructureDefinition-ext.json', resourceType: 'StructureDefinition', id: 'ext', url: `${canonical}/StructureDefinition/SampleExt`, version },
+    ],
+  }));
+  await writeFile(path.join(pkgDir, 'StructureDefinition-sample.json'), JSON.stringify({
+    resourceType: 'StructureDefinition',
+    id: 'sample',
+    url: sdUrl,
+    version,
+    type: 'Patient',
+    kind: 'resource',
+    abstract: false,
+  }));
+  await writeFile(path.join(pkgDir, 'StructureDefinition-ext.json'), JSON.stringify({
+    resourceType: 'StructureDefinition',
+    id: 'ext',
+    url: `${canonical}/StructureDefinition/SampleExt`,
+    version,
+    type: 'Extension',
+    kind: 'complex-type',
+    abstract: false,
+  }));
+  const tgzPath = path.join(workDir, `${name}-${version}.tgz`);
+  await tar.create({ gzip: true, cwd: src, file: tgzPath }, ['package']);
+  return new Uint8Array(await readFile(tgzPath));
+}
+
+describe('gematik RefV zero-dependency YAML subset & archive compiler', () => {
+  it('parses Jackson indentless sequences, multiline backslash strings, block scalars, and rejects unsafe YAML constructs without leaking PHI', () => {
+    const parsed = parseStrictYamlSubset(`---
+# Comment header
+version: '1.0'
+description: "Referenzvalidator-Plugin für 'Elektronische Rezept\\
+  \\ - Erweiterung (ePA-EU)'"
+folded: >-
+  First folded line
+  second folded line.
+literal: |-
+  line-a
+  line-b
+flow: { enabled: true, tags: ["xml", 'json'] }
+validation:
+  dependencyLists:
+  - fhirPackage: de.gematik.isik#5.1.3 # inline comment after package identity
+    dependencies:
+    - "de.basisprofil.r4#1.5.4"
+...
+`) as Record<string, unknown>;
+
+    expect(parsed).toMatchObject({
+      version: '1.0',
+      description: "Referenzvalidator-Plugin für 'Elektronische Rezept - Erweiterung (ePA-EU)'",
+      folded: 'First folded line second folded line.',
+      literal: 'line-a\nline-b',
+      flow: { enabled: true, tags: ['xml', 'json'] },
+      validation: {
+        dependencyLists: [{
+          fhirPackage: 'de.gematik.isik#5.1.3',
+          dependencies: ['de.basisprofil.r4#1.5.4'],
+        }],
+      },
+    });
+
+    expect(() => parseStrictYamlSubset('__proto__:\n  polluted: true')).toThrow(/Unsafe mapping key/);
+    expect(() => parseStrictYamlSubset('constructor:\n  prototype: {}')).toThrow(/Unsafe mapping key/);
+    expect(() => parseStrictYamlSubset('{"__proto__":{"polluted":true}}')).toThrow(/Unsafe mapping key/);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(() => parseStrictYamlSubset('{"constructor":{"polluted":true}}')).toThrow(/Unsafe mapping key/);
+    expect(() => parseStrictYamlSubset('evil: !!js/function "() => 1"')).toThrow(/Unsupported YAML tag/);
+    expect(() => parseStrictYamlSubset('base: &a\n  x: 1\nref: *a')).toThrow(/Unsupported YAML anchor or alias/);
+
+    const phi = 'KVNR-X123456789-Erika-Musterfrau';
+    try {
+      parseStrictYamlSubset(`patientName: "${phi}\n  unterminated`, { label: 'advisor file' });
+      expect.unreachable('Expected unterminated string error');
+    } catch (err) {
+      expect(String(err)).not.toContain(phi);
+    }
+  });
+
+  it('compiles gematik RefV v1, v2, and v3 archives and honors profileValidityPeriodCheckStrategy=IGNORE', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'records-refv-compiler-'));
+    tempDirs.push(root);
+
+    // v1 JAR module with supportedProfiles + minor-version alias (1.2 -> 1.2.1)
+    const eauTgz = await createMinimalRefvTgz(
+      root,
+      'kbv.ita.eau',
+      '1.2.1',
+      'https://fhir.kbv.de',
+      'https://fhir.kbv.de/StructureDefinition/KBV_PR_EAU_Bundle',
+    );
+    const v1JarPath = path.join(root, 'referencevalidator-cli.jar');
+    await writeFile(v1JarPath, buildStoredZip({
+      'eau/config.yaml': new TextEncoder().encode(`
+id: "eau"
+version: "1.3"
+errorOnUnknownProfile: "true"
+anyExtensionsAllowed: "false"
+acceptedEncodings:
+  - "xml"
+ucumValidationSeverityLevel: "WARNING"
+dependencyLists:
+  kbv.ita.eau.1.2.1:
+    packages:
+      - "kbv.ita.eau-1.2.1.tgz"
+    validFrom: "2026-01-01"
+    validTill: "2026-12-31"
+supportedProfiles:
+  "https://fhir.kbv.de/StructureDefinition/KBV_PR_EAU_Bundle":
+    profileVersions:
+      "1.2":
+        dependencyLists:
+          - "kbv.ita.eau.1.2.1"
+        creationDateLocator: "timestamp.toString().substring(0, 10)"
+`),
+      'eau/package/kbv.ita.eau-1.2.1.tgz': eauTgz,
+    }));
+
+    const v1Compiled = await compileGematikArchiveToPack({
+      archivePath: v1JarPath,
+      modulePrefix: 'eau',
+      storeRoot: path.join(root, 'cas-v1'),
+    });
+    expect(v1Compiled.pack.sourceFormat).toBe('gematik-refv-v1');
+    expect(v1Compiled.pack.policy.acceptedEncodings).toEqual(['xml']);
+    expect(v1Compiled.pack.policy.ucumValidationSeverityLevel).toBe('warning');
+    expect(v1Compiled.pack.profileVersionAliases).toEqual([{
+      requested: 'https://fhir.kbv.de/StructureDefinition/KBV_PR_EAU_Bundle|1.2',
+      resolved: 'https://fhir.kbv.de/StructureDefinition/KBV_PR_EAU_Bundle|1.2.1',
+      packageId: 'kbv.ita.eau#1.2.1',
+      fhirVersion: 'R4',
+      reason: 'gematik-refv-supported-profile-minor-version',
+    }]);
+
+    // v2 & v3 plugin .zip with profileValidityPeriodCheckStrategy: IGNORE
+    const isikTgz = await createMinimalRefvTgz(
+      root,
+      'de.gematik.isik',
+      '5.1.3',
+      'https://gematik.de/fhir/isik',
+      'https://gematik.de/fhir/isik/StructureDefinition/ISiKPatient',
+    );
+    const v3ZipPath = path.join(root, 'isik5-v3.zip');
+    await writeFile(v3ZipPath, buildStoredZip({
+      'config.yaml': new TextEncoder().encode(`---
+configSpecVersion: "3.0"
+id: "isik5-v3"
+version: "2.0.0"
+validationOptions:
+  validationMessagesFilterStrategy: "KEEP_ALL"
+  profileValidityPeriodCheckStrategy: "IGNORE"
+  messageTransformations:
+    - severityLevelFrom: "error"
+      severityLevelTo: "information"
+      locatorString: "urn:ihe:iti:xds:2017:mimeTypeSufficient"
+      messageId: "Terminology_TX_Confirm_4a"
+dependencyLists:
+- fhirPackage: "de.gematik.isik-5.1.3.tgz"
+  validFrom: "2025-01-01"
+  validTill: "2025-12-31"
+`),
+      'package/de.gematik.isik-5.1.3.tgz': isikTgz,
+    }));
+
+    const v3Compiled = await compileGematikArchiveToPack({
+      archivePath: v3ZipPath,
+      storeRoot: path.join(root, 'cas-v3'),
+    });
+    expect(v3Compiled.pack.sourceFormat).toBe('gematik-refv-v3');
+    expect(v3Compiled.pack.policy.profileValidityPeriodCheckStrategy).toBe('ignore');
+    expect(Object.keys(v3Compiled.pack.supportedProfiles)).toEqual([
+      'https://gematik.de/fhir/isik/StructureDefinition/ISiKPatient',
+    ]);
+    expect(v3Compiled.view?.packageCount).toBe(1);
+
+    // Even with a validationDateOverride far outside 2025, IGNORE bypasses validFrom/validTill rejection
+    const patient = {
+      resourceType: 'Patient',
+      meta: { profile: ['https://gematik.de/fhir/isik/StructureDefinition/ISiKPatient|5.1.3'] },
+    };
+    const routed = resolveCandidateDependencyLists(v3Compiled.pack, patient, {
+      validationDateOverride: '2029-06-01',
+    });
+    expect(routed.status).toBe('matched');
+    expect(routed.dependencyLists).toHaveLength(1);
+  });
+
+  it('compiles gematik erp-eu style v2 plugin archives with multi-version tarballs and snapshot suffixes', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'records-erpeu-v2-'));
+    tempDirs.push(root);
+
+    const erpEuTgz = await createMinimalRefvTgz(
+      root,
+      'de.gematik.erezept-eu.r4',
+      '1.0.1',
+      'https://gematik.de/fhir/erp-eu',
+      'https://gematik.de/fhir/erp-eu/StructureDefinition/GEM_ERPEU_PR_Consent',
+    );
+    const ti111 = await createMinimalRefvTgz(
+      root,
+      'de.gematik.ti',
+      '1.1.1',
+      'https://gematik.de/fhir/ti',
+      'https://gematik.de/fhir/ti/StructureDefinition/ti-organization',
+    );
+    const ti120 = await createMinimalRefvTgz(
+      root,
+      'de.gematik.ti',
+      '1.2.0',
+      'https://gematik.de/fhir/ti',
+      'https://gematik.de/fhir/ti/StructureDefinition/ti-organization',
+    );
+    const xverSnap = await createMinimalRefvTgz(
+      root,
+      'hl7.fhir.uv.xver-r5.r4',
+      '0.0.1-snapshot-2',
+      'http://hl7.org/fhir/5.0',
+      'http://hl7.org/fhir/5.0/StructureDefinition/extension-Encounter.plannedStartDate',
+    );
+
+    const erpEuZip = path.join(root, 'erp-eu-1.0.1.zip');
+    await writeFile(erpEuZip, buildStoredZip({
+      'config.yaml': new TextEncoder().encode(`---
+configSpecVersion: "2.0"
+id: "erp-eu"
+version: "1.0.1"
+author: "gematik GmbH"
+description: "Referenzvalidator-Plugin für die Spezifikation 'Elektronische Rezept\\
+  \\ - Erweiterung für die Europäische Union (ePA-EU)'"
+specUrl: "https://gemspec.gematik.de/docs/gemSpec/gemSpec_FD_eRp/latest/"
+validation:
+  dependencyLists:
+  - fhirPackage: "de.gematik.erezept-eu.r4-1.0.1.tgz"
+    dependencies:
+    - "de.gematik.ti-1.1.1.tgz"
+    - "de.gematik.ti-1.2.0.tgz"
+    - "hl7.fhir.uv.xver-r5.r4-0.0.1-snapshot-2.tgz"
+  errorOnUnknownProfile: "false"
+  anyExtensionsAllowed: "true"
+`),
+      'package/de.gematik.erezept-eu.r4-1.0.1.tgz': erpEuTgz,
+      'package/de.gematik.ti-1.1.1.tgz': ti111,
+      'package/de.gematik.ti-1.2.0.tgz': ti120,
+      'package/hl7.fhir.uv.xver-r5.r4-0.0.1-snapshot-2.tgz': xverSnap,
+    }));
+
+    const compiled = await compileGematikArchiveToPack({
+      archivePath: erpEuZip,
+      storeRoot: path.join(root, 'cas'),
+    });
+    expect(compiled.pack.id).toBe('erp-eu');
+    expect(compiled.pack.sourceFormat).toBe('gematik-refv-v2');
+    expect(compiled.pack.description).toBe(
+      "Referenzvalidator-Plugin für die Spezifikation 'Elektronische Rezept - Erweiterung für die Europäische Union (ePA-EU)'",
+    );
+    expect(compiled.pack.packageRefs).toHaveLength(4);
+    expect(compiled.pack.dependencyLists[0].packages).toEqual([
+      'de.gematik.erezept-eu.r4#1.0.1',
+      'de.gematik.ti#1.1.1',
+      'de.gematik.ti#1.2.0',
+      'hl7.fhir.uv.xver-r5.r4#0.0.1-snapshot-2',
+    ]);
+    const pins = buildDependencyListPackagePins(compiled.pack.dependencyLists[0]);
+    expect(pins.multiVersionPackages).toEqual(['de.gematik.ti']);
+    expect(pins.packageVersionPins['hl7.fhir.uv.xver-r5.r4']).toBe('0.0.1-snapshot-2');
+    expect(compiled.view?.viewDir).toBeTruthy();
   });
 });

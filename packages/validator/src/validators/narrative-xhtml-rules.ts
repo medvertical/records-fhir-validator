@@ -5,7 +5,7 @@ import type { ElementDefinition, StructureDefinition } from '../core/structure-d
 import { createValidationIssue } from '../issues/index.js';
 import { assertDecimalSourceAvailable } from './fhirpath-as-operator-rewrite.js';
 import { unwrapFhirPathValue } from './fhirpath-document-functions.js';
-import { findDisallowedNarrativeElements, findDisallowedNarrativeLinkSchemes, findDuplicateNarrativeIds, findForbiddenNarrativePatterns, findIllegalXhtmlEntities, findInvalidNarrativeAttributes, findInvalidNarrativeUrls, findXxeDeclarations, hasNonWhitespaceNarrativeContent, hasValidNarrativeRoot, isNarrativeXhtmlWellformed } from './narrative-xhtml-scanner.js';
+import { findDisallowedNarrativeElements, findDisallowedNarrativeLinkSchemes, findDuplicateNarrativeIds, findForbiddenNarrativePatterns, findIllegalXhtmlEntities, findInvalidNarrativeAttributes, findInvalidNarrativeUrls, findXmlSpaceAttributes, findXxeDeclarations, hasNonWhitespaceNarrativeContent, hasValidNarrativeRoot, isNarrativeXhtmlWellformed } from './narrative-xhtml-scanner.js';
 
 /**
  * Where XHTML elements may stand, as the reference validator (6.10's
@@ -269,9 +269,9 @@ export function validateNarrativeDiv(div: unknown, basePath: string, resourceTyp
 
     issues.push(...illegalEntityIssues(div, `${basePath}.div`, resourceType));
     issues.push(...nestingIssues(div, `${basePath}.div`, resourceType));
-    issues.push(...forbiddenContentIssues(div, `${basePath}.div`, resourceType, 'Narrative'));
-
     const disallowedElements = findDisallowedNarrativeElements(div);
+    issues.push(...forbiddenContentIssues(div, `${basePath}.div`, resourceType, 'Narrative', disallowedElements));
+
     for (const element of disallowedElements) {
         issues.push(createValidationIssue({
             code: 'narrative-invalid-element',
@@ -291,6 +291,30 @@ export function validateNarrativeDiv(div: unknown, basePath: string, resourceTyp
             customMessage: `Narrative contains disallowed attribute '${attribute}' on <${element}>`,
             details: { element, attribute },
         }));
+    }
+
+    for (const { element, value } of findXmlSpaceAttributes(div)) {
+        if (value === 'preserve') {
+            issues.push(createValidationIssue({
+                code: 'narrative-invalid-attribute',
+                path: `${basePath}.div`,
+                resourceType,
+                severityOverride: 'information',
+                customMessage:
+                    "The attribute 'xml:space' is legal but has a fixed value of 'preserve'. Its use is discouraged",
+                details: { element, attribute: 'xml:space', value },
+            }));
+        } else {
+            issues.push(createValidationIssue({
+                code: 'narrative-invalid-attribute',
+                path: `${basePath}.div`,
+                resourceType,
+                severityOverride: 'error',
+                customMessage:
+                    `The attribute 'xml:space' has a fixed value of 'preserve' (found '${value}')`,
+                details: { element, attribute: 'xml:space', value },
+            }));
+        }
     }
 
     if (disallowedElements.length > 0 || invalidAttributes.length > 0) {
@@ -331,16 +355,20 @@ function forbiddenContentIssues(
     path: string,
     resourceType: string,
     label: 'Narrative' | 'XHTML',
+    disallowedElements: readonly string[] = [],
 ): ValidationIssue[] {
     const issues: ValidationIssue[] = [];
-    for (const pattern of findForbiddenNarrativePatterns(xhtml)) {
-        issues.push(createValidationIssue({
-            code: 'narrative-forbidden-content',
-            path,
-            resourceType,
-            customMessage: `${label} contains forbidden content: ${pattern}`,
-            details: { pattern },
-        }));
+    const hasDisallowedScriptElement = disallowedElements.some(element => element.toLowerCase() === 'script');
+    if (!hasDisallowedScriptElement) {
+        for (const pattern of findForbiddenNarrativePatterns(xhtml)) {
+            issues.push(createValidationIssue({
+                code: 'narrative-forbidden-content',
+                path,
+                resourceType,
+                customMessage: `${label} contains forbidden content: ${pattern}`,
+                details: { pattern },
+            }));
+        }
     }
     for (const link of findDisallowedNarrativeLinkSchemes(xhtml)) {
         const reason = link.kind === 'active-content'

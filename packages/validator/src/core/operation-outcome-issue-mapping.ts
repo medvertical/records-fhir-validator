@@ -26,7 +26,11 @@ export const TERMINOLOGY_PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]>
   ['terminology-ucum-annotation', 'business-rule'],
   ['terminology-codesystem-url-not-absolute', 'invalid'],
   ['terminology-codesystem-unresolvable', 'not-found'],
+  ['terminology-code-system-oid-not-canonical', 'not-found'],
   ['terminology-codesystem-undefined', 'invalid'],
+  ['terminology-coding-missing-code', 'invalid'],
+  ['terminology-coding-missing-system', 'invalid'],
+  ['terminology-versionless-include-mismatch', 'invalid'],
   ['terminology-binding-extensible-no-code', 'code-invalid'],
   ['terminology-display-mismatch', 'invalid'],
   ['terminology-binding-', 'code-invalid'],
@@ -177,7 +181,6 @@ export const RESOURCE_PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = 
   ['tx-codesystem-concept-no-display', 'business-rule'],
   ['tx-coding-uses-supplement', 'not-found'],
   ['tx-coding-version-needed', 'business-rule'],
-  ['terminology-versionless-include-mismatch', 'invalid'],
   ['tx-conceptmap-source-incomplete', 'not-found'],
   ['tx-conceptmap-target-incomplete', 'not-found'],
   ['tx-conceptmap-same-system-undirected', 'business-rule'],
@@ -186,7 +189,6 @@ export const RESOURCE_PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = 
   ['tx-conceptmap-subsumption-conflict', 'business-rule'],
   ['tx-conceptmap-nomap-reverse-conflict', 'business-rule'],
   ['tx-conceptmap-reverse-mismatch', 'business-rule'],
-  ['terminology-coding-missing-code', 'invalid'],
   ['tx-codeableconcept-translation-unrelated', 'business-rule'],
   ['tx-codeableconcept-translation-nomap', 'business-rule'],
   ['tx-knowledge-', 'business-rule'],
@@ -232,9 +234,10 @@ const PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
   ['structural-unknown-element', 'structure'],
   ['structural-xml-element-out-of-order', 'invalid'],
   ['structural-xml-element-empty', 'invalid'],
-  // Java reports primitive date/dateTime/time/base64 format violations as
+  // Java reports primitive date/dateTime/time/base64/decimal format violations as
   // `invalid` while structural type mismatches remain `structure`.
   ['structural-invalid-format', 'invalid'],
+  ['structural-invalid-decimal-format', 'invalid'],
   ['structural-invalid-id', 'invalid'],
   // Empty arrays, objects and primitive values.
   ['structural-empty', 'invalid'],
@@ -242,9 +245,11 @@ const PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
   ['structural-example-url', 'invalid'],
   ['structural-url-unresolved', 'invalid'],
   ['contained-unresolved-canonical', 'invalid'],
-  // Java classifies malformed Attachment.data as a structural base64 error,
-  // while other primitive lexical format failures remain `invalid`.
-  ['structural-invalid-base64-format', 'structure'],
+  ['contained-unresolved-reference', 'structure'],
+  ['attachment-no-content', 'structure'],
+  // Java classifies malformed base64 data (Attachment.data / base64Binary) as `invalid`
+  // (see R4/R5 attachment-with-invalid-binary and base64-ws-bad-length baselines).
+  ['structural-invalid-base64-format', 'invalid'],
   ['structural-base64-whitespace', 'invalid'],
   ['structural-bundle-fullurl-duplicate', 'business-rule'],
   ['structural-bundle-fullurl-', 'invalid'],
@@ -269,8 +274,10 @@ const PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
   ['structural-', 'structure'],
 
   // Profile
+  ['constraint-violation-dom-3', 'invalid'],
   ['constraint-violation-', 'invariant'],
   ['profile-constraint-violation', 'invariant'],
+  ['profile-constraint-warning', 'invariant'],
   ['profile-min-value-duration-violation', 'invalid'],
   ['profile-max-value-duration-violation', 'invalid'],
   ['profile-min-value-violation', 'invalid'],
@@ -279,6 +286,7 @@ const PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
   ['profile-attachment-max-size', 'structure'],
   ['profile-slice-fixed-value-mismatch', 'invalid'],
   ['profile-slice-ambiguous-match', 'invalid'],
+  ['profile-slice-closed-unmatched', 'invalid'],
   ['profile-slice-pattern-mismatch', 'value'],
   ['profile-slice-', 'structure'],
   ['profile-type-profile-choice-unmatched', 'structure'],
@@ -335,6 +343,7 @@ const PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
 
   // Metadata
   ['metadata-missing-', 'structure'],
+  ['metadata-profile-no-value', 'structure'],
   ['metadata-invalid-', 'value'],
   ['metadata-profile-', 'value'],
   ['metadata-version-id-', 'value'],
@@ -428,7 +437,7 @@ const PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
   ['narrative-lang-mismatch', 'business-rule'],
   ['narrative-duplicate-ids', 'business-rule'],
   ['narrative-url-invalid', 'invalid'],
-  ['narrative-invalid-nesting', 'structure'],
+  ['narrative-invalid-nesting', 'invalid'],
   ['narrative-mixed-language-sections', 'business-rule'],
   ['narrative-language-section', 'business-rule'],
   ['narrative-source-class-missing', 'business-rule'],
@@ -472,6 +481,7 @@ const PREFIX_TO_HL7_ISSUE_TYPE: Array<[string, Hl7IssueType]> = [
   ['markdown-embedded-html', 'invalid'],
 
   // Canonical resource name-as-identifier invariants (mea-0, cnl-0, …)
+  ['canonical-resource-constraint-key-reused', 'business-rule'],
   ['canonical-resource-invariant-', 'invariant'],
 
   // StructureDefinition business rules

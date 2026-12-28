@@ -38,7 +38,50 @@ export interface IssueCausalEvidence extends IssueCauseWitness {
 const projectedSubjects = new WeakMap<object, string>();
 const frozenProfileDigests = new WeakMap<StructureDefinition, string>();
 const pendingDependencies = new WeakMap<IssueCausalDependency, { issues: ValidationIssue[]; eligible: boolean }>();
+const resolverContainedSiblings = new WeakMap<ReferenceResolver, ReadonlyMap<string, Record<string, unknown>>>();
 const digest = (value: unknown): string => createHash('sha256').update(stableStringify(value)).digest('hex');
+
+export function registerResolverContainedSiblings(
+  resolver: ReferenceResolver,
+  siblings: ReadonlyMap<string, Record<string, unknown>>,
+): void {
+  resolverContainedSiblings.set(resolver, siblings);
+}
+
+export function lookupRegisteredContainedSiblings(
+  resolver: ReferenceResolver,
+): ReadonlyMap<string, Record<string, unknown>> | undefined {
+  return resolverContainedSiblings.get(resolver);
+}
+
+export function resolveContainedSiblingTable(
+  resolver?: ReferenceResolver | null,
+  fallbackHost?: unknown,
+): ReadonlyMap<string, Record<string, unknown>> | null {
+  if (resolver) {
+    const mapped = resolverContainedSiblings.get(resolver);
+    if (mapped) return mapped;
+  }
+  let resolvedSelf: unknown;
+  try {
+    resolvedSelf = resolver?.('#');
+  } catch {
+    resolvedSelf = undefined;
+  }
+  const host = isRecord(resolvedSelf) && Array.isArray(resolvedSelf.contained)
+    ? resolvedSelf
+    : isRecord(fallbackHost) && Array.isArray(fallbackHost.contained)
+      ? fallbackHost
+      : null;
+  if (!host || !Array.isArray(host.contained) || host.contained.length === 0) return null;
+  const siblings = new Map<string, Record<string, unknown>>();
+  for (const entry of host.contained) {
+    if (isRecord(entry) && typeof entry.id === 'string' && entry.id.length > 0 && !siblings.has(entry.id)) {
+      siblings.set(entry.id, entry);
+    }
+  }
+  return siblings.size > 0 ? siblings : null;
+}
 
 function profileDigest(profile: StructureDefinition): string {
   if (isPreparedProfileDefinition(profile) && Object.isFrozen(profile)) {
@@ -164,12 +207,18 @@ export async function validateReferenceTargetProfileConformance(params: {
     ? await collectExtensionTargetHits(resource, params.loadExtensionDefinition, params.pinExtensionProfile, params.onIncomplete)
     : [];
   const seen = new Set(profiledHits.map(hit => `${hit.path}|${hit.reference}`));
+  const containedSiblings = resolveContainedSiblingTable(resolveReference, resource);
   const issues: ValidationIssue[] = [];
   for (const hit of [...profiledHits, ...extensionHits.filter(hit => !seen.has(`${hit.path}|${hit.reference}`))]) {
     const target = resolveTarget(resolveReference, hit.reference);
     if (!target || hit.choices.some(choice => choice.split('|')[0] === `${CORE_DEFINITION}Resource`)) continue;
     const coreChoices = hit.choices.filter(choice => choice.split('|')[0] === `${CORE_DEFINITION}${target.resourceType}`);
-    const failedChoices = await matchesNoCandidate(target, hit.profiles, coreChoices, conformsTo, hit.referencingProfile, hit.profileCandidates);
+    const targetContainedSiblings = hit.reference.startsWith('#') && hit.reference.length > 1
+      ? containedSiblings
+      : null;
+    const failedChoices = await matchesNoCandidate(
+      target, hit.profiles, coreChoices, conformsTo, hit.referencingProfile, hit.profileCandidates, targetContainedSiblings,
+    );
     if (!failedChoices) continue;
     const dependency = causalDependency('target-profile', failedChoices.flatMap(choice => choice.issues),
       failedChoices.map(choice => ({ profile: choice.profile, assertionIds: causalDependency('target-profile', choice.issues)
@@ -321,6 +370,7 @@ async function matchesNoCandidate(
   conformsTo: ProfileConformanceCheck,
   referencingProfile?: ProfileReferenceSource,
   issuedCandidates?: ProfiledTargetHit['profileCandidates'],
+  containedSiblings?: ReadonlyMap<string, Record<string, unknown>> | null,
 ): Promise<Array<{ profile: string; issues: ValidationIssue[] }> | false> {
   const candidates = profiles.flatMap(profile => {
     const issued = issuedCandidates?.filter(candidate => candidate.profile === profile);
@@ -338,10 +388,31 @@ async function matchesNoCandidate(
     }
     if (verdict === undefined || verdict === true) return false;
     if (verdict === 'not-applicable') continue;
-    failures.push({ profile, issues: conformsTo.failureIssues?.(target, profile, source ?? referencingProfile) ?? [] });
+    const rawIssues = conformsTo.failureIssues?.(target, profile, source ?? referencingProfile);
+    const filteredIssues = containedSiblings && rawIssues
+      ? rawIssues.filter(issue => !isResolvedInContainedSiblings(issue, containedSiblings))
+      : rawIssues ?? [];
+    if (containedSiblings && rawIssues && rawIssues.length > 0 && filteredIssues.length === 0) {
+      return false;
+    }
+    failures.push({ profile, issues: filteredIssues });
     if (!coreChoices.includes(profile)) profiledCandidates += 1;
   }
   return profiledCandidates > 0 ? failures : false;
+}
+
+function isResolvedInContainedSiblings(
+  issue: ValidationIssue,
+  siblings: ReadonlyMap<string, Record<string, unknown>>,
+): boolean {
+  if (/(?:^|\.)contained\[/.test(issue.path ?? '')) return false;
+  const details = isRecord(issue.details) ? issue.details : undefined;
+  const containedId = issue.code === 'contained-unresolved-canonical'
+    ? String(details?.reference ?? '').replace(/^#/, '')
+    : issue.code === 'reference-contained-unresolved' || issue.code === 'reference-ref1-invariant'
+      ? details?.containedId
+      : undefined;
+  return typeof containedId === 'string' && containedId.length > 0 && siblings.has(containedId);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

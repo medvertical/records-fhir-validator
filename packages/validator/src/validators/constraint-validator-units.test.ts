@@ -570,7 +570,7 @@ describe("constraint-validator", () => {
       );
 
       expect(issues).toContainEqual(expect.objectContaining({
-        code: 'narrative-forbidden-content',
+        code: 'narrative-invalid-element',
         path: 'Patient.text.div',
         profile: 'http://hl7.org/fhir/StructureDefinition/Patient',
       }));

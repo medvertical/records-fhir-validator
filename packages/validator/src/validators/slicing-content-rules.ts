@@ -1,13 +1,15 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { getAncestorPaths } from '../business-rules/element-path-resolver.js';
 import { getValidationTargets } from '../business-rules/element-validation-targets.js';
-import { isConcreteChoiceProperty, resolveFhirSegmentValue, splitConcreteChoiceProperty } from '../core/fhir-primitive-sidecar.js';
+import { getPrimitiveSidecar, getResolvedPrimitiveSidecarType, isChoiceSidecarProperty, isConcreteChoiceProperty, isResolvedPrimitiveSidecarValue, resolveFhirSegmentValue, splitConcreteChoiceProperty } from '../core/fhir-primitive-sidecar.js';
 import { isFhirResource } from '../core/profile-loader-utils.js';
 import { snapshotTypeSource, type ProfileReferenceSource } from '../core/profile-reference-package-inventory.js';
-import type { Constraint, ElementDefinition, FhirVersionFamily, StructureDefinition } from '../core/structure-definition-types.js';
+import type { Constraint, ElementDefinition, ElementType, FhirVersionFamily, StructureDefinition } from '../core/structure-definition-types.js';
 import { copyNumberSources } from '../input/fhir-xml-node-converter.js';
 import { createValidationIssue } from '../issues/index.js';
 import { logger } from '../logger.js';
+import { KNOWN_FHIR_RESOURCE_TYPES } from '../reference/reference-resource-types.js';
+import { getTypeDescription, normalizeFhirType } from '../terminology/index.js';
 import { profileCanonicalMetadata, validationFailureMetadata } from '../utils/sensitive-logging-metadata.js';
 import type { ConstraintValidator } from './constraint-validator.js';
 import { describeFixedValueMismatches } from './deep-profile-constraint-utils.js';
@@ -19,6 +21,8 @@ import { getProfileElements, getSlicingDefinition, isSliceInScope } from './slic
 import type { SliceDefinition } from './slice-preparation-scope.js';
 import { extractFixedValue, extractPatternValue, getValueAtPath, matchesPattern, valuesMatch } from './slice-utils.js';
 import { formatConstraintValue, resourceTypeFromPath, shouldSuppressUnresolvedBindingOnlyMin, validateSliceRootConstraints, type SliceElementMatch } from './slicing-match-policy.js';
+import { getActualFhirType, isExtensionOnly, matchesComplexType, matchesPrimitiveType, PRIMITIVE_TYPE_CODES } from './type-matching-helpers.js';
+import { validateIntegerRange } from './type-validator.js';
 
 export interface ValueOccurrence {
   value: unknown;
@@ -105,15 +109,25 @@ export function validateSliceContentConstraints(
 ): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   const elements = profileSD.snapshot?.element || profileSD.differential?.element || [];
-  const slicePrefix = `${slice.path}:${slice.sliceName}`;
+  const fallbackPrefix = `${slice.path}:${slice.sliceName}`;
+  const slicePrefix = slice.elementId && slice.elementId !== fallbackPrefix
+    && elements.some(candidate => getSliceRelativePath(candidate, slice.elementId!) !== null)
+    ? slice.elementId
+    : fallbackPrefix;
   const checkedFixedPaths = new Set<string>();
   const checkedPatternPaths = new Set<string>();
+  const checkedTypePaths = new Set<string>();
   const requiredPaths = new Map(slice.childMin ?? []);
   const limitedPaths = new Map(slice.childMax ?? []);
 
   for (const elementDef of elements) {
     const relativePath = getSliceRelativePath(elementDef, slicePrefix);
     if (relativePath === null || relativePath.includes(":")) continue;
+
+    if (Array.isArray(elementDef.type) && elementDef.type.length > 0) {
+      checkedTypePaths.add(relativePath);
+      issues.push(...validateSliceChildTypes(element, elementPath, relativePath, elementDef.type, profileSD.url));
+    }
 
     const fixedValue = extractFixedValue(elementDef);
     if (fixedValue !== undefined) {
@@ -133,6 +147,12 @@ export function validateSliceContentConstraints(
     }
     const maximum = elementDef.max === undefined || elementDef.max === '*' ? NaN : Number(elementDef.max);
     if (Number.isInteger(maximum)) limitedPaths.set(relativePath, Math.min(limitedPaths.get(relativePath) ?? maximum, maximum));
+  }
+
+  for (const [relativePath, typeSpecs] of slice.childTypes ?? []) {
+    if (checkedTypePaths.has(relativePath)) continue;
+    if (!isContentConstraintPath(relativePath) || typeSpecs.length === 0) continue;
+    issues.push(...validateSliceChildTypes(element, elementPath, relativePath, typeSpecs, profileSD.url));
   }
 
   for (const [relativePath, fixedValue] of slice.childFixed ?? []) {
@@ -369,6 +389,151 @@ function validateMinimumPerParent(
 
 function appendRelativePath(basePath: string, relativePath: string): string {
   return relativePath ? `${basePath}.${relativePath}` : basePath;
+}
+
+const NON_DOMAIN_RESOURCE_TYPES = new Set(['Bundle', 'Parameters', 'Binary']);
+// KNOWN_FHIR_RESOURCE_TYPES includes these complex/base datatypes for reference parsing; exclude them from resourceType checks.
+const NON_RESOURCE_COMPLEX_TYPES = new Set(['Element', 'BackboneElement', 'Narrative', 'Signature']);
+const FHIR_TYPE_EXTENSION_URL = 'http://hl7.org/fhir/StructureDefinition/structuredefinition-fhir-type';
+
+function normalizeSliceTypeCode(typeSpec: ElementType): string | null {
+  const extensions = Reflect.get(typeSpec, 'extension');
+  if (Array.isArray(extensions)) {
+    for (const ext of extensions) {
+      if (isRecord(ext) && ext.url === FHIR_TYPE_EXTENSION_URL) {
+        const extType = typeof ext.valueUrl === 'string' ? ext.valueUrl : typeof ext.valueCode === 'string' ? ext.valueCode : null;
+        if (extType) return normalizeFhirType(extType) || extType;
+      }
+    }
+  }
+  if (typeof typeSpec.code !== 'string' || typeSpec.code.length === 0) return null;
+  return normalizeFhirType(typeSpec.code) || typeSpec.code;
+}
+
+function choiceSuffixForSliceType(effectiveType: string): string {
+  if (effectiveType === 'SimpleQuantity' || effectiveType === 'MoneyQuantity') return 'Quantity';
+  return effectiveType.charAt(0).toUpperCase() + effectiveType.slice(1);
+}
+
+function choiceSuffixToActualFhirType(suffix: string, rawValue: unknown): string {
+  const lowerFirst = suffix.charAt(0).toLowerCase() + suffix.slice(1);
+  if (PRIMITIVE_TYPE_CODES.has(lowerFirst)) return lowerFirst;
+  if (rawValue !== undefined && rawValue !== null && !isRecord(rawValue)) return getActualFhirType(rawValue);
+  return suffix;
+}
+
+function sliceValueMatchesEffectiveType(value: unknown, effectiveType: string, polymorphic: boolean): boolean {
+  if (Array.isArray(value)) return false;
+  if (isResolvedPrimitiveSidecarValue(value) && PRIMITIVE_TYPE_CODES.has(effectiveType)) {
+    const markedType = getResolvedPrimitiveSidecarType(value);
+    return markedType ? markedType === effectiveType : true;
+  }
+  if (PRIMITIVE_TYPE_CODES.has(effectiveType)) {
+    return matchesPrimitiveType(value, effectiveType) === true;
+  }
+  if (!isRecord(value)) return false;
+  if (effectiveType === 'Resource') return typeof value.resourceType === 'string' && value.resourceType.length > 0;
+  if (effectiveType === 'DomainResource') {
+    return typeof value.resourceType === 'string'
+      && value.resourceType.length > 0
+      && !NON_DOMAIN_RESOURCE_TYPES.has(value.resourceType);
+  }
+  if (KNOWN_FHIR_RESOURCE_TYPES.has(effectiveType) && !NON_RESOURCE_COMPLEX_TYPES.has(effectiveType)) {
+    return value.resourceType === effectiveType;
+  }
+  if (isExtensionOnly(value)) return true;
+  // Non-polymorphic complex child slots (or a concrete `fooType` choice slot that
+  // already narrowed to one complex datatype) accept any non-resource plain object
+  // structurally while field/unknown-element rules check interior properties.
+  if (!polymorphic) return typeof value.resourceType !== 'string';
+  return matchesComplexType(value, effectiveType);
+}
+
+function createSliceTypeMismatchIssue(
+  issuePath: string,
+  expectedTypeCodes: readonly string[],
+  actualType: string,
+  profileUrl?: string,
+): ValidationIssue {
+  const primitiveOnly = expectedTypeCodes.every(code => PRIMITIVE_TYPE_CODES.has(code));
+  const expected = [...new Set(expectedTypeCodes.map(code => getTypeDescription(code)))].join(' | ');
+  return createValidationIssue({
+    code: primitiveOnly ? 'structural-primitive-type-mismatch' : 'structural-type-mismatch',
+    path: issuePath,
+    resourceType: resourceTypeFromPath(issuePath),
+    profile: profileUrl,
+    messageParams: { element: issuePath, expected, actual: actualType },
+  });
+}
+
+function validateSliceChildTypes(
+  element: unknown,
+  elementPath: string,
+  relativePath: string,
+  types: readonly ElementType[],
+  profileUrl?: string,
+): ValidationIssue[] {
+  const allowedTypes = [...new Set(types.map(normalizeSliceTypeCode).filter((code): code is string => Boolean(code)))];
+  if (allowedTypes.length === 0) return [];
+
+  const segments = relativePath.split('.').filter(Boolean);
+  const leaf = segments.pop();
+  if (!leaf) return [];
+  const parentPath = segments.join('.');
+  const parents = parentPath ? resolveValueOccurrences(element, parentPath, true) : [{ value: element, path: '' }];
+  const issues: ValidationIssue[] = [];
+
+  if (leaf.endsWith('[x]')) {
+    const stem = leaf.slice(0, -3);
+    for (const parent of parents) {
+      if (!isRecord(parent.value)) continue;
+      const concreteKeys = new Set<string>();
+      for (const key of Object.keys(parent.value)) {
+        if (!key.startsWith('_') && isConcreteChoiceProperty(key, stem) && parent.value[key] !== undefined && parent.value[key] !== null) {
+          concreteKeys.add(key);
+        } else if (isChoiceSidecarProperty(key, stem) && getPrimitiveSidecar(parent.value, key.slice(1)) !== undefined) {
+          concreteKeys.add(key.slice(1));
+        }
+      }
+      for (const concreteKey of concreteKeys) {
+        const suffix = concreteKey.slice(stem.length);
+        const rawValue = parent.value[concreteKey] ?? getPrimitiveSidecar(parent.value, concreteKey);
+        const relConcretePath = parent.path ? `${parent.path}.${concreteKey}` : concreteKey;
+        const issuePath = appendRelativePath(elementPath, relConcretePath);
+        const matchingTypes = allowedTypes.filter(code => choiceSuffixForSliceType(code) === suffix);
+        if (matchingTypes.length === 0) {
+          issues.push(createSliceTypeMismatchIssue(
+            issuePath,
+            allowedTypes,
+            choiceSuffixToActualFhirType(suffix, rawValue),
+            profileUrl,
+          ));
+          continue;
+        }
+        if (rawValue === undefined || rawValue === null) continue;
+        const matchedType = matchingTypes.find(code => sliceValueMatchesEffectiveType(rawValue, code, matchingTypes.length > 1));
+        if (!matchedType) {
+          issues.push(createSliceTypeMismatchIssue(issuePath, matchingTypes, getActualFhirType(rawValue), profileUrl));
+          continue;
+        }
+        const rangeIssue = validateIntegerRange(rawValue, matchedType, issuePath, profileUrl);
+        if (rangeIssue) issues.push(rangeIssue);
+      }
+    }
+    return issues;
+  }
+
+  for (const occurrence of resolveValueOccurrences(element, relativePath)) {
+    const issuePath = appendRelativePath(elementPath, occurrence.path);
+    const matchedType = allowedTypes.find(code => sliceValueMatchesEffectiveType(occurrence.value, code, allowedTypes.length > 1));
+    if (!matchedType) {
+      issues.push(createSliceTypeMismatchIssue(issuePath, allowedTypes, getActualFhirType(occurrence.value), profileUrl));
+      continue;
+    }
+    const rangeIssue = validateIntegerRange(occurrence.value, matchedType, issuePath, profileUrl);
+    if (rangeIssue) issues.push(rangeIssue);
+  }
+  return issues;
 }
 
 export type ResourceTypeProfileResolver = (url: string, source?: ProfileReferenceSource) => Promise<StructureDefinition | null>;
@@ -697,20 +862,18 @@ function appendSliceCardinalityIssues(
       || usesResolvedCodeDiscrimination(slice.discriminator ?? []) || directBound)
     && !shouldSuppressUnresolvedBindingOnlyMin(slice, options.elements)
   ) {
-    if (directBound && possible > 0) issues.push(finiteSliceMinimumIssue(slice, options, count + possible));
+    // Undiscriminated siblings disable min-cardinality errors for present items (HAPI Validation_VAL_Profile_NoCheckMin).
+    const undiscriminatedSibling = options.elements.length > 0 && options.slices.some(candidate => candidate.undiscriminated);
+    if (!undiscriminatedSibling && directBound && possible > 0) issues.push(finiteSliceMinimumIssue(slice, options, count + possible));
     else issues.push(createValidationIssue({
-      code: 'profile-slice-min-cardinality',
-      profile,
-      path: options.elementPath,
-      resourceType,
-      messageParams: { slice: slice.sliceName, min: slice.min, actual: count },
+      code: 'profile-slice-min-cardinality', profile, path: options.elementPath, resourceType,
       ruleId: `slice-min-${slice.sliceName}`,
-      details: { sliceName: slice.sliceName },
-      target: {
-        path: options.elementPath,
-        elementId: `${options.definitionPath ?? options.elementPath}:${slice.sliceName}`,
-        sliceName: slice.sliceName,
-      },
+      ...(undiscriminatedSibling ? {
+        severityOverride: 'information' as const,
+        customMessage: `Slice '${slice.sliceName}': found ${count} matches, but unable to check minimum required (${slice.min}) due to lack of slicing validation`,
+        details: { sliceName: slice.sliceName, reason: 'undiscriminated-sibling-slice' },
+      } : { messageParams: { slice: slice.sliceName, min: slice.min, actual: count }, details: { sliceName: slice.sliceName } }),
+      target: { path: options.elementPath, elementId: `${options.definitionPath ?? options.elementPath}:${slice.sliceName}`, sliceName: slice.sliceName },
     }));
   } else if (options.elements.length < slice.min && hasValidSnapshotMinimum(slice, options)
     && hasAttestedUnconditionalGroup(options)) {

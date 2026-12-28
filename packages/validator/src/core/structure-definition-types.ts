@@ -236,6 +236,7 @@ export interface SlicingDiscriminator {
 export interface ElementType {
   code: string;
   profile?: string[];
+  _profile?: Array<Record<string, unknown> | null>;
   targetProfile?: string[];
   _targetProfile?: Array<Record<string, unknown> | null>;
   aggregation?: string[];

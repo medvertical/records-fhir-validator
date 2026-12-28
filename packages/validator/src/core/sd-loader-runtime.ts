@@ -24,21 +24,25 @@ export async function scanProfileSources(params: {
   packageVersionPins: Record<string, string>;
 }): Promise<number> {
   const { packageSources, availableProfiles, packageVersionPins } = params;
-  let sourcesFound = 0;
-
-  for (const source of packageSources) {
+  const scanOne = async (source: string): Promise<boolean> => {
     try {
       await fs.access(source);
       logger.info('[SDLoader] Scanning package source', sensitiveValueMetadata(source));
       await scanCacheDirectory(source, availableProfiles, { packageVersionPins });
-      sourcesFound++;
+      return true;
     } catch (error) {
       logger.debug('[SDLoader] Package source unavailable', {
         ...sensitiveValueMetadata(source),
         ...validationFailureMetadata(error),
       });
+      return false;
     }
-  }
+  };
+
+  const results = packageSources.length <= 1
+    ? [packageSources.length === 1 ? await scanOne(packageSources[0]) : false]
+    : await Promise.all(packageSources.map(scanOne));
+  const sourcesFound = results.filter(Boolean).length;
 
   if (sourcesFound === 0) {
     logger.warn('[SDLoader] No package sources found! Validator will have limited functionality.');
@@ -63,19 +67,21 @@ export async function initializeStructureDefinitionCache(
 ): Promise<void> {
   const startTime = Date.now();
   try {
+    const tasks: Array<Promise<unknown>> = [];
     if (input.preloadPackageInventory !== false) {
-      await scanProfileSources({
+      tasks.push(scanProfileSources({
         packageSources: input.packageSources,
         availableProfiles: input.availableProfiles,
         packageVersionPins: input.packageVersionPins,
-      });
+      }));
     }
     if (input.prewarmProfileSource) {
-      await warmUpProfilesFromDatabase({
+      tasks.push(warmUpProfilesFromDatabase({
         cache: input.cache,
         availableProfiles: input.availableProfiles,
-      });
+      }));
     }
+    await Promise.all(tasks);
     pruneReloadableProfileCache(
       input.cache,
       input.maxCacheEntries,

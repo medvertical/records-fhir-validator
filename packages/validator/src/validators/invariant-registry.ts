@@ -11,6 +11,7 @@ import { sensitiveValueMetadata, validationFailureMetadata } from '../utils/sens
 import { rewriteCollectionTypeOperators } from './fhirpath-as-operator-rewrite.js';
 import { createBoundaryFunction, htmlChecksFunction } from './fhirpath-custom-functions.js';
 import { classifyConstraintResult, fixKnownInvariantExpression } from './fhirpath-expression-fixer.js';
+import { preprocessTypeLiterals } from './fhirpath-memberof-precheck.js';
 import { validateNarrativeDiv, validateXhtmlFragment } from './narrative-xhtml-rules.js';
 import { hasNonWhitespaceNarrativeContent, isNarrativeXhtmlWellformed } from './narrative-xhtml-scanner.js';
 import { convertUcumValue } from './ucum-quantity-conversion.js';
@@ -134,6 +135,10 @@ const SPECIALISED_INVARIANT_HANDLERS: Record<string, string> = {
   // fragment, literal URL, or URN. Checked in
   // universal-constraints-validator.ts.
   'ref-1': 'universal-constraints-validator.ts',
+
+  // StructureDefinition: root slicing prohibition + snapshot generation
+  // exception diagnostics are owned by StructureDefinitionValidator.
+  'sdf-20': 'structure-definition-validator.ts',
 };
 
 // Note: most canonical-resource naming invariants (`mea-0`, `cnl-0`,
@@ -617,11 +622,12 @@ export class DatatypeInvariantEvaluator {
     const plan = this.getPlan(input.structureDef);
     if (plan.length === 0) return [];
 
+    const rootResourceType = rootResourceTypeFromPath(input.basePath, input.structureDef.type ?? 'Element');
     const issues: ValidationIssue[] = [];
     for (const entry of plan) {
       if (isOwnedByNarrativeValidator(entry.constraint.key, input.basePath)) continue;
       for (const target of resolveConstraintTargets(input.value, input.basePath, entry.relativeSegments)) {
-        if (this.isViolated(entry, target, input.fhirVersion)) {
+        if (this.isViolated(entry, target, input.fhirVersion, rootResourceType)) {
           issues.push(buildDatatypeInvariantIssue(entry.constraint, target.path, input));
         }
       }
@@ -641,13 +647,14 @@ export class DatatypeInvariantEvaluator {
     entry: DatatypeConstraintPlanEntry,
     target: ConstraintTarget,
     fhirVersion: FhirVersion,
+    rootResourceType: string,
   ): boolean {
     if (isHtmlChecksExpression(entry.constraint.expression) && entry.elementPath === 'Narrative.div') {
       return isNarrativeDivHtmlCheckViolated(entry.constraint.key, target.value);
     }
 
     const effectiveBase = target.resolvedBase ?? entry.elementPath;
-    const compiled = this.getCompiled(entry, effectiveBase, fhirVersion);
+    const compiled = this.getCompiled(entry, effectiveBase, fhirVersion, rootResourceType);
     if (!compiled) return false;
     try {
       const result = compiled(target.value, {}, {
@@ -673,16 +680,23 @@ export class DatatypeInvariantEvaluator {
     entry: DatatypeConstraintPlanEntry,
     effectiveBase: string,
     fhirVersion: FhirVersion,
+    rootResourceType: string,
   ): CompiledExpression | null {
     const expression = entry.constraint.expression ?? '';
-    const key = `${fhirVersion}|${effectiveBase}|${entry.constraint.key}|${expression}`;
+    const key = `${fhirVersion}|${rootResourceType}|${effectiveBase}|${entry.constraint.key}|${expression}`;
     const cached = this.compiledExpressions.get(key);
     if (cached !== undefined) return cached;
 
     let compiled: CompiledExpression | null = null;
     try {
       const fixed = fixKnownInvariantExpression(expression, entry.constraint.key, fhirVersion);
-      const rewritten = rewriteCollectionTypeOperators(fixed);
+      const preprocessed = preprocessTypeLiterals(fixed, {
+        elementType: effectiveBase.includes('.') || effectiveBase.includes('[x]') ? null : effectiveBase,
+        resourceType: rootResourceType,
+        rootResourceType,
+        fhirVersion,
+      });
+      const rewritten = rewriteCollectionTypeOperators(preprocessed);
       const compileInput = effectiveBase.includes('[x]')
         ? rewritten
         : { base: effectiveBase, expression: rewritten };
@@ -747,8 +761,7 @@ function collectEvaluableConstraints(structureDef: StructureDefinition): Datatyp
 
 function isEvaluableConstraint(constraint: Constraint): boolean {
   if (!constraint.expression) return false;
-  // Warning rows stay out of scope, matching the generic executor's stance.
-  if (constraint.severity !== 'error') return false;
+  if (constraint.severity !== 'error' && constraint.severity !== 'warning') return false;
   if (DATATYPE_CONSTRAINT_OWNERS[constraint.key]) return false;
   // Covers ele-1 / ext-1 / ref-1 — each has a dedicated JS reporter.
   if (InvariantRegistry.isSpecialised(constraint.key)) return false;
@@ -760,13 +773,14 @@ function buildDatatypeInvariantIssue(
   path: string,
   input: DatatypeInvariantInput,
 ): ValidationIssue {
+  const isWarning = constraint.severity === 'warning';
   return createValidationIssue({
-    code: 'profile-constraint-violation',
+    code: isWarning ? 'profile-constraint-warning' : 'profile-constraint-violation',
     path,
     resourceType: rootResourceTypeFromPath(input.basePath, input.structureDef.type ?? 'Element'),
     profile: input.profileUrl || undefined,
     customMessage: `Constraint '${constraint.key}' failed: ${constraint.human}`,
-    severityOverride: 'error',
+    severityOverride: isWarning ? 'warning' : 'error',
     ruleId: constraint.key,
     details: {
       expression: constraint.expression,

@@ -1,5 +1,6 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import fhirpath from 'fhirpath';
+import { createRequire } from 'node:module';
 import { getValidationTargets } from '../business-rules/element-validation-targets.js';
 import { BoundedLruCache } from '../cache/bounded-lru-cache.js';
 import { copyFhirPrimitiveContext } from '../core/fhir-primitive-sidecar.js';
@@ -8,7 +9,174 @@ import type { ProfileReferenceSource } from '../core/structure-definition-loader
 import type { ElementDefinition } from '../core/structure-definition-types.js';
 import { copyNumberSources, numberSource } from '../input/fhir-xml-node-converter.js';
 import { createSchemaCursor, resolveChild, type SchemaCursor } from '../input/fhir-xml-schema-cursor.js';
+import { isSafeRegexPattern, normalizeSubstringMatchRegex } from '../utils/safe-regex.js';
 import { unwrapFhirPathValue } from './fhirpath-document-functions.js';
+
+const requireFhirPathInternal = createRequire(import.meta.url);
+
+const FHIRPATH_UNIT_ESCAPE_MAP: Record<string, string> = {
+  r: '\r',
+  n: '\n',
+  t: '\t',
+  f: '\f',
+  '\\': '\\',
+  "'": "'",
+  '"': '"',
+  '`': '`',
+  '/': '/',
+};
+
+/**
+ * Per FHIRPath spec clarification, accessing `.unit` on a Quantity literal
+ * (`(3 'mg').unit`) yields the unquoted UCUM unit string (`'mg'`), whereas
+ * `.toString()` retains `'3 \'mg\''` and calendar units (`(1 year).unit`)
+ * remain `'year'`.
+ */
+export function unquoteFhirPathQuantityUnit(rawUnit: string): string {
+  if (rawUnit.length < 2 || !rawUnit.startsWith("'") || !rawUnit.endsWith("'")) {
+    return rawUnit;
+  }
+  return rawUnit.slice(1, -1).replace(
+    /\\(?:u([0-9a-fA-F]{4})|(.))/g,
+    (_match, hex: string | undefined, ch: string | undefined) => {
+      if (hex !== undefined) return String.fromCharCode(Number.parseInt(hex, 16));
+      if (ch !== undefined && Object.hasOwn(FHIRPATH_UNIT_ESCAPE_MAP, ch)) return FHIRPATH_UNIT_ESCAPE_MAP[ch];
+      return ch ?? '';
+    },
+  );
+}
+
+interface FhirPathParentResNode {
+  data?: unknown;
+  _data?: unknown;
+  path?: string | null;
+}
+
+type MakeChildResNodesFn = (
+  ctx: unknown,
+  parentResNode: FhirPathParentResNode,
+  childProperty: string,
+  model: unknown,
+) => unknown[];
+
+interface FhirPathUtilitiesModule {
+  makeChildResNodes?: MakeChildResNodesFn;
+  recordsQuantityUnitFix?: true;
+}
+
+type FhirPathMatchesFn = (coll: unknown[], regex?: unknown, flags?: unknown) => unknown;
+
+interface FhirPathStringsModule {
+  matches?: FhirPathMatchesFn;
+  recordsSubstringMatchesFix?: true;
+}
+
+interface FhirPathRuntimeModule {
+  compile: typeof fhirpath.compile;
+  evaluate: typeof fhirpath.evaluate;
+  recordsSafeMatchesWrapped?: true;
+}
+
+let safeNormalizedMatchesFn: FhirPathMatchesFn | null = null;
+
+function normalizeSafeFhirPathMatchesRegex(regex: unknown, flags: unknown): unknown {
+  if (typeof regex !== 'string' || isSafeRegexPattern(regex)) return regex;
+  const dotAll = typeof flags !== 'string' || !flags.includes('m');
+  const normalized = normalizeSubstringMatchRegex(regex, { dotAll });
+  return isSafeRegexPattern(normalized) ? normalized : regex;
+}
+
+function installFhirPathQuantityUnitFix(): void {
+  const utilities = requireFhirPathInternal('fhirpath/src/utilities.js') as FhirPathUtilitiesModule;
+  const types = requireFhirPathInternal('fhirpath/src/types.js') as { FP_Quantity?: new (...args: never[]) => { unit?: unknown } };
+  const original = utilities.makeChildResNodes;
+  const FPQuantity = types.FP_Quantity;
+  if (typeof original === 'function' && FPQuantity && !utilities.recordsQuantityUnitFix) {
+    utilities.makeChildResNodes = function unquotedQuantityUnitChildResNodes(
+      this: unknown,
+      ctx: unknown,
+      parentResNode: FhirPathParentResNode,
+      childProperty: string,
+      model: unknown,
+    ): unknown[] {
+      if (
+        childProperty === 'unit'
+        && !parentResNode?.path
+        && parentResNode?.data instanceof FPQuantity
+        && typeof parentResNode.data.unit === 'string'
+      ) {
+        const unquoted = unquoteFhirPathQuantityUnit(parentResNode.data.unit);
+        if (unquoted !== parentResNode.data.unit) {
+          const projectedParent = Object.assign(
+            Object.create(Object.getPrototypeOf(parentResNode) as object) as FhirPathParentResNode,
+            parentResNode,
+            { data: { unit: unquoted } },
+          );
+          return original.call(this, ctx, projectedParent, childProperty, model);
+        }
+      }
+      return original.call(this, ctx, parentResNode, childProperty, model);
+    };
+    utilities.recordsQuantityUnitFix = true;
+  }
+
+  const strings = requireFhirPathInternal('fhirpath/src/strings.js') as FhirPathStringsModule;
+  const originalMatches = strings.matches;
+  if (typeof originalMatches === 'function' && !strings.recordsSubstringMatchesFix) {
+    const wrappedMatches: FhirPathMatchesFn = function normalizedSubstringMatches(
+      this: unknown,
+      coll: unknown[],
+      regex?: unknown,
+      flags?: unknown,
+    ): unknown {
+      return originalMatches.call(this, coll, normalizeSafeFhirPathMatchesRegex(regex, flags), flags);
+    };
+    strings.matches = wrappedMatches;
+    strings.recordsSubstringMatchesFix = true;
+    safeNormalizedMatchesFn = wrappedMatches;
+  } else if (typeof strings.matches === 'function') {
+    safeNormalizedMatchesFn = strings.matches;
+  }
+
+  // `fhirpath/src/fhirpath.js` snapshots `strings.matches` into its internal
+  // `engine.invocationTable` at module load; inject the normalized `matches`
+  // entry as the default in `compile()` and `evaluate()` as well.
+  const runtime = requireFhirPathInternal('fhirpath') as FhirPathRuntimeModule;
+  if (safeNormalizedMatchesFn && !runtime.recordsSafeMatchesWrapped) {
+    const matchesEntry = {
+      fn: safeNormalizedMatchesFn,
+      arity: { 1: ['String'], 2: ['String', 'String'] },
+      internalStructures: true,
+    };
+    const origCompile = runtime.compile;
+    const origEvaluate = runtime.evaluate;
+    type CompileOpts = Parameters<typeof origCompile>[2];
+    type EvalOpts = Parameters<typeof origEvaluate>[4];
+    const withMatchesOption = (opts: { userInvocationTable?: Record<string, unknown> } | undefined): Record<string, unknown> => {
+      if (opts?.userInvocationTable && Object.hasOwn(opts.userInvocationTable, 'matches')) {
+        return opts as Record<string, unknown>;
+      }
+      return {
+        ...(opts ?? {}),
+        userInvocationTable: { matches: matchesEntry, ...(opts?.userInvocationTable ?? {}) },
+      };
+    };
+    runtime.compile = ((...args: Parameters<typeof origCompile>) => {
+      const compiled = origCompile(args[0], args[1], withMatchesOption(args[2]) as CompileOpts);
+      return ((data: unknown, env?: unknown, additional?: { userInvocationTable?: Record<string, unknown> }) =>
+        Reflect.apply(compiled as (...callArgs: unknown[]) => unknown, undefined, [
+          data,
+          env,
+          additional?.userInvocationTable ? withMatchesOption(additional) : additional,
+        ])) as ReturnType<typeof origCompile>;
+    }) as typeof origCompile;
+    runtime.evaluate = ((...args: Parameters<typeof origEvaluate>) =>
+      origEvaluate(args[0], args[1], args[2], args[3], withMatchesOption(args[4]) as EvalOpts)) as typeof origEvaluate;
+    runtime.recordsSafeMatchesWrapped = true;
+  }
+}
+
+installFhirPathQuantityUnitFix();
 
 interface AstNode { type?: string; text?: string; start?: { line: number; column: number }; length?: number; children?: AstNode[] }
 type Span = { start: number; end: number };
@@ -349,10 +517,13 @@ export type ProfileConformanceCheck = ((
 ) => Promise<ProfileConformanceVerdict>) & {
   failureIssues?(resource: Record<string, unknown>, profileUrl: string, referencingProfile?: ProfileReferenceSource): ValidationIssue[] | undefined;
   isApplicableTo?: (resourceType: string, profileUrl: string) => Promise<boolean | undefined>;
+  isActiveInCycle?: (resource: Record<string, unknown>, profileUrl: string) => boolean;
 };
 
 
 const CONFORMS_TO = /conformsTo\(\s*'([^']+)'\s*\)/g;
+const PURE_CONFORMS_TO_DISJUNCTION =
+  /^\s*\(?\s*\(?\s*conformsTo\(\s*'[^']+'\s*\)\s*\)?(?:\s+or\s+\(?\s*conformsTo\(\s*'[^']+'\s*\)\s*\)?)+\s*\)?\s*$/;
 const MAX_CAPTURE_NODES = 10_000;
 const MAX_CACHED_EXPRESSION_LENGTH = 8_192;
 const profileReferencesByExpression = new BoundedLruCache<string, readonly string[]>(512);
@@ -360,8 +531,10 @@ const profileReferencesByExpression = new BoundedLruCache<string, readonly strin
 /**
  * FHIRPath evaluates invariants synchronously, so the profiles they ask
  * conformsTo() about are checked beforehand: for the validated resource and
- * the resources it holds (Bundle entries, contained, Parameters). A resource
- * no check could decide remains unverified.
+ * the resources it holds (Bundle entries, contained, Parameters). Pure
+ * top-level `conformsTo(A) or conformsTo(B) ...` disjunctions short-circuit
+ * once any branch succeeds, avoiding exponential recursion when derived
+ * profiles inherit an ancestor's template-union invariant (e.g. CH-EPR PPQM).
  */
 export async function precomputeProfileConformance(
   elements: ElementDefinition[],
@@ -369,22 +542,47 @@ export async function precomputeProfileConformance(
   check: ProfileConformanceCheck,
   options: { strictUnknown?: boolean } = {},
 ): Promise<ProfileConformanceLookup | undefined> {
-  const urls = new Set<string>();
+  const eagerUrls = new Set<string>();
+  const disjunctionGroups: Array<readonly string[]> = [];
+  const seenDisjunctionKeys = new Set<string>();
   const datatypeTargets: { path: string; type: string; references: ReadonlySet<string> }[] = [];
   for (const element of elements) {
-    const references = elementProfileReferences(element);
-    if (!references) continue;
-    for (const url of references) urls.add(url);
+    const collected = collectElementProfileReferences(element);
+    if (!collected) continue;
+    for (const url of collected.eagerUrls) eagerUrls.add(url);
+    for (const group of collected.disjunctionGroups) {
+      const groupKey = group.join('\0');
+      if (!seenDisjunctionKeys.has(groupKey)) {
+        seenDisjunctionKeys.add(groupKey);
+        disjunctionGroups.push(group);
+      }
+    }
     const types = [...new Set((element.type ?? []).map(type => type.code))];
-    if (types.length === 1 && types[0]) datatypeTargets.push({ path: element.path, type: types[0], references });
+    if (types.length === 1 && types[0]) datatypeTargets.push({ path: element.path, type: types[0], references: collected.allUrls });
   }
-  if (!urls.size) return undefined;
+  if (!eagerUrls.size && !disjunctionGroups.length) return undefined;
 
   const verdicts = new WeakMap<object, Map<string, boolean | undefined>>();
   const datatypes = new WeakSet<object>();
   const applicability = new Map<string, Map<string, boolean | undefined>>();
   const isApplicableTo = check.isApplicableTo?.bind(check);
   const captured = heldResources(resource);
+
+  const evaluateOne = async (
+    held: Record<string, unknown>,
+    type: string,
+    byProfile: Map<string, boolean | undefined> | undefined,
+    url: string,
+    evaluated: Map<string, boolean | undefined>,
+  ): Promise<boolean | undefined> => {
+    if (evaluated.has(url)) return evaluated.get(url);
+    if (isApplicableTo && byProfile && !byProfile.has(url)) byProfile.set(url, await isApplicableTo(type, url));
+    const conforms = byProfile?.get(url) === false ? 'not-applicable' : await check(held, url);
+    const verdict = conforms === undefined ? undefined : conforms === true;
+    evaluated.set(url, verdict);
+    return verdict;
+  };
+
   for (const held of captured.resources) {
     let byProfile: Map<string, boolean | undefined> | undefined;
     const type = String(held.resourceType);
@@ -392,12 +590,31 @@ export async function precomputeProfileConformance(
       byProfile = applicability.get(type);
       if (!byProfile) { byProfile = new Map(); applicability.set(type, byProfile); }
     }
-    for (const url of urls) {
-      if (isApplicableTo && byProfile && !byProfile.has(url)) byProfile.set(url, await isApplicableTo(type, url));
-      const conforms = byProfile?.get(url) === false ? 'not-applicable' : await check(held, url);
-      verdicts.set(held,
-        (verdicts.get(held) ?? new Map()).set(url, conforms === undefined ? undefined : conforms === true));
+    const evaluated = new Map<string, boolean | undefined>();
+    const shortCircuited = new Set<string>();
+    for (const url of eagerUrls) {
+      await evaluateOne(held, type, byProfile, url, evaluated);
     }
+    for (const group of disjunctionGroups) {
+      const ordered = orderDisjunctionCandidates(held, group, check);
+      let satisfied = false;
+      for (const url of ordered) {
+        const verdict = await evaluateOne(held, type, byProfile, url, evaluated);
+        if (verdict === true) {
+          satisfied = true;
+          break;
+        }
+      }
+      if (satisfied) {
+        for (const url of group) {
+          if (!evaluated.has(url) && !eagerUrls.has(url)) shortCircuited.add(url);
+        }
+      }
+    }
+    for (const url of shortCircuited) {
+      if (!evaluated.has(url)) evaluated.set(url, false);
+    }
+    if (evaluated.size > 0) verdicts.set(held, evaluated);
   }
   if (isRecord(resource)) for (const { path, type, references } of datatypeTargets) {
     for (const target of getValidationTargets(resource, path)) {
@@ -419,6 +636,66 @@ export async function precomputeProfileConformance(
     );
     if ((options.strictUnknown || datatypes.has(node)) && known?.has(url) && known.get(url) === undefined) throw new ProfileConformanceUnavailableError();
     return known?.get(url);
+  };
+}
+
+function orderDisjunctionCandidates(
+  held: Record<string, unknown>,
+  group: readonly string[],
+  check: ProfileConformanceCheck,
+): string[] {
+  const declared = new Set<string>();
+  const meta = isRecord(held.meta) ? held.meta : undefined;
+  if (Array.isArray(meta?.profile)) {
+    for (const entry of meta.profile) {
+      if (typeof entry === 'string' && entry.length > 0) declared.add(entry.split('|')[0]);
+    }
+  }
+  const activeFirst: string[] = [];
+  const declaredNext: string[] = [];
+  const rest: string[] = [];
+  for (const url of group) {
+    if (check.isActiveInCycle?.(held, url)) activeFirst.push(url);
+    else if (declared.has(url.split('|')[0])) declaredNext.push(url);
+    else rest.push(url);
+  }
+  return [...activeFirst, ...declaredNext, ...rest];
+}
+
+function collectElementProfileReferences(element: ElementDefinition): {
+  eagerUrls: Set<string>;
+  disjunctionGroups: Array<readonly string[]>;
+  allUrls: Set<string>;
+} | undefined {
+  let eagerUrls: Set<string> | undefined;
+  let disjunctionGroups: Array<readonly string[]> | undefined;
+  let allUrls: Set<string> | undefined;
+  for (const constraint of element.constraint ?? []) {
+    const expression = constraint.expression;
+    if (!expression?.includes('conformsTo')) continue;
+    let references = profileReferencesByExpression.get(expression);
+    if (!references) {
+      references = Array.from(expression.matchAll(CONFORMS_TO), match => match[1]);
+      if (expression.length <= MAX_CACHED_EXPRESSION_LENGTH) profileReferencesByExpression.set(expression, references);
+    }
+    if (references.length === 0) continue;
+    allUrls ??= new Set();
+    for (const url of references) allUrls.add(url);
+    if (references.length >= 2 && PURE_CONFORMS_TO_DISJUNCTION.test(expression)) {
+      const uniqueGroup = [...new Set(references)];
+      if (uniqueGroup.length >= 2) {
+        (disjunctionGroups ??= []).push(uniqueGroup);
+        continue;
+      }
+    }
+    eagerUrls ??= new Set();
+    for (const url of references) eagerUrls.add(url);
+  }
+  if (!allUrls) return undefined;
+  return {
+    eagerUrls: eagerUrls ?? new Set(),
+    disjunctionGroups: disjunctionGroups ?? [],
+    allUrls,
   };
 }
 
@@ -661,6 +938,9 @@ export function withDecimalSourceGuards(table: InvocationTable | undefined, vers
   });
   return {
     recordsComparisonValue: { fn: comparisonValues, arity: { 0: [] }, internalStructures: true },
+    ...(safeNormalizedMatchesFn
+      ? { matches: { fn: safeNormalizedMatchesFn, arity: { 1: ['String'], 2: ['String', 'String'] }, internalStructures: true } }
+      : {}),
     toString: { fn: (inputs: unknown[]) => {
       assertDecimalSourceAvailable(inputs);
       return invokeBuiltin('toString', inputs, version);

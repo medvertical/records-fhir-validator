@@ -198,7 +198,7 @@ function validateCodingDisplayMatch(
   if (!coding?.display) return [];
 
   const expectedDisplay = resolveExpectedCodingDisplay(coding, question, cache);
-  if (expectedDisplay === null || expectedDisplay === coding.display) return [];
+  if (expectedDisplay === null || expectedDisplay.trim().toLowerCase() === coding.display.trim().toLowerCase()) return [];
 
   const systemRef = coding.system ? `${coding.system}#${coding.code}` : coding.code;
   return [createValidationIssue({
@@ -263,7 +263,7 @@ function validateCodingInAnswerValueSet(
   let wrongDisplay = false;
   if (!notInSet && typeof coding.display === 'string') {
     const expected = resolveExpectedCodingDisplay(coding, question, cache);
-    wrongDisplay = expected !== null && expected !== coding.display;
+    wrongDisplay = expected !== null && expected.trim().toLowerCase() !== coding.display.trim().toLowerCase();
   }
   if (!notInSet && !wrongDisplay) return [];
 

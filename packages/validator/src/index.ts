@@ -57,15 +57,235 @@ export { validateBestPractices } from './validators/best-practice-validator.js';
 export type { BestPracticeSettings, BestPracticeValidationContext } from './validators/best-practice-validator.js';
 export {
   analyzeProfileArt10Compatibility,
+  evaluateInstanceObligations,
+  evaluateInstanceObligationsWithInheritance,
   extractElementObligations,
+  extractInheritedObligationProfiles,
+  INHERIT_OBLIGATIONS_EXTENSION_URLS,
+  matchesObligationActor,
+  OBLIGATION_EXTENSION_URLS,
+  resolveInheritedObligationProfiles,
+  summarizeActorObligations,
   validateInstanceObligations,
+  validateInstanceObligationsWithInheritance,
 } from './validators/obligation-instance-validator.js';
 export type {
+  ActorObligationSummary,
   Art10ClosedSlicingFinding,
   Art10CompatibilitySummary,
+  InstanceObligationAsyncEvaluation,
+  InstanceObligationEvaluation,
   ObligationActorMode,
+  ObligationActorSelector,
+  ObligationProfileLoader,
+  ObligationSeverity,
   ParsedElementObligation,
+  ValidateInstanceObligationsAsyncInput,
+  ValidateInstanceObligationsInput,
 } from './validators/obligation-instance-validator.js';
+export {
+  getActiveObligationRuntimeSettings,
+  getLoaderObligationRuntimeSettings,
+  normalizeObligationActor,
+  normalizeObligationSeverity,
+  resolveEffectiveObligationSettings,
+  resolveObligationRuntimeSettings,
+  setLoaderObligationRuntimeSettings,
+  withObligationRuntimeSettings,
+  getActiveMustSupportRuntimeSettings,
+  getLoaderMustSupportRuntimeSettings,
+  normalizeMustSupportSeverity,
+  resolveEffectiveMustSupportSettings,
+  resolveMustSupportRuntimeSettings,
+  setLoaderMustSupportRuntimeSettings,
+  withMustSupportRuntimeSettings,
+} from './core/validator-runtime-settings.js';
+export type {
+  MustSupportRuntimeSettings,
+  ObligationRuntimeSettings,
+  ValidationSettingsWithMustSupport,
+  ValidationSettingsWithObligations,
+} from './core/validator-runtime-settings.js';
+export {
+  evaluateMustSupportReadiness,
+  extractMustSupportElements,
+  summarizeMustSupportReadiness,
+  US_CORE_CHOICE_GROUPS,
+  validateMustSupportReadiness,
+} from './validators/must-support-validator.js';
+export type {
+  EvaluateMustSupportInput,
+  MustSupportEvaluation,
+  MustSupportReadinessSummary,
+  MustSupportSeverity,
+} from './validators/must-support-validator.js';
+export {
+  AT_SVNR_SYSTEM,
+  CH_AHV_SYSTEM,
+  CH_GLN_SYSTEM,
+  CH_ZSR_SYSTEM,
+  CH_ZSR_URL_SYSTEM,
+  DE_ARGE_IKNR_SYSTEM,
+  DE_GKV_KVNR_SYSTEM,
+  DE_KBV_BSNR_SYSTEM,
+  DE_KBV_LANR_SYSTEM,
+  DE_KZBV_ZANR_SYSTEM,
+  DE_PKV_KVNR_SYSTEM,
+  hasInvalidAtSvnrCheckDigit,
+  hasInvalidBsnrFormat,
+  hasInvalidChAhvCheckDigit,
+  hasInvalidChAhvFormat,
+  hasInvalidChGlnCheckDigit,
+  hasInvalidChGlnFormat,
+  hasInvalidChZsrFormat,
+  hasInvalidIknrCheckDigit,
+  hasInvalidIlNationalIdCheckDigit,
+  hasInvalidIlNationalIdFormat,
+  hasInvalidKvnrCheckDigit,
+  hasInvalidLanrCheckDigit,
+  IL_NATIONAL_ID_SYSTEM,
+  validateDachIdentifier,
+  validateDachIdentifierCheckDigit,
+  validateKvnrAssignerIdentifierSystem,
+} from './validators/dach-identifier-validator.js';
+export type {
+  DachIdentifierCheckDigitViolation,
+  DachIdentifierKind,
+} from './validators/dach-identifier-validator.js';
+export {
+  hasInvalidUsDeaCheckDigit,
+  hasInvalidUsDeaFormat,
+  hasInvalidUsMbiFormat,
+  hasInvalidUsNpiCheckDigit,
+  hasInvalidUsNpiFormat,
+  US_DEA_OID_SYSTEM,
+  US_DEA_SYSTEM,
+  US_MBI_SYSTEM,
+  US_NPI_SYSTEM,
+  validateUsIdentifier,
+  validateUsIdentifierCheckDigit,
+} from './validators/us-identifier-validator.js';
+export type {
+  UsIdentifierKind,
+  UsIdentifierViolation,
+} from './validators/us-identifier-validator.js';
+export {
+  DE_ICD10GM_BFARM_SYSTEM,
+  DE_ICD10GM_DIAGNOSESICHERHEIT_CODES,
+  DE_ICD10GM_DIAGNOSESICHERHEIT_EXT_URL,
+  DE_ICD10GM_DIMDI_SYSTEM,
+  DE_ICD10GM_SEITENLOKALISATION_CODES,
+  DE_ICD10GM_SEITENLOKALISATION_EXT_URL,
+  DE_PZN_SYSTEM,
+  hasInvalidDePznCheckDigit,
+  hasInvalidUsNdcFormat,
+  US_NDC_SYSTEM,
+  validatePharmaCoding,
+} from './validators/pharma-coding-validator.js';
+export type {
+  PharmaCodingKind,
+  PharmaCodingViolation,
+} from './validators/pharma-coding-validator.js';
+export {
+  compareUpgradeMatrix,
+  compareValidationRuns,
+  computeFindingIdentityKey,
+  computeFindingSignature,
+  normalizeDeltaSeverity,
+  normalizeVolatileFindingMessage,
+} from './core/upgrade-delta-engine.js';
+export type {
+  DeltaFindingEntry,
+  DeltaFindingInput,
+  FindingSignatureOptions,
+  NormalizedDeltaSeverity,
+  SeverityChangedFinding,
+  UpgradeMatrixCategory,
+  UpgradeMatrixCellPresence,
+  UpgradeMatrixFindingEntry,
+  UpgradeMatrixInput,
+  UpgradeMatrixReport,
+  UpgradeMatrixSummary,
+  ValidationDeltaReport,
+  ValidationDeltaSummary,
+  ValidationRunInput,
+  ValidationRunMeta,
+} from './core/upgrade-delta-engine.js';
+export {
+  extractResourceBusinessDate,
+  planCutoverSimulation,
+  resolveCutoverDependencyList,
+} from './validation-pack/cutover-date-router.js';
+export type {
+  CutoverDateExtractionOptions,
+  CutoverDateSource,
+  CutoverPackageChange,
+  CutoverResolutionResult,
+  CutoverRoutingOptions,
+  CutoverSimulationPlan,
+  CutoverWindowSummary,
+} from './validation-pack/cutover-date-router.js';
+export {
+  ATC_CODE_SYSTEM,
+  LOINC_CODE_SYSTEM,
+  MAX_CROSS_RESOURCE_ENTRIES,
+  PZN_CODE_SYSTEM,
+  UCUM_CODE_SYSTEM,
+  validateCrossResourceConsistency,
+} from './validators/cross-resource-consistency-validator.js';
+export type {
+  CrossResourceConsistencyOptions,
+  CrossResourceConsistencyResult,
+  CrossResourceConsistencySummary,
+} from './validators/cross-resource-consistency-validator.js';
+export {
+  fhirPathToJsonPointer,
+  generateRemediationHintForIssue,
+  generateRemediationHints,
+} from './remediation/fix-hint-engine.js';
+export type {
+  JsonPatchOperation,
+  RemediationAction,
+  RemediationConfidence,
+  RemediationHint,
+  RemediationSummary,
+} from './remediation/fix-hint-engine.js';
+export {
+  isLogicalModelStructureDefinition,
+  LogicalModelValidator,
+  MAX_LOGICAL_MODEL_DEPTH,
+  resolveLogicalModelRootIdentity,
+  validateLogicalModel,
+  validateLogicalModelIssues,
+} from './validators/logical-model-validator.js';
+export type {
+  LogicalModelRootIdentity,
+  LogicalModelValidationOptions,
+  LogicalModelValidationResult,
+} from './validators/logical-model-validator.js';
+export {
+  collectTerminologyAuditLog,
+  createTerminologyAuditLogCollector,
+  DEFAULT_TERMINOLOGY_AUDIT_MAX_ENTRIES,
+  getActiveTerminologyAuditLog,
+  isTerminologyAuditLogActive,
+  recordTerminologyAuditEntry,
+  runWithTerminologyAuditLog,
+  sanitizeTxServerUrl,
+  summarizeTerminologyAuditLog,
+  TerminologyAuditLogCollector,
+} from './validators/terminology-audit-log.js';
+export type {
+  TerminologyAuditBindingStrength,
+  TerminologyAuditEntry,
+  TerminologyAuditEntryInput,
+  TerminologyAuditLogOptions,
+  TerminologyAuditLogResult,
+  TerminologyAuditLogSnapshot,
+  TerminologyAuditLogSummary,
+  TerminologyAuditOutcome,
+  TerminologyAuditSource,
+} from './validators/terminology-audit-log.js';
 /**
  * @deprecated Internal validator class on the root `.` export; scheduled for removal in `1.0.0`.
  * Use `RecordsValidator` / `validateResource` / `validateBatch` (via `recordsValidator`) instead.

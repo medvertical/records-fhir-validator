@@ -20,6 +20,7 @@ import type { ValidationPackPolicyConfig } from '../validation-pack/validation-p
 import { validateBestPractices } from '../validators/best-practice-validator.js';
 import { loadConceptMapCodeSystems } from '../validators/conceptmap-resource-validator.js';
 import { validateValueSetIncludeSystemOids } from '../validators/hl7-registrar-packages.js';
+import { isLogicalModelStructureDefinition, validateLogicalModel } from '../validators/logical-model-validator.js';
 import type { ReferenceTargetValidator } from '../validators/reference-target-validator.js';
 import type { SDFHIRPathExecutor } from '../validators/sd-fhirpath-executor.js';
 import { loadValueSetFilterCodeSystems } from '../validators/valueset-compose-filter-validator.js';
@@ -393,6 +394,10 @@ export async function executeSelectedAspects(options: ExecuteSelectedAspectsOpti
 
 async function executeSelectedAspectsScoped(options: ExecuteSelectedAspectsOptions): Promise<void> {
   const { context: ctx, deps, selectedAspects, runAspect } = options;
+  if (isLogicalModelStructureDefinition(ctx.structureDef)) {
+    await executeLogicalModelAspects(options);
+    return;
+  }
   let reconcileDisplayIssues: TerminologyDisplayReconciler = issues => issues;
   deps.terminologyExecutor?.setSourceContext?.(options.profileSourceContext);
   if (selectedAspects.has('structural')) {
@@ -623,5 +628,53 @@ function scheduleParallelAspects(
       'metadata',
       () => deps.metadataExecutor.validate({ resource: ctx.resource }, ctx.profileUrl),
     ));
+  }
+}
+
+async function executeLogicalModelAspects(options: ExecuteSelectedAspectsOptions): Promise<void> {
+  const { context: ctx, deps, selectedAspects, runAspect } = options;
+  const result = await validateLogicalModel(ctx.resource, ctx.structureDef, {
+    fhirVersion: ctx.fhirVersion,
+    profileUrl: ctx.profileUrl,
+    sdLoader: deps.sdLoader,
+    snapshotGenerator: deps.snapshotGenerator,
+    valuesetValidator: deps.valuesetValidator,
+    supportingResources: deps.supportingResources,
+  });
+  options.throwIfStopped();
+
+  const byAspect = new Map<string, ValidationIssue[]>();
+  for (const issue of result.issues) {
+    const bucket = byAspect.get(issue.aspect) ?? [];
+    bucket.push(issue);
+    byAspect.set(issue.aspect, bucket);
+  }
+
+  if (selectedAspects.has('structural')) {
+    await runAspect('structural', async () => byAspect.get('structural') ?? []);
+  }
+  if (selectedAspects.has('profile')) {
+    await runAspect('profile', async () => [
+      ...(options.profileFallbackIssue ? [options.profileFallbackIssue] : []),
+      ...(byAspect.get('profile') ?? []),
+    ]);
+  } else if (options.profileFallbackIssue) {
+    await runAspect('profile', async () => [options.profileFallbackIssue as ValidationIssue]);
+  }
+  if (selectedAspects.has('terminology')) {
+    await runAspect('terminology', async () => byAspect.get('terminology') ?? []);
+  }
+  if (selectedAspects.has('invariant')) {
+    await runAspect('invariant', async () => byAspect.get('invariant') ?? []);
+  }
+  if (selectedAspects.has('custom_rule')) {
+    await runAspect('custom_rule', async () => options.runCustomRules ? deps.customRuleExecutor.validate({
+      resource: ctx.resource,
+      structureDef: ctx.structureDef,
+      fhirVersion: ctx.fhirVersion,
+      organizationId: options.organizationId,
+      selectedRelease: options.selectedRelease,
+      profileResolutionFallback: Boolean(options.profileFallbackIssue),
+    }) : []);
   }
 }

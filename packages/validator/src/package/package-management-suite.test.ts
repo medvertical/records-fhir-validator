@@ -1890,6 +1890,122 @@ describe("package-profile-patterns", () => {
       )?.packageId).toBe('de.gematik.isip');
     });
 
+    it('maps DACH (DE, CH, AT) canonicals accurately with specific-before-generic precedence', () => {
+      // DE: KBV eRezept before KBV Basis
+      expect(detectKnownPackageForProfile(
+        'https://fhir.kbv.de/StructureDefinition/KBV_PR_ERP_Prescription|1.4.3',
+      )?.packageId).toBe('kbv.ita.erp');
+      expect(detectKnownPackageForProfile(
+        'https://fhir.kbv.de/StructureDefinition/KBV_EX_ERP_BVG',
+      )?.packageId).toBe('kbv.ita.erp');
+      expect(detectKnownPackageForProfile(
+        'https://fhir.kbv.de/StructureDefinition/KBV_PR_Base_Patient',
+      )?.packageId).toBe('kbv.basis');
+
+      // DE: ig.fhir.de Medication IG before generic fhir.de Basisprofile
+      expect(detectKnownPackageForProfile(
+        'http://ig.fhir.de/igs/medication/StructureDefinition/DosageDgMP|1.0.7',
+      )?.packageId).toBe('de.fhir.medication');
+      expect(detectKnownPackageForProfile(
+        'http://fhir.de/StructureDefinition/IdentifierKvid10',
+      )?.packageId).toBe('de.basisprofil.r4');
+
+      // DE: Unified ISiK 5+ vs legacy ISiK Stufe 1-4 modules
+      expect(detectKnownPackageForProfile(
+        'https://gematik.de/fhir/isik/StructureDefinition/ISiKPatient',
+      )?.packageId).toBe('de.gematik.isik');
+      expect(detectKnownPackageForProfile(
+        'https://gematik.de/fhir/isik/StructureDefinition/ISiKPatient|5.1.2',
+      )?.packageId).toBe('de.gematik.isik');
+      expect(detectKnownPackageForProfile(
+        'https://gematik.de/fhir/isik/StructureDefinition/ISiKPatient|4.0.3',
+      )?.packageId).toBe('de.gematik.isik-basismodul');
+      expect(detectKnownPackageForProfile(
+        'https://gematik.de/fhir/isik/v2/Basismodul/StructureDefinition/ISiKPatient',
+      )?.packageId).toBe('de.gematik.isik-basismodul');
+      expect(detectKnownPackageForProfile(
+        'https://gematik.de/fhir/isik/v3/Vitalparameter/StructureDefinition/ISiKKoerpergewicht',
+      )?.packageId).toBe('de.gematik.isik-vitalparameter');
+
+      // DE: gematik eRezept, ePA, TI, Directory, VSDM2, ABDA, GKV-SV, MII 2026+ extensions
+      expect(detectKnownPackageForProfile(
+        'https://gematik.de/fhir/erp/StructureDefinition/GEM_ERP_PR_Bundle|1.6.4',
+      )?.packageId).toBe('de.gematik.erezept-workflow.r4');
+      expect(detectKnownPackageForProfile(
+        'https://gematik.de/fhir/erpchrg/StructureDefinition/GEM_ERPCHRG_PR_ChargeItem',
+      )?.packageId).toBe('de.gematik.erezept-patientenrechnung.r4');
+      expect(detectKnownPackageForProfile(
+        'https://gematik.de/fhir/erp-eu/StructureDefinition/GEM_ERPEU_PR_Consent',
+      )?.packageId).toBe('de.gematik.erezept-eu.r4');
+      expect(detectKnownPackageForProfile(
+        'https://gematik.de/fhir/epa-medication/StructureDefinition/emp-medication-request',
+      )?.packageId).toBe('de.gematik.epa.medication');
+      expect(detectKnownPackageForProfile(
+        'https://gematik.de/fhir/epa/StructureDefinition/epa-patient',
+      )?.packageId).toBe('de.gematik.epa');
+      expect(detectKnownPackageForProfile(
+        'https://gematik.de/fhir/ti/StructureDefinition/ti-organization',
+      )?.packageId).toBe('de.gematik.ti');
+      expect(detectKnownPackageForProfile(
+        'https://gematik.de/fhir/directory/StructureDefinition/HealthcareServiceDirectory',
+      )?.packageId).toBe('de.gematik.fhir.directory');
+      expect(detectKnownPackageForProfile(
+        'https://gematik.de/fhir/vsdm2/StructureDefinition/VSDMBundle',
+      )?.packageId).toBe('de.gematik.vsdm2');
+      expect(detectKnownPackageForProfile(
+        'http://fhir.abda.de/eRezeptAbgabedaten/StructureDefinition/DAV-PKV-PR-ERP-AbgabedatenBundle',
+      )?.packageId).toBe('de.abda.erezeptabgabedatenpkv');
+      expect(detectKnownPackageForProfile(
+        'http://fhir.abda.de/eRezeptAbgabedaten/StructureDefinition/DAV-PR-ERP-AbgabedatenBundle',
+      )?.packageId).toBe('de.abda.erezeptabgabedaten');
+      expect(detectKnownPackageForProfile(
+        'https://fhir.gkvsv.de/StructureDefinition/GKVSV_EX_ERP_Import',
+      )?.packageId).toBe('de.gkvsv.erezeptabrechnungsdaten');
+      expect(detectKnownPackageForProfile(
+        'https://www.medizininformatik-initiative.de/fhir/ext/modul-kardio/StructureDefinition/mii-pr-kardio-device',
+      )?.packageId).toBe('de.medizininformatikinitiative.kerndatensatz.kardiologie');
+
+      // CH: HL7 Switzerland / eHealth Suisse IGs
+      expect(detectKnownPackageForProfile(
+        'http://fhir.ch/ig/ch-core/StructureDefinition/ch-core-patient',
+      )).toEqual({ packageId: 'ch.fhir.ig.ch-core', pattern: 'Swiss FHIR IG' });
+      expect(detectKnownPackageForProfile(
+        'http://fhir.ch/ig/ch-emed/StructureDefinition/ch-emed-medicationstatement',
+      )?.packageId).toBe('ch.fhir.ig.ch-emed');
+      expect(detectKnownPackageForProfile(
+        'http://fhir.ch/ig/ch-epr-fhir/StructureDefinition/ch-epr-fhir-bundle',
+      )?.packageId).toBe('ch.fhir.ig.ch-epr-fhir');
+      expect(detectKnownPackageForProfile(
+        'http://fhir.ch/ig/ch-term/ValueSet/DocumentEntry.typeCode',
+      )?.packageId).toBe('ch.fhir.ig.ch-term');
+      expect(detectKnownPackageForProfile(
+        'http://fhir.ch/ig/ch-ips/StructureDefinition/ch-ips-composition',
+      )?.packageId).toBe('ch.fhir.ig.ch-ips');
+      expect(detectKnownPackageForProfile(
+        'http://fhir.ch/ig/ch-vacd/StructureDefinition/ch-vacd-immunization',
+      )?.packageId).toBe('ch.fhir.ig.ch-vacd');
+      expect(detectKnownPackageForProfile(
+        'http://fhir.ch/ig/forged%0Apkg/StructureDefinition/bad',
+      )).toBeNull();
+
+      // AT: HL7 Austria Core & ELGA IGs
+      expect(detectKnownPackageForProfile(
+        'http://hl7.at/fhir/HL7ATCoreProfiles/4.0.1/StructureDefinition/at-core-patient',
+      )?.packageId).toBe('hl7.at.fhir.core.r4');
+      expect(detectKnownPackageForProfile(
+        'https://fhir.hl7.at/core/r4/StructureDefinition/at-core-patient',
+      )?.packageId).toBe('hl7.at.fhir.core.r4');
+      expect(detectKnownPackageForProfile(
+        'https://fhir.hl7.at/core/r5/StructureDefinition/at-core-patient',
+      )?.packageId).toBe('hl7.at.fhir.core.r5');
+      expect(detectKnownPackageForProfile(
+        'https://fhir.hl7.at/elga/aps/r4/StructureDefinition/at-aps-device',
+      )).toEqual({ packageId: 'hl7.at.fhir.elga.aps.r4', pattern: 'Austrian ELGA IG' });
+      expect(detectKnownPackageForProfile(
+        'https://fhir.hl7.at/elga/emed/r4/StructureDefinition/at-elga-emed-organization',
+      )?.packageId).toBe('hl7.at.fhir.elga.emed.r4');
+    });
+
     it('maps ConsentManagement before the generic fhir.de basis profile', () => {
       expect(detectKnownPackageForProfile(
         'http://fhir.de/ConsentManagement/StructureDefinition/Patient',

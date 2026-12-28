@@ -203,6 +203,7 @@ export function collectSerialisationDiagnostics(
   declaredType: string | undefined,
   diagnostics: FhirInputDiagnostic[],
   known: boolean,
+  isResourceRoot = false,
 ): void {
   // Non-XHTML elements in FHIR XML never carry mixed text content — including
   // elements that also have child elements (such as a templated Bundle).
@@ -236,10 +237,16 @@ export function collectSerialisationDiagnostics(
       location: node.location,
     });
   }
+  const allowsUrlAttribute = declaredType === 'Extension'
+    || (declaredType === undefined && (node.local === 'extension' || node.local === 'modifierExtension'));
   for (const attribute of node.attributes) {
     if (attribute.uri === XMLNS_NAMESPACE) continue;
-    if (attribute.uri === '' && ALLOWED_ATTRIBUTES.has(attribute.local)
-      && !(attribute.local === 'value' && isComplexXmlType(declaredType))) {
+    const allowedHere = attribute.uri === ''
+      && ALLOWED_ATTRIBUTES.has(attribute.local)
+      && !(attribute.local === 'value' && isComplexXmlType(declaredType))
+      && !(attribute.local === 'url' && !allowsUrlAttribute)
+      && !(attribute.local === 'id' && isResourceRoot && known && declaredType !== undefined);
+    if (allowedHere) {
       // An attribute written as `url=""` carries no value. The conversion
       // drops it, so afterwards it is indistinguishable from an attribute
       // that was never written at all.

@@ -5,9 +5,10 @@ import { notifyPreparedPackageInstalled, preparedPackageCatalog, withoutPackageC
 import { isPreparedProfileDefinition, preparedProfileBasis, sealPreparedProfileDefinition, transformedPreparedProfileDefinition } from './prepared-profile-definitions.js';
 import { buildLocalProfileCacheKey, loadPackageProfileIndex, loadProfilesForCanonical, needsPreparationBasisRefresh, packageIndexMayContainCanonical, PackageProfileIndexCache, parsePackageName, resolveCachedLocalProfile, selectBetterUnversionedProfile, selectExactProfile, selectUnversionedCandidate, type IndexedProfile, type LocalProfileMatch } from './sd-loader-package-scanner.js';
 import { cacheKeyForProfile, canonicalVersionMatches, crossVersionExtensionSourceRelease, fhirVersionFamily, isPartialCanonicalVersion, matchesRequestedFhirVersion, normalizeVersionedCoreStructureDefinitionUrl, parseProfileCanonical, urlMatchesRequestedFhirVersion, type Constraint, type ElementDefinition, type FhirVersionFamily, type StructureDefinition } from './structure-definition-types.js';
+import { FHIR_TYPE_TABLE_R4, FHIR_TYPE_TABLE_R5, FHIR_TYPE_TABLE_R6 } from '../input/fhir-type-table.generated.js';
 import { logger } from '../logger.js';
 import { compareVersions } from '../package-resolver/canonical-pinner.js';
-import { lookupProfilePackageProvenance, recordProfilePackageProvenance } from '../package/canonical-pin-context.js';
+import { dependencyClosureEntries, lookupProfilePackageProvenance, recordProfilePackageProvenance, sharedPinStore } from '../package/canonical-pin-context.js';
 import { reportUnreadablePackageStore } from '../package/canonical-pin-store.js';
 import { packageTargetMetadata } from '../package/package-artifact-policy.js';
 import type { PackageDownloader } from '../package/package-downloader.js';
@@ -488,7 +489,9 @@ export async function loadFromLocalCache(
     const { canonical: targetUrl, version: targetVersion } = parsed;
     const resourceType = targetUrl.split('/').pop();
     if (!resourceType) return null;
-    const request: CanonicalRequest = { targetUrl, targetVersion, resourceType, fhirVersion, packageVersionPins, indexCache };
+    const request: CanonicalRequest = {
+      targetUrl, targetVersion, resourceType, fhirVersion, packageVersionPins, indexCache, selectedCorePackageId,
+    };
     const preferred = (packageName: string) =>
       isRelevantPackage(packageName, targetUrl, fhirVersion, selectedCorePackageId);
     const localKey = buildLocalProfileCacheKey(url, fhirVersion, selectedCorePackageId, packageVersionPins, packageSources);
@@ -531,6 +534,43 @@ async function searchPackageSources(
     ? undefined
     : selectLatestUnpinnedExtensionsPack(sourceEntries, request.fhirVersion, request.packageVersionPins);
 
+  // HL7 Extensions Pack overrides core only when no IG closure is pinned,
+  // uv.extensions is in the pinned dependency closure, or the extension is absent from core (e.g. _datatype).
+  if (!request.targetVersion && isCoreExtensionCanonical(request.targetUrl, request.fhirVersion)) {
+    const extensionsPackName = `hl7.fhir.uv.extensions.${request.fhirVersion.toLowerCase()}`;
+    const policy = await resolveExtensionsPackClosurePolicy(packageSources, request.fhirVersion, request.packageVersionPins);
+    if (policy.allowOverrideCore) {
+      const effectiveRequest = policy.closureVersion && !Object.hasOwn(request.packageVersionPins, extensionsPackName)
+        ? { ...request, packageVersionPins: { ...request.packageVersionPins, [extensionsPackName]: policy.closureVersion } }
+        : request;
+      const extensionMatch = await findCoreExtensionInExtensionsPack(
+        sourceEntries, policy.closureVersion ? undefined : latestExtensionsPack, effectiveRequest,
+      );
+      if (extensionMatch) {
+        logger.info('[SDLoader] Loaded profile from local package source', profileCanonicalMetadata(url, extensionMatch.sd.version));
+        recordProfilePackageProvenance(extensionMatch.sd, extensionMatch.packageName, extensionMatch.packageDirectory);
+        return extensionMatch;
+      }
+    } else {
+      const corePackage = request.selectedCorePackageId ?? `hl7.fhir.${request.fhirVersion.toLowerCase()}.core`;
+      const isCoreOnly = (packageName: string) => packageName === corePackage || packageName.startsWith(`${corePackage}#`);
+      for (const { source, entries } of sourceEntries) {
+        const coreMatch = await findInPackages(source, entries, isCoreOnly, request);
+        if (coreMatch) {
+          logger.info('[SDLoader] Loaded profile from local package source', profileCanonicalMetadata(url, coreMatch.sd.version));
+          recordProfilePackageProvenance(coreMatch.sd, coreMatch.packageName, coreMatch.packageDirectory);
+          return coreMatch;
+        }
+      }
+      const absentFromCoreMatch = await findCoreExtensionInExtensionsPack(sourceEntries, latestExtensionsPack, request);
+      if (absentFromCoreMatch) {
+        logger.info('[SDLoader] Loaded profile from local package source', profileCanonicalMetadata(url, absentFromCoreMatch.sd.version));
+        recordProfilePackageProvenance(absentFromCoreMatch.sd, absentFromCoreMatch.packageName, absentFromCoreMatch.packageDirectory);
+        return absentFromCoreMatch;
+      }
+    }
+  }
+
   let best: LocalProfileMatch | null = null;
   for (const { source, entries } of sourceEntries) {
     const scopedEntries = latestExtensionsPack
@@ -564,6 +604,75 @@ async function searchPackageSources(
     }
   }
   if (best) recordProfilePackageProvenance(best.sd, best.packageName, best.packageDirectory);
+  return best;
+}
+
+const CORE_FHIR_TYPES = { R4: FHIR_TYPE_TABLE_R4, R5: FHIR_TYPE_TABLE_R5, R6: FHIR_TYPE_TABLE_R6 };
+const CORE_OR_TERMINOLOGY_PIN = /^(?:hl7\.fhir\.r[456][ab]?\.(?:core|examples)|hl7\.terminology\.r[456][ab]?)$/i;
+const CORE_CLOSURE_EXCLUDED = /^hl7\.fhir\.r[456][ab]?\.(?:core|examples)$/i;
+
+async function resolveExtensionsPackClosurePolicy(
+  packageSources: string[],
+  fhirVersion: 'R4' | 'R5' | 'R6',
+  packageVersionPins: Record<string, string>,
+): Promise<{ allowOverrideCore: boolean; closureVersion?: string }> {
+  const extensionsPackName = `hl7.fhir.uv.extensions.${fhirVersion.toLowerCase()}`;
+  if (Object.hasOwn(packageVersionPins, extensionsPackName)) {
+    return { allowOverrideCore: true, closureVersion: packageVersionPins[extensionsPackName] };
+  }
+  const nonCoreIgPins = Object.entries(packageVersionPins).filter(([name]) => !CORE_OR_TERMINOLOGY_PIN.test(name));
+  if (nonCoreIgPins.length === 0) return { allowOverrideCore: true };
+  try {
+    const manifests = await sharedPinStore.listInstalledManifestCandidates(packageSources);
+    let anyInstalled = false;
+    let closureVersion: string | undefined;
+    let included = false;
+    for (const [name, version] of nonCoreIgPins) {
+      const hasInstalled = manifests.some(m => !('unavailableCause' in m) && m.ref.name === name && m.ref.version === version);
+      if (!hasInstalled) continue;
+      anyInstalled = true;
+      for (const entry of dependencyClosureEntries(manifests, { name, version }, packageVersionPins, dep => CORE_CLOSURE_EXCLUDED.test(dep))) {
+        const ref = entry.status === 'available' ? entry.manifest.ref : entry.ref;
+        if (ref.name !== extensionsPackName) continue;
+        included = true;
+        if (entry.status === 'available' && (!closureVersion || compareVersions(ref.version, closureVersion) > 0)) {
+          closureVersion = ref.version;
+        }
+      }
+    }
+    if (!anyInstalled || included) return { allowOverrideCore: true, ...(closureVersion ? { closureVersion } : {}) };
+    return { allowOverrideCore: false };
+  } catch {
+    return { allowOverrideCore: true };
+  }
+}
+
+function isCoreExtensionCanonical(url: string, fhirVersion: 'R4' | 'R5' | 'R6'): boolean {
+  const match = /^https?:\/\/hl7\.org\/fhir\/StructureDefinition\/([^/|]+)$/.exec(url);
+  return Boolean(match && !Object.hasOwn(CORE_FHIR_TYPES[fhirVersion], match[1]));
+}
+
+async function findCoreExtensionInExtensionsPack(
+  sourceEntries: Array<{ source: string; entries: Array<{ name: string }> }>,
+  latestExtensionsPack: { baseName: string; version: string } | undefined,
+  request: CanonicalRequest,
+): Promise<LocalProfileMatch | null> {
+  const extensionsPackName = `hl7.fhir.uv.extensions.${request.fhirVersion.toLowerCase()}`;
+  const isExtensionsPack = (packageName: string) =>
+    packageName === extensionsPackName || packageName.startsWith(`${extensionsPackName}#`);
+  let best: LocalProfileMatch | null = null;
+  for (const { source, entries } of sourceEntries) {
+    const scopedEntries = latestExtensionsPack
+      ? entries.filter(entry => !isOlderExtensionsPack(entry.name, latestExtensionsPack))
+      : entries;
+    const match = await findInPackages(source, scopedEntries, isExtensionsPack, request);
+    if (!match || match.sd.type !== 'Extension') continue;
+    const selected = selectBetterUnversionedProfile(
+      best ? { sd: best.sd, sourceName: best.packageName } : null,
+      { sd: match.sd, sourceName: match.packageName },
+    );
+    if (selected?.sd === match.sd) best = match;
+  }
   return best;
 }
 
@@ -602,7 +711,10 @@ interface CanonicalRequest {
   fhirVersion: 'R4' | 'R5' | 'R6';
   packageVersionPins: Record<string, string>;
   indexCache: PackageProfileIndexCache;
+  selectedCorePackageId?: string;
 }
+
+const FIND_IN_PACKAGES_CONCURRENCY = 8;
 
 async function findInPackages(
   source: string,
@@ -611,32 +723,46 @@ async function findInPackages(
   request: CanonicalRequest,
 ): Promise<LocalProfileMatch | null> {
   const { targetUrl, targetVersion, resourceType, fhirVersion, packageVersionPins, indexCache } = request;
+  const eligible = entries.filter(
+    entry => matchesPackageVersionPin(entry.name, packageVersionPins) && accepts(entry.name),
+  );
+  if (eligible.length === 0) return null;
+
   let sourceMatch: IndexedProfile | null = null;
   let sourceMatchDirectory = "";
-  for (const entry of entries) {
-    if (!matchesPackageVersionPin(entry.name, packageVersionPins)) continue;
-    if (!accepts(entry.name)) continue;
+  const exactShortCircuit = Boolean(targetVersion && !isPartialCanonicalVersion(targetVersion, fhirVersion));
 
-    const contentDirectories = await resolvePackageContentDirectories(source, entry.name);
-    for (const packagePath of contentDirectories) {
-      try {
-        if (!await packageIndexMayContainCanonical(packagePath, targetUrl, indexCache)) {
-          continue;
+  for (let offset = 0; offset < eligible.length; offset += FIND_IN_PACKAGES_CONCURRENCY) {
+    const chunk = eligible.slice(offset, offset + FIND_IN_PACKAGES_CONCURRENCY);
+    const evaluated = await Promise.all(chunk.map(async entry => {
+      const contentDirectories = await resolvePackageContentDirectories(source, entry.name);
+      const hits: Array<{ packagePath: string; exact: IndexedProfile | null; unversioned: IndexedProfile | null }> = [];
+      for (const packagePath of contentDirectories) {
+        try {
+          if (!await packageIndexMayContainCanonical(packagePath, targetUrl, indexCache)) continue;
+          const index = await loadProfilesForCanonical(packagePath, entry.name, targetUrl, indexCache)
+            ?? await loadPackageProfileIndex(packagePath, entry.name, resourceType, indexCache);
+          const exact = selectExactProfile(index, targetUrl, targetVersion, fhirVersion, packageVersionPins);
+          const unversioned = !targetVersion && !exact
+            ? selectUnversionedCandidate(index, targetUrl, fhirVersion, packageVersionPins)
+            : null;
+          if (exact || unversioned) hits.push({ packagePath, exact, unversioned });
+        } catch (error) {
+          reportUnreadablePackageStore('SDLoader', packagePath, error);
         }
-        // The package index names the files that declare this canonical,
-        // so the common case reads one profile instead of every JSON file
-        // in the package. Falling back keeps a profile the index omits
-        // reachable.
-        const index = await loadProfilesForCanonical(packagePath, entry.name, targetUrl, indexCache)
-          ?? await loadPackageProfileIndex(packagePath, entry.name, resourceType, indexCache);
-        const exact = selectExactProfile(index, targetUrl, targetVersion, fhirVersion, packageVersionPins);
+      }
+      return { name: entry.name, hits };
+    }));
+
+    for (const { name, hits } of evaluated) {
+      for (const { packagePath, exact, unversioned } of hits) {
         if (exact) {
-          if (targetVersion && !isPartialCanonicalVersion(targetVersion, fhirVersion)) {
+          if (exactShortCircuit) {
             return {
               sd: exact.sd,
-              packageName: entry.name,
+              packageName: name,
               packageDirectory: packagePath,
-              filename: exact.sourceName.slice(entry.name.length + 1),
+              filename: exact.sourceName.slice(name.length + 1),
               sha256: exact.sha256,
             };
           }
@@ -644,17 +770,10 @@ async function findInPackages(
           if (selected !== sourceMatch) sourceMatchDirectory = packagePath;
           sourceMatch = selected;
         }
-
-        if (!targetVersion && !sourceMatch) {
-          sourceMatch = selectUnversionedCandidate(index, targetUrl, fhirVersion, packageVersionPins);
-          if (sourceMatch) sourceMatchDirectory = packagePath;
+        if (!targetVersion && !sourceMatch && unversioned) {
+          sourceMatch = unversioned;
+          sourceMatchDirectory = packagePath;
         }
-      } catch (error) {
-        // One of the two layouts is always absent, which the reporter
-        // ignores; anything else means an installed package went
-        // unsearched and its profiles resolve as missing.
-        reportUnreadablePackageStore('SDLoader', packagePath, error);
-        continue;
       }
     }
   }

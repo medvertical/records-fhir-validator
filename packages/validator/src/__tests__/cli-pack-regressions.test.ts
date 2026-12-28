@@ -1,5 +1,5 @@
 import { zipSync } from 'fflate';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -222,6 +222,96 @@ describe("cli", () => {
       expect(result.code).toBe(2);
       expect(result.stdout).toBe('');
       expect(result.stderr).toContain('Could not write output file:');
+    });
+
+    it('flushes >64KB piped JSON error output completely before exiting with code 1', async () => {
+      const root = await createTempDir();
+      const fileCount = 600;
+      const fixturesDir = join(root, 'fixtures');
+      await mkdir(fixturesDir, { recursive: true });
+      await Promise.all(
+        Array.from({ length: fileCount }, (_, index) =>
+          writeFile(join(fixturesDir, `broken-${String(index).padStart(4, '0')}.json`), '{', 'utf8')),
+      );
+
+      const result = spawnSync(process.execPath, [
+        tsxBin,
+        '--tsconfig',
+        repoTsconfig,
+        cliEntry,
+        'fixtures',
+        '--format=json',
+      ], {
+        cwd: root,
+        env: {
+          ...process.env,
+          NO_COLOR: '1',
+        },
+        encoding: 'utf8',
+        maxBuffer: 4 * 1024 * 1024,
+      });
+
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(1);
+      expect(result.stderr).toBe('');
+      expect(Buffer.byteLength(result.stdout, 'utf8')).toBeGreaterThan(65_536);
+
+      const report = JSON.parse(result.stdout) as {
+        summary: { files: number; errors: number; warnings: number; issues: number };
+        results: Array<{ file: string; error?: string }>;
+      };
+      expect(report.summary).toEqual({
+        files: fileCount,
+        errors: fileCount,
+        warnings: 0,
+        issues: 0,
+      });
+      expect(report.results).toHaveLength(fileCount);
+      expect(report.results[fileCount - 1]?.file.replace(/\\/g, '/')).toMatch(
+        new RegExp(`fixtures/broken-${String(fileCount - 1).padStart(4, '0')}\\.json$`),
+      );
+    });
+
+    it('exits cleanly with code 1 when piped stdout closes early (EPIPE)', async () => {
+      const root = await createTempDir();
+      const fixturesDir = join(root, 'fixtures');
+      await mkdir(fixturesDir, { recursive: true });
+      await Promise.all(
+        Array.from({ length: 600 }, (_, index) =>
+          writeFile(join(fixturesDir, `broken-${String(index).padStart(4, '0')}.json`), '{', 'utf8')),
+      );
+
+      const run = await new Promise<{ code: number | null; stderr: string }>((resolveRun, reject) => {
+        const child = spawn(process.execPath, [
+          tsxBin,
+          '--tsconfig',
+          repoTsconfig,
+          cliEntry,
+          'fixtures',
+          '--format=json',
+        ], {
+          cwd: root,
+          env: {
+            ...process.env,
+            NO_COLOR: '1',
+          },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+
+        let stderr = '';
+        child.stderr.setEncoding('utf8');
+        child.stderr.on('data', chunk => {
+          stderr += chunk;
+        });
+        child.stdout.once('data', () => {
+          child.stdout.destroy();
+        });
+        child.on('error', reject);
+        child.on('close', code => resolveRun({ code, stderr }));
+      });
+
+      expect(run.code).toBe(1);
+      expect(run.stderr).toBe('');
     });
   });
 });
@@ -607,6 +697,148 @@ describe("cli-pack-execution", () => {
         'pack.json': new TextEncoder().encode(`{"id":"${phi}"`),
       }));
       await expect(loadCompiledPackArchive(badZipPath, root)).rejects.toThrow(/^((?!SSN-444-55-6666).)*$/);
+
+      const brokenYamlPath = path.join(root, 'accidental-patient.yaml');
+      writeFileSync(brokenYamlPath, `resourceType: Patient\nname: "${phi}\n  unterminated`);
+      try {
+        loadAdvisorRulesFromFile(brokenYamlPath);
+        expect.unreachable('Expected YAML advisor parse failure');
+      } catch (err) {
+        expect(String(err)).not.toContain(phi);
+      }
+      try {
+        loadCompiledPackFromFile(brokenYamlPath);
+        expect.unreachable('Expected YAML pack parse failure');
+      } catch (err) {
+        expect(String(err)).not.toContain(phi);
+      }
+    });
+
+    it('compiles an unmodified gematik RefV plugin .zip (config.yaml + package/*.tgz) via --pack and loads YAML --advisor files', async () => {
+      const root = mkdtempSync(path.join(tmpdir(), 'records-cli-gematik-refv-zip-'));
+      tempDirs.push(root);
+
+      const src = path.join(root, 'pkg-src');
+      const pkgDir = path.join(src, 'package');
+      mkdirSync(pkgDir, { recursive: true });
+      writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({
+        name: 'de.gematik.isik',
+        version: '5.1.3',
+        canonical: 'https://gematik.de/fhir/isik',
+      }));
+      writeFileSync(path.join(pkgDir, 'StructureDefinition-ISiKPatient.json'), JSON.stringify({
+        resourceType: 'StructureDefinition',
+        id: 'ISiKPatient',
+        url: 'https://gematik.de/fhir/isik/StructureDefinition/ISiKPatient',
+        version: '5.1.3',
+        type: 'Patient',
+        kind: 'resource',
+        abstract: false,
+        baseDefinition: 'http://hl7.org/fhir/StructureDefinition/Patient',
+        derivation: 'constraint',
+      }));
+      const tgzPath = path.join(root, 'de.gematik.isik-5.1.3.tgz');
+      await tar.create({ gzip: true, cwd: src, file: tgzPath }, ['package']);
+      const tgzBytes = new Uint8Array(readFileSync(tgzPath));
+
+      const gematikConfigYaml = `---
+configSpecVersion: "2.0"
+id: "isik5"
+version: "1.0.4"
+description: "Referenzvalidator-Plugin für\\
+  \\ ISiK Stufe 5"
+validation:
+  validationOptions:
+    profileValidityPeriodCheckStrategy: "IGNORE"
+  dependencyLists:
+  - fhirPackage: "de.gematik.isik-5.1.3.tgz"
+    validFrom: "2025-01-01"
+    validTill: "2025-12-31"
+    validationMessageTransformations:
+    - severityLevelFrom: "error"
+      severityLevelTo: "information"
+      locatorString: "urn:ihe:iti:xds:2017:mimeTypeSufficient"
+      messageId: "Terminology_TX_Confirm_4a"
+  errorOnUnknownProfile: "true"
+  anyExtensionsAllowed: "true"
+  ignoredCodeSystems:
+  - "http://snomed.info/sct"
+`;
+      const refvZipPath = path.join(root, 'isik5-1.0.4.zip');
+      writeFileSync(refvZipPath, zipSync({
+        'config.yaml': new TextEncoder().encode(gematikConfigYaml),
+        'package/de.gematik.isik-5.1.3.tgz': tgzBytes,
+      }));
+
+      const cacheDir = path.join(root, 'cas');
+      mkdirSync(cacheDir, { recursive: true });
+      const loaded = await loadCompiledPackArchive(refvZipPath, cacheDir);
+      expect(loaded.pack.id).toBe('isik5');
+      expect(loaded.pack.sourceFormat).toBe('gematik-refv-v2');
+      expect(loaded.pack.policy.profileValidityPeriodCheckStrategy).toBe('ignore');
+      expect(loaded.packageViewDir).toBeTruthy();
+      expect(extractPackPackagePins(loaded.pack)).toEqual({ 'de.gematik.isik': '5.1.3' });
+      expect(extractPackAdvisorRules(loaded.pack)).toHaveLength(1);
+
+      // Load gematik config.yaml directly as --advisor YAML
+      const gematikAdvisorPath = path.join(root, 'gematik-config.yaml');
+      writeFileSync(gematikAdvisorPath, gematikConfigYaml);
+      const gematikRules = loadAdvisorRulesFromFile(gematikAdvisorPath);
+      expect(gematikRules).toHaveLength(1);
+      expect(gematikRules[0]).toMatchObject({
+        action: 'override-severity',
+        transform: { severity: 'information' },
+      });
+
+      // Load native AdvisorRuleSet YAML (folded >- block scalars & array matchers like mii-kds.yaml)
+      const advisorYamlPath = path.join(root, 'mii-advisor.yml');
+      writeFileSync(advisorYamlPath, `
+version: '1.0'
+rules:
+  - id: mii-kds-patientennummer-assigner-missing
+    action: override-severity
+    match:
+      code:
+        - profile-slice-min-cardinality
+        - profile-extension-min-cardinality
+      path: Patient.identifier
+      profile: 'https://www.medizininformatik-initiative.de/fhir/core/modul-person/'
+    transform:
+      severity: information
+    reason: >-
+      MII KDS Person — Patientennummer assigner
+      often missing in legacy DE-source data.
+    enabled: true
+`);
+      const yamlAdvisorRules = loadAdvisorRulesFromFile(advisorYamlPath);
+      expect(yamlAdvisorRules).toHaveLength(1);
+      expect(yamlAdvisorRules[0]).toMatchObject({
+        id: 'mii-kds-patientennummer-assigner-missing',
+        action: 'override-severity',
+        reason: 'MII KDS Person — Patientennummer assigner often missing in legacy DE-source data.',
+      });
+
+      const mockValidate = vi.fn().mockResolvedValue([
+        {
+          aspect: 'terminology',
+          severity: 'error',
+          code: 'terminology-code-system-not-found',
+          path: 'Patient.communication[0].language',
+          message: 'Unknown system http://snomed.info/sct',
+          details: { system: 'http://snomed.info/sct' },
+        },
+      ]);
+      const cliRun = await runValidationFromContent(
+        JSON.stringify({
+          resourceType: 'Patient',
+          meta: { profile: ['https://gematik.de/fhir/isik/StructureDefinition/ISiKPatient|5.1.3'] },
+        }),
+        '<stdin>',
+        parseArgs(['--stdin', '--pack', refvZipPath, '--package-cache', cacheDir, '--validation-date', '2029-01-01']),
+        mockValidate,
+      );
+      expect(cliRun.results[0].issues.some(i => i.code === 'validation-pack-outside-validity')).toBe(false);
+      expect(cliRun.results[0].issues.some(i => i.code === 'terminology-code-system-not-found')).toBe(false);
     });
   });
 });

@@ -6,7 +6,7 @@ import { isFhirResource, isRecord } from '../core/profile-loader-utils.js';
 import { getResourceRawFormat } from '../input/fhir-xml-node-converter.js';
 import { createValidationIssue } from '../issues/index.js';
 import { testSafeRegex } from '../utils/safe-regex.js';
-import type { CompiledDependencyList, CompiledMessageTransform, CompiledPackPolicy, CompiledPackSelector, CompiledValidationPack } from './compiled-validation-pack-schema.js';
+import type { CompiledDateScope, CompiledDependencyList, CompiledMessageTransform, CompiledPackPolicy, CompiledPackSelector, CompiledValidationPack } from './compiled-validation-pack-schema.js';
 import { FhirPathDecimalInput } from '../validators/fhirpath-as-operator-rewrite.js';
 import { checkFhirpathSandbox, isCalendarDate, profileBusinessDate } from '../validators/fhirpath-sandbox.js';
 
@@ -14,6 +14,19 @@ export {
   HAPI_MESSAGE_ID_TO_RECORDS_CODES,
   resolveHapiMessageIdCodes,
 } from '@records-fhir/validation-types/validation/hapi-message-id-map';
+
+export {
+  extractResourceBusinessDate,
+  planCutoverSimulation,
+  resolveCutoverDependencyList,
+  type CutoverDateExtractionOptions,
+  type CutoverDateSource,
+  type CutoverPackageChange,
+  type CutoverResolutionResult,
+  type CutoverRoutingOptions,
+  type CutoverSimulationPlan,
+  type CutoverWindowSummary,
+} from './cutover-date-router.js';
 
 export interface ValidationPackPolicyConfig {
   packId: string;
@@ -98,15 +111,36 @@ function normalizeSeverityForMatch(severity: string): string {
   return lower === 'info' ? 'information' : lower;
 }
 
+const EXTRA_REFV_MESSAGE_ID_CODES: Readonly<Record<string, readonly string[]>> = {
+  Validation_VAL_Profile_MatchMultiple: ['profile-slice-multiple-match', 'profile-slice-not-matched'],
+  REFV_WRONG_ENCODING: ['validation-pack-encoding-not-accepted'],
+  REFV_UNSUPPORTED_PROFILE: ['validation-pack-unsupported-profile'],
+};
+
 function matchesTransform(issue: ValidationIssue, transform: CompiledMessageTransform): boolean {
   if (normalizeSeverityForMatch(issue.severity) !== normalizeSeverityForMatch(transform.severityLevelFrom)) return false;
   if (transform.messageId) {
-    const allowedCodes = resolveHapiMessageIdCodes(transform.messageId);
+    const extraCodes = Object.hasOwn(EXTRA_REFV_MESSAGE_ID_CODES, transform.messageId)
+      ? EXTRA_REFV_MESSAGE_ID_CODES[transform.messageId]
+      : [];
+    const allowedCodes = [...resolveHapiMessageIdCodes(transform.messageId), ...extraCodes];
     if (!allowedCodes.some(code => issue.code === code || issue.code?.startsWith(code))) return false;
   }
-  if (transform.locatorString && !issue.message?.includes(transform.locatorString)) return false;
+  if (transform.locatorString) {
+    // gematik RefV SeverityLevelTransformer evaluates locatorString via Pattern.compile(...).matcher(msg).find().
+    const msg = issue.message ?? '';
+    const matched = msg.includes(transform.locatorString) || testSafeRegex(transform.locatorString, msg) === true;
+    if (!matched) return false;
+  }
   if (transform.messageLocationRegex) {
-    if (testSafeRegex(transform.messageLocationRegex, issue.path ?? '') !== true) return false;
+    const details = isRecord(issue.details) ? issue.details : undefined;
+    const candidatePaths = [issue.path ?? ''];
+    if (typeof details?.originalPath === 'string' && details.originalPath) {
+      candidatePaths.push(details.originalPath);
+    }
+    if (!candidatePaths.some(candidate => testSafeRegex(transform.messageLocationRegex!, candidate) === true)) {
+      return false;
+    }
   }
   return true;
 }
@@ -317,11 +351,13 @@ export interface SupportedProfileMatch {
   matchedVersion: string;
   dependencyLists: string[];
   creationDateLocator?: string;
+  dateScope?: CompiledDateScope;
 }
 
 export function matchSupportedProfileVersion(
   declaredProfile: string,
   supportedProfiles: CompiledValidationPack['supportedProfiles'],
+  options?: { exactVersionMatch?: boolean },
 ): SupportedProfileMatch | null {
   const [canonical, declaredVersion] = declaredProfile.split('|');
   const entry = Object.hasOwn(supportedProfiles, canonical) ? supportedProfiles[canonical] : undefined;
@@ -331,20 +367,22 @@ export function matchSupportedProfileVersion(
     if (Object.hasOwn(versions, declaredVersion)) {
       return { canonical, matchedVersion: declaredVersion, ...versions[declaredVersion] };
     }
-    const prefixMatch = Object.keys(versions).find(
-      candidate => candidate !== '0.0.0' && declaredVersion.startsWith(`${candidate}.`),
-    );
-    if (prefixMatch) {
-      return { canonical, matchedVersion: prefixMatch, ...versions[prefixMatch] };
-    }
-    const reverseMinorMatch = Object.keys(versions).find(
-      candidate => candidate !== '0.0.0' && candidate.startsWith(`${declaredVersion}.`),
-    );
-    if (reverseMinorMatch) {
-      return { canonical, matchedVersion: reverseMinorMatch, ...versions[reverseMinorMatch] };
+    if (!options?.exactVersionMatch) {
+      const prefixMatch = Object.keys(versions).find(
+        candidate => candidate !== '0.0.0' && declaredVersion.startsWith(`${candidate}.`),
+      );
+      if (prefixMatch) {
+        return { canonical, matchedVersion: prefixMatch, ...versions[prefixMatch] };
+      }
+      const reverseMinorMatch = Object.keys(versions).find(
+        candidate => candidate !== '0.0.0' && candidate.startsWith(`${declaredVersion}.`),
+      );
+      if (reverseMinorMatch) {
+        return { canonical, matchedVersion: reverseMinorMatch, ...versions[reverseMinorMatch] };
+      }
     }
     const explicitVersions = Object.keys(versions).filter(candidate => candidate !== '0.0.0');
-    if (explicitVersions.length > 0) return null;
+    if (explicitVersions.length > 0 || options?.exactVersionMatch) return null;
   }
   if (Object.hasOwn(versions, '0.0.0')) {
     return { canonical, matchedVersion: '0.0.0', ...versions['0.0.0'] };
@@ -390,7 +428,8 @@ export function evaluateSupportedProfilePolicy(
   const supported = config.supportedProfiles;
   if (!supported || Object.keys(supported).length === 0) return null;
   const candidates = declared.length > 0 ? declared : [profileUrl];
-  if (candidates.some(candidate => matchSupportedProfileVersion(candidate, supported) !== null)) {
+  const exactVersionMatch = config.policy.supportedProfileVersionMatch === 'exact';
+  if (candidates.some(candidate => matchSupportedProfileVersion(candidate, supported, { exactVersionMatch }) !== null)) {
     return null;
   }
 
@@ -463,6 +502,8 @@ export function matchesPackSelector(
 export interface PackRoutingOptions {
   /** Override business date (`YYYY-MM-DD`) for time-travel / effective-date simulation. */
   validationDateOverride?: string;
+  /** Enclosing Bundle used when a supported profile declares `dateScope: 'enclosing-bundle'`. */
+  enclosingBundle?: unknown;
 }
 
 /**
@@ -484,13 +525,14 @@ export function resolveCandidateDependencyLists(
   if (overrideDate !== undefined && !isCalendarDate(overrideDate)) {
     throw new Error(`Invalid validationDateOverride '${overrideDate}': expected YYYY-MM-DD`);
   }
+  const ignoreValidityPeriod = pack.policy.profileValidityPeriodCheckStrategy === 'ignore';
   const filterByDate = (candidates: CompiledDependencyList[], businessDate: string) =>
     candidates.filter(dep => (!dep.validFrom || businessDate >= dep.validFrom) && (!dep.validTill || businessDate <= dep.validTill));
 
   const depById = new Map(pack.dependencyLists.map(dep => [dep.id, dep]));
   const supported = pack.supportedProfiles;
   if (Object.keys(supported).length === 0) {
-    if (!overrideDate || !pack.dependencyLists.some(dep => dep.validFrom || dep.validTill)) {
+    if (ignoreValidityPeriod || !overrideDate || !pack.dependencyLists.some(dep => dep.validFrom || dep.validTill)) {
       return { status: 'matched', dependencyLists: [...pack.dependencyLists] };
     }
     const inWindow = filterByDate([...pack.dependencyLists], overrideDate);
@@ -504,8 +546,9 @@ export function resolveCandidateDependencyLists(
     return { status: 'matched', dependencyLists: pack.dependencyLists.slice(0, 1) };
   }
 
+  const exactVersionMatch = pack.policy.supportedProfileVersionMatch === 'exact';
   for (const profile of declared) {
-    const match = matchSupportedProfileVersion(profile, supported);
+    const match = matchSupportedProfileVersion(profile, supported, { exactVersionMatch });
     if (!match) continue;
     const candidates = match.dependencyLists
       .map(id => depById.get(id))
@@ -513,13 +556,21 @@ export function resolveCandidateDependencyLists(
     if (candidates.length === 0) {
       return { status: 'outside-validity', dependencyLists: [], businessDate: overrideDate ?? null, matchedProfile: profile };
     }
+    if (ignoreValidityPeriod) {
+      return { status: 'matched', dependencyLists: candidates, matchedProfile: profile };
+    }
     const hasDatedLists = candidates.some(dep => dep.validFrom || dep.validTill);
     if (!match.creationDateLocator && (!overrideDate || !hasDatedLists)) {
       return { status: 'matched', dependencyLists: candidates, matchedProfile: profile };
     }
+    const dateEvaluationRoot = match.dateScope === 'enclosing-bundle'
+      && isFhirResource(resource)
+      && resource.resourceType !== 'Bundle'
+      ? options?.enclosingBundle
+      : resource;
     const businessDate = overrideDate
       ?? (match.creationDateLocator
-        ? evaluateCreationDateLocator(resource, match.creationDateLocator, pack.fhirVersion, pack.timeZone)
+        ? evaluateCreationDateLocator(dateEvaluationRoot, match.creationDateLocator, pack.fhirVersion, pack.timeZone)
         : null);
     if (!businessDate) {
       return { status: 'matched', dependencyLists: candidates, businessDate: null, matchedProfile: profile };

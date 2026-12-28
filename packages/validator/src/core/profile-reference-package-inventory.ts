@@ -10,12 +10,14 @@ import { copyPreparedProfileDefinition, isPreparedProfileDefinition, preparedPro
 import { profileMatchesCanonical } from './sd-loader-filesystem.js';
 import { readProfileFileResult } from './sd-loader-package-profile-reader.js';
 import { selectBetterUnversionedProfile } from './sd-loader-package-scanner.js';
-import { readFallbackInventory, type ProfileDescriptor } from './sd-loader-policy-state.js';
+import { clearFastPackageHeaderCaches, readRegularFileNoFollow, resolveDedicatedIndexCachePath, writeAtomicJsonFileNoFollow } from './sd-loader-persistent-index.js';
+import { readFallbackInventory, type FallbackInventory, type ProfileDescriptor } from './sd-loader-policy-state.js';
 import { parseProfileCanonical, type ElementDefinition, type FhirVersionFamily, type StructureDefinition } from './structure-definition-types.js';
+import { FHIR_TYPE_TABLE_R4, FHIR_TYPE_TABLE_R5, FHIR_TYPE_TABLE_R6 } from '../input/fhir-type-table.generated.js';
 import { createValidationIssue } from '../issues/issue-factory.js';
-import { copyElementTypeProfileSource, copyElementTypeTargetProfileSource, copyProfilePackageProvenance, dependencyClosureEntries, elementTypeProfileSource, elementTypeTargetProfileSource, isPinExemptCanonical, lookupProfilePackageDirectory, lookupProfilePackageProvenance, recordElementTypeProfileSource, recordElementTypeTargetProfileSource, recordProfilePackageProvenance, sharedPinStore } from '../package/canonical-pin-context.js';
+import { copyElementTypeProfileSource, copyElementTypeTargetProfileSource, copyProfilePackageProvenance, dependencyClosureEntries, elementTypeProfileSource, elementTypeTargetProfileSource, isPinExemptCanonical, lookupProfilePackageDirectory, lookupProfilePackageProvenance, recordElementTypeProfileSource, recordElementTypeTargetProfileSource, recordProfilePackageProvenance, selectStandInRelease, sharedPinStore, type DependencyClosureEntry } from '../package/canonical-pin-context.js';
 import type { PackageDependencyAliases } from '../package/canonical-pin-manifest-candidates.js';
-import type { PackageRef } from '../package/canonical-pin-store.js';
+import type { InstalledPackageManifest, PackageManifestCandidate, PackageRef } from '../package/canonical-pin-store.js';
 import { packageFileSignature, readStablePackageFile } from '../package/package-profile-patterns.js';
 import { preparedMetadataKey } from '../validation-dependency-encoding.js';
 import { capturedValidationDependencyBasis, captureValidationDependency, PROFILE_REFERENCE_FALLBACK_INVENTORY, ValidationDependencySnapshotLimitError } from '../validation-dependency-snapshot.js';
@@ -43,7 +45,15 @@ const MAX_INDEX_CACHE_BYTES = 128 * 1024 * 1024;
 const DEFAULT_MAX_INDEX_CACHE_ENTRIES = 1024;
 const ABSENT_INDEX_CACHE_BYTES = 256;
 const indexCache = new Map<string, CachedIndexEntry>();
+const pendingIndexReads = new Map<string, { generation: number; promise: Promise<ResolvedIndex> }>();
 const indexedDeclarationsByPackageIndex = new WeakMap<ReadPackageIndex, DeclarationsByUrl>();
+interface CompactFallbackEntry {
+  inventory: Extract<FallbackInventory, { status: 'read' }>;
+  directorySignature: string;
+  files: Array<{ filename: string; signature: string }>;
+}
+const compactFallbackCache = new BoundedLruCache<string, CompactFallbackEntry>(1024);
+const MAX_FALLBACK_CACHE_FILE_BYTES = 16 * 1024 * 1024;
 let indexCacheBytes = 0;
 let indexCacheGeneration = 0;
 let maxIndexCacheEntries = DEFAULT_MAX_INDEX_CACHE_ENTRIES;
@@ -51,6 +61,9 @@ let maxIndexCacheEntries = DEFAULT_MAX_INDEX_CACHE_ENTRIES;
 export function clearProfileReferencePackageIndexCache(): void {
   indexCacheGeneration++;
   indexCache.clear(); indexCacheBytes = 0;
+  pendingIndexReads.clear();
+  compactFallbackCache.clear();
+  clearFastPackageHeaderCaches();
 }
 
 export function setProfileReferencePackageIndexCacheMaxEntriesForTesting(limit?: number): void {
@@ -118,7 +131,13 @@ async function readIndexEntry(directory: string): Promise<ResolvedIndex> {
       : { index: existing.index };
   }
   if (existing && indexCache.get(key) === existing) discardIndexCacheEntry(key);
-  return readAndCacheIndex(directory, key, generation);
+  const inflight = pendingIndexReads.get(key);
+  if (inflight && inflight.generation === generation) return inflight.promise;
+  const promise = readAndCacheIndex(directory, key, generation).finally(() => {
+    if (pendingIndexReads.get(key)?.promise === promise) pendingIndexReads.delete(key);
+  });
+  pendingIndexReads.set(key, { generation, promise });
+  return promise;
 }
 
 async function readAndCacheIndex(directory: string, key: string, generation: number): Promise<ResolvedIndex> {
@@ -282,7 +301,7 @@ async function readIndexedReference(
 async function readFallbackReference(
   directory: string, canonical: string, family: FhirVersionFamily, owner?: ProfileReferenceCaptureOwner, expectedBoundary?: string, identityOnly = false,
 ): Promise<PackageReference> {
-  const inventory = await capture(PROFILE_REFERENCE_FALLBACK_INVENTORY, directory, () => readFallbackInventory(directory), owner);
+  const inventory = await capture(PROFILE_REFERENCE_FALLBACK_INVENTORY, directory, () => readCompactFallbackInventory(directory), owner);
   if (inventory.status === 'unavailable') return inventory;
   if (expectedBoundary !== undefined && inventory.boundary !== expectedBoundary) return { status: 'unavailable', cause: 'source-changed' };
   let selected: ProfileDescriptor | null = null;
@@ -304,6 +323,77 @@ async function readFallbackReference(
     }, owner?.reuseScope, owner?.currentScope);
   if (reference.status === 'found') attestProfileReferenceFallbackInventory(directory, owner);
   return reference;
+}
+
+async function readCompactFallbackInventory(directory: string): Promise<FallbackInventory> {
+  const generation = indexCacheGeneration;
+  const key = path.resolve(directory);
+  const cachePath = resolveDedicatedIndexCachePath('profile-ref-fallback', key);
+  if (!cachePath) return readFallbackInventory(directory);
+  try {
+    const boundary = await fs.realpath(directory);
+    const dirSignature = formatDirectorySignature(boundary, await readDirectoryStats(boundary));
+    const filenames = (await fs.readdir(boundary)).filter(f => f.endsWith('.json') && f !== 'package.json' && f !== '.index.json').sort();
+    const candidate = compactFallbackCache.get(key) ?? await loadPersistedFallbackEntry(boundary, dirSignature);
+    if (candidate && await matchesCompactFallback(boundary, dirSignature, filenames, candidate)) {
+      if (generation === indexCacheGeneration) compactFallbackCache.set(key, candidate);
+      return candidate.inventory;
+    }
+    const scanned = await readFallbackInventory(directory);
+    if (scanned.status !== 'read') return scanned;
+    const files = await collectFallbackFileStamps(boundary, filenames);
+    if (files && generation === indexCacheGeneration) {
+      const entry: CompactFallbackEntry = { inventory: scanned, directorySignature: dirSignature, files };
+      compactFallbackCache.set(key, entry);
+      void persistFallbackEntry(boundary, entry);
+    }
+    return scanned;
+  } catch { return readFallbackInventory(directory); }
+}
+
+async function collectFallbackFileStamps(boundary: string, filenames: readonly string[]) {
+  const out: Array<{ filename: string; signature: string }> = [];
+  for (let offset = 0; offset < filenames.length; offset += 64) {
+    const chunk = filenames.slice(offset, offset + 64);
+    const sigs = await Promise.all(chunk.map(async filename => {
+      const target = path.join(boundary, filename);
+      const ls = await fs.lstat(target, { bigint: true });
+      if (!ls.isSymbolicLink()) return ls.isFile() ? packageFileSignature(target, ls) : null;
+      const resolved = await fs.realpath(target);
+      if (!isWithinBoundary(boundary, resolved)) return null;
+      const st = await fs.stat(resolved, { bigint: true });
+      return st.isFile() ? packageFileSignature(resolved, st) : null;
+    }));
+    for (let i = 0; i < chunk.length; i++) { if (!sigs[i]) return null; out.push({ filename: chunk[i], signature: sigs[i]! }); }
+  }
+  return out;
+}
+
+async function matchesCompactFallback(boundary: string, dirSignature: string, filenames: readonly string[], entry: CompactFallbackEntry): Promise<boolean> {
+  if (entry.inventory.boundary !== boundary || entry.directorySignature !== dirSignature || entry.files.length !== filenames.length) return false;
+  const current = await collectFallbackFileStamps(boundary, filenames);
+  if (!current || current.length !== entry.files.length) return false;
+  for (let i = 0; i < current.length; i++) if (entry.files[i].filename !== current[i].filename || entry.files[i].signature !== current[i].signature) return false;
+  return formatDirectorySignature(boundary, await readDirectoryStats(boundary)) === dirSignature;
+}
+
+async function loadPersistedFallbackEntry(boundary: string, dirSignature: string): Promise<CompactFallbackEntry | null> {
+  const cachePath = resolveDedicatedIndexCachePath('profile-ref-fallback', boundary);
+  if (!cachePath) return null;
+  try {
+    const raw = await readRegularFileNoFollow(cachePath, MAX_FALLBACK_CACHE_FILE_BYTES);
+    const p: unknown = raw && JSON.parse(raw.toString('utf8'));
+    if (!isRecord(p) || p.version !== 1 || p.boundary !== boundary || p.directorySignature !== dirSignature || !Array.isArray(p.files) || !Array.isArray(p.profiles)) return null;
+    if (!p.files.every(f => isRecord(f) && typeof f.filename === 'string' && typeof f.signature === 'string')) return null;
+    if (!p.profiles.every(d => isRecord(d) && typeof d.filename === 'string' && typeof d.sha256 === 'string' && isRecord(d.sd) && d.sd.resourceType === 'StructureDefinition' && typeof d.sd.url === 'string')) return null;
+    return { directorySignature: dirSignature, files: p.files as Array<{ filename: string; signature: string }>, inventory: { status: 'read', boundary, profiles: p.profiles as ProfileDescriptor[] } };
+  } catch { return null; }
+}
+
+async function persistFallbackEntry(boundary: string, entry: CompactFallbackEntry): Promise<void> {
+  const cachePath = resolveDedicatedIndexCachePath('profile-ref-fallback', boundary);
+  if (!cachePath) return;
+  try { await writeAtomicJsonFileNoFollow(cachePath, JSON.stringify({ version: 1, boundary, directorySignature: entry.directorySignature, files: entry.files, profiles: entry.inventory.profiles })); } catch { /* best-effort */ }
 }
 
 async function readExampleDirectory(directory: string): Promise<{ status: 'found'; directory: string; rootBoundary: string; boundary: string }
@@ -410,12 +500,24 @@ export function profileReferenceHasPackageAuthority(canonical: string, source: P
   return Boolean(origin && !isPinExemptCanonical(canonical.split('|')[0]) && !CORE_PACKAGE.test(origin.name));
 }
 
+const CORE_FHIR_TYPES = { R4: FHIR_TYPE_TABLE_R4, R5: FHIR_TYPE_TABLE_R5, R6: FHIR_TYPE_TABLE_R6 };
+
+function isUnversionedCoreExtensionCanonical(canonical: string, family: FhirVersionFamily): boolean {
+  if (canonical.includes('|')) return false;
+  const match = /^https?:\/\/hl7\.org\/fhir\/StructureDefinition\/([^/]+)$/.exec(canonical);
+  return Boolean(match && !Object.hasOwn(CORE_FHIR_TYPES[family], match[1]));
+}
+
 export async function resolveProfileReferenceAuthority(
   canonical: string, source: ProfileReferenceSource | null | undefined,
   scope: ProfileReferencePinScope, family: 'R4' | 'R5' | 'R6', owner?: ProfileReferenceCaptureOwner,
 ): Promise<ProfileReferenceAuthority> {
   const origin = source && lookupProfilePackageProvenance(source);
-  if (!origin || !profileReferenceHasPackageAuthority(canonical, source)) return { status: 'unscoped' };
+  if (!origin || CORE_PACKAGE.test(origin.name)) return { status: 'unscoped' };
+  const hasDirectAuthority = profileReferenceHasPackageAuthority(canonical, source);
+  const extensionsPackOnly = !hasDirectAuthority && isUnversionedCoreExtensionCanonical(canonical, family);
+  if (!hasDirectAuthority && !extensionsPackOnly) return { status: 'unscoped' };
+  const extensionsPackName = `hl7.fhir.uv.extensions.${family.toLowerCase()}`;
   const unavailable = (cause: string, dependency?: PackageRef): ProfileReferenceAuthority => ({
     status: 'unavailable', receipt: { canonical, source: origin, ...(dependency ? { dependency } : {}), cause },
   });
@@ -430,34 +532,93 @@ export async function resolveProfileReferenceAuthority(
         if (manifest.ref.name === origin.name && manifest.ref.version === origin.version && manifest.packageDirectory
           && await realpath(manifest.packageDirectory) === sourcePath) { actual = manifest; break; }
       }
-      if (!actual) return unavailable('source-missing');
+      if (!actual) return extensionsPackOnly ? { status: 'unscoped' } : unavailable('source-missing');
       // An equal package ref in an earlier store does not own this issued profile.
       manifests = [actual, ...manifests.filter(manifest => manifest !== actual)];
     }
     const entries = dependencyClosureEntries(manifests, origin, scope.packageVersionPins, name => CORE_PACKAGE.test(name), scope.dependencyAliases);
+    let closureIncludesExtensionsPack = origin.name === extensionsPackName;
     for (const entry of entries) {
-      if (entry.status === 'unavailable') return unavailable(entry.cause, entry.ref);
+      if (entry.status === 'unavailable') {
+        if (entry.ref.name === extensionsPackName) closureIncludesExtensionsPack = true;
+        if (extensionsPackOnly) continue;
+        return unavailable(entry.cause, entry.ref);
+      }
       const manifest = entry.manifest;
+      if (manifest.ref.name === extensionsPackName) closureIncludesExtensionsPack = true;
+      if (extensionsPackOnly && manifest.ref.name !== extensionsPackName) continue;
       const versions = manifest.fhirVersions;
       const major = family.slice(1);
       const packageDirectory = manifest.ref.name === origin.name && manifest.ref.version === origin.version && sourceDirectory
         ? sourceDirectory : manifest.packageDirectory!;
       if (versions.length && !versions.some(version => version.startsWith(`${major}.`))) {
+        if (extensionsPackOnly) continue;
         const claim = await readPackageReference(packageDirectory, canonical, family, owner, true, undefined, true);
         if (claim.status === 'unavailable') return unavailable(claim.cause, manifest.ref);
         if (claim.status === 'found') return unavailable('dependency-fhir-version-incompatible', manifest.ref);
         continue;
       }
       const result = await readPackageReference(packageDirectory, canonical, family, owner);
-      if (result.status === 'unavailable') return unavailable(result.cause, manifest.ref);
+      if (result.status === 'unavailable') {
+        if (extensionsPackOnly) continue;
+        return unavailable(result.cause, manifest.ref);
+      }
       if (result.status === 'absent') continue;
+      if (extensionsPackOnly && result.profile.type !== 'Extension') continue;
       recordProfilePackageProvenance(result.profile, `${manifest.ref.name}#${manifest.ref.version}`, packageDirectory);
       return { status: 'selected', profile: result.profile, packageDirectory, filename: result.filename };
     }
-    return { status: 'exhausted' };
+    if (extensionsPackOnly && !closureIncludesExtensionsPack) {
+      const coreManifest = selectClosureCoreManifest(manifests, entries, family, scope.packageVersionPins);
+      if (coreManifest?.packageDirectory) {
+        const coreResult = await readPackageReference(coreManifest.packageDirectory, canonical, family, owner);
+        if (coreResult.status === 'found' && coreResult.profile.type === 'Extension') {
+          recordProfilePackageProvenance(
+            coreResult.profile,
+            `${coreManifest.ref.name}#${coreManifest.ref.version}`,
+            coreManifest.packageDirectory,
+          );
+          return {
+            status: 'selected',
+            profile: coreResult.profile,
+            packageDirectory: coreManifest.packageDirectory,
+            filename: coreResult.filename,
+          };
+        }
+      }
+    }
+    return extensionsPackOnly ? { status: 'unscoped' } : { status: 'exhausted' };
   } catch (error: unknown) {
+    if (extensionsPackOnly) return { status: 'unscoped' };
     return unavailable(error instanceof ValidationDependencySnapshotLimitError ? 'dependency-snapshot-limit' : 'store-unreadable');
   }
+}
+
+function selectClosureCoreManifest(
+  manifests: readonly PackageManifestCandidate[],
+  entries: readonly DependencyClosureEntry[],
+  family: 'R4' | 'R5' | 'R6',
+  packageVersionPins: Readonly<Record<string, string>>,
+): InstalledPackageManifest | undefined {
+  const installed = manifests.filter((candidate): candidate is InstalledPackageManifest => !('unavailableCause' in candidate));
+  const findRelease = (packageName: string, requestedVersion?: string): InstalledPackageManifest | undefined => {
+    const candidates = installed.filter(candidate => candidate.ref.name === packageName && Boolean(candidate.packageDirectory));
+    if (candidates.length === 0) return undefined;
+    const pinnedVersion = Object.hasOwn(packageVersionPins, packageName) ? packageVersionPins[packageName] : undefined;
+    const targetVersion = pinnedVersion
+      ?? (requestedVersion ? selectStandInRelease(candidates.map(candidate => candidate.ref.version), requestedVersion) : undefined);
+    return (targetVersion ? candidates.find(candidate => candidate.ref.version === targetVersion) : undefined) ?? candidates[0];
+  };
+  for (const entry of entries) {
+    if (entry.status !== 'available') continue;
+    for (const declared of entry.manifest.dependencies) {
+      if (CORE_PACKAGE.test(declared.name) && !declared.name.toLowerCase().endsWith('.examples')) {
+        const match = findRelease(declared.name, declared.version);
+        if (match) return match;
+      }
+    }
+  }
+  return findRelease(`hl7.fhir.${family.toLowerCase()}.core`);
 }
 
 const preparedSourceKeys = new BoundedLruCache<string, string>(512);

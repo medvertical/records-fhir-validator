@@ -759,16 +759,160 @@ export function shouldSuppressNonRequiredBindingForOwnFixedPattern(
   return elementMatchesOwnPattern(elementDef, value);
 }
 
-function isBindingMembershipViolation(issue: ValidationIssue): boolean {
+export function isBindingMembershipViolation(issue: ValidationIssue): boolean {
   return issue.code === 'terminology-binding-required' ||
     issue.code === 'terminology-binding-required-code' ||
     issue.code === 'terminology-binding-extensible' ||
     issue.code === 'terminology-binding-extensible-code' ||
+    issue.code === 'terminology-binding-extensible-no-code' ||
     issue.code === 'terminology-binding-preferred' ||
     issue.code === 'terminology-binding-preferred-code';
 }
 
-function hasBindingMembershipViolation(issues: ValidationIssue[]): boolean {
+export function isWeakerPrimaryBindingViolation(issue: ValidationIssue): boolean {
+  return issue.code === 'terminology-binding-extensible' ||
+    issue.code === 'terminology-binding-extensible-code' ||
+    issue.code === 'terminology-binding-extensible-no-code' ||
+    issue.code === 'terminology-binding-preferred' ||
+    issue.code === 'terminology-binding-preferred-code';
+}
+
+export function usageValueMatchesCandidate(
+  requiredUsage: Record<string, unknown>,
+  candidate: unknown,
+  candidateIsUsageContext: boolean,
+): boolean {
+  const candRec = asRecord(candidate);
+  const reqCc = asRecord(requiredUsage.valueCodeableConcept);
+  if (reqCc) {
+    const reqValues = extractConceptCodings(reqCc);
+    if (reqValues.length === 0) return true;
+    const actualValues = candidateIsUsageContext && candRec
+      ? extractConceptCodings(candRec.valueCodeableConcept)
+      : extractActualCodings(candidate);
+    return reqValues.some(rv => actualValues.some(av =>
+      av.code.toLowerCase() === rv.code.toLowerCase()
+      && (!rv.system || !av.system || av.system === rv.system),
+    ));
+  }
+  const reqQty = asRecord(requiredUsage.valueQuantity);
+  if (reqQty) {
+    return quantityMatchesRequired(reqQty, candidateIsUsageContext && candRec ? candRec.valueQuantity : candidate);
+  }
+  const reqRange = asRecord(requiredUsage.valueRange);
+  if (reqRange) {
+    const actualVal = candidateIsUsageContext && candRec ? (candRec.valueQuantity ?? candRec.valueRange) : candidate;
+    return rangeMatchesRequired(reqRange, actualVal);
+  }
+  const reqRefObj = asRecord(requiredUsage.valueReference);
+  if (reqRefObj) {
+    const reqRef = typeof reqRefObj.reference === 'string' ? reqRefObj.reference : undefined;
+    if (!reqRef) return true;
+    const actualRefObj = candidateIsUsageContext && candRec ? candRec.valueReference : candidate;
+    const actualRef = typeof actualRefObj === 'string'
+      ? actualRefObj
+      : typeof asRecord(actualRefObj)?.reference === 'string'
+        ? (asRecord(actualRefObj)!.reference as string)
+        : undefined;
+    return actualRef === reqRef;
+  }
+  return true;
+}
+
+function quantityMatchesRequired(reqQty: Record<string, unknown>, actual: unknown): boolean {
+  const act = asRecord(actual);
+  if (!act || typeof reqQty.value !== 'number' || typeof act.value !== 'number' || act.value !== reqQty.value) return false;
+  const reqUnit = typeof reqQty.code === 'string' ? reqQty.code : typeof reqQty.unit === 'string' ? reqQty.unit : undefined;
+  const actUnit = typeof act.code === 'string' ? act.code : typeof act.unit === 'string' ? act.unit : undefined;
+  return !reqUnit || !actUnit || reqUnit === actUnit;
+}
+
+function rangeMatchesRequired(reqRange: Record<string, unknown>, actual: unknown): boolean {
+  const act = asRecord(actual);
+  if (!act) return false;
+  const low = asRecord(reqRange.low);
+  const high = asRecord(reqRange.high);
+  const lowVal = typeof low?.value === 'number' ? low.value : undefined;
+  const highVal = typeof high?.value === 'number' ? high.value : undefined;
+  const reqUnit = (low && (typeof low.code === 'string' ? low.code : typeof low.unit === 'string' ? low.unit : undefined))
+    ?? (high && (typeof high.code === 'string' ? high.code : typeof high.unit === 'string' ? high.unit : undefined));
+  if (typeof act.value === 'number') {
+    const actUnit = typeof act.code === 'string' ? act.code : typeof act.unit === 'string' ? act.unit : undefined;
+    if (reqUnit && actUnit && reqUnit !== actUnit) return false;
+    return (lowVal === undefined || act.value >= lowVal) && (highVal === undefined || act.value <= highVal);
+  }
+  const actLowObj = asRecord(act.low);
+  const actHighObj = asRecord(act.high);
+  if (actLowObj || actHighObj) {
+    const actLow = typeof actLowObj?.value === 'number' ? actLowObj.value : -Infinity;
+    const actHigh = typeof actHighObj?.value === 'number' ? actHighObj.value : Infinity;
+    return (lowVal === undefined || actLow >= lowVal) && (highVal === undefined || actHigh <= highVal);
+  }
+  return false;
+}
+
+export function resourceElementMatchesUsage(
+  resource: unknown,
+  elementPath: string,
+  requiredUsage: Record<string, unknown>,
+): boolean {
+  const res = asRecord(resource);
+  if (!res || typeof res.resourceType !== 'string') return false;
+  const segments = elementPath.split('.');
+  if (segments.length < 2 || segments[0] !== res.resourceType) return false;
+  let current: unknown[] = [res];
+  for (let i = 1; i < segments.length; i++) {
+    const seg = segments[i];
+    const isChoice = seg.endsWith('[x]');
+    const choiceBase = isChoice ? seg.slice(0, -3) : '';
+    const next: unknown[] = [];
+    for (const item of current) {
+      const rec = asRecord(item);
+      if (!rec) continue;
+      if (isChoice) {
+        for (const [key, val] of Object.entries(rec)) {
+          if (!isConcreteChoiceProperty(key, choiceBase)) continue;
+          if (Array.isArray(val)) next.push(...val);
+          else if (val !== undefined && val !== null) next.push(val);
+        }
+      } else if (Object.hasOwn(rec, seg)) {
+        const val = rec[seg];
+        if (Array.isArray(val)) next.push(...val);
+        else if (val !== undefined && val !== null) next.push(val);
+      }
+    }
+    current = next;
+    if (current.length === 0) return false;
+  }
+  return current.some(item => usageValueMatchesCandidate(requiredUsage, item, false));
+}
+
+export function extractActualCodings(item: unknown): Array<{ system?: string; code: string }> {
+  if (typeof item === 'string') return item.length > 0 ? [{ code: item }] : [];
+  if (typeof item === 'boolean') return [{ code: String(item) }];
+  const rec = asRecord(item);
+  if (rec && typeof rec.code === 'string' && !('value' in rec)) {
+    return rec.code.length > 0
+      ? [{ ...(typeof rec.system === 'string' ? { system: rec.system } : {}), code: rec.code }]
+      : [];
+  }
+  return extractConceptCodings(item);
+}
+
+function extractConceptCodings(value: unknown): Array<{ system?: string; code: string }> {
+  const rec = asRecord(value);
+  if (!rec || !Array.isArray(rec.coding)) return [];
+  const out: Array<{ system?: string; code: string }> = [];
+  for (const raw of rec.coding) {
+    const c = asRecord(raw);
+    if (c && typeof c.code === 'string' && c.code.length > 0) {
+      out.push({ ...(typeof c.system === 'string' ? { system: c.system } : {}), code: c.code });
+    }
+  }
+  return out;
+}
+
+export function hasBindingMembershipViolation(issues: ValidationIssue[]): boolean {
   return issues.some(isBindingMembershipViolation);
 }
 

@@ -237,19 +237,37 @@ function createClosedBundleReferenceIssues(context: ReferenceContext): Validatio
         }
     }
 
-    const detail = buildTypeIdMismatchDetail(context);
+    const isUnversionedRelative = isRelativeReference(context.ref) && !context.ref.includes('/_history/');
+    if (context.resolved.multipleMatches && isUnversionedRelative) {
+        issues.push(createValidationIssue({
+            code: 'forbidden',
+            path: issuePath,
+            resourceType: 'Bundle',
+            customMessage: `Multiple matches in bundle for reference ${context.ref}`,
+            severityOverride: 'error',
+            details: buildReferenceMismatchDetails(context),
+        }));
+    }
 
-    issues.push(createValidationIssue({
-        code: 'bundle-cross-entry-reference-missing',
-        path: issuePath,
-        resourceType: 'Bundle',
-        customMessage: context.resolved.multipleMatches
-            ? `Found ${context.resolved.matchCount} matches for '${context.ref}' in the bundle`
-            : `Can't find '${context.ref}' in the bundle ` +
-                `(${getResourceLabel(context.resource)}[${context.entryIndex}]).${detail}`,
-        severityOverride: closedBundleReferenceSeverity(context),
-        details: buildReferenceMismatchDetails(context),
-    }));
+    if (
+        !context.resolved.multipleMatches
+        || !isUnversionedRelative
+        || (context.isClosedBundle && mustResolveInClosedBundle(context))
+    ) {
+        const detail = buildTypeIdMismatchDetail(context);
+
+        issues.push(createValidationIssue({
+            code: 'bundle-cross-entry-reference-missing',
+            path: issuePath,
+            resourceType: 'Bundle',
+            customMessage: context.resolved.multipleMatches
+                ? `Found ${context.resolved.matchCount} matches for '${context.ref}' in the bundle`
+                : `Can't find '${context.ref}' in the bundle ` +
+                    `(${getResourceLabel(context.resource)}[${context.entryIndex}]).${detail}`,
+            severityOverride: closedBundleReferenceSeverity(context),
+            details: buildReferenceMismatchDetails(context),
+        }));
+    }
 
     return issues;
 }

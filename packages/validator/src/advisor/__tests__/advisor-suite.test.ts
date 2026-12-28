@@ -1,5 +1,5 @@
 import { logger } from '../../logger';
-import { applyAdvisorRules, convertGematikRules, resetAdvisorRuleDiagnostics, type AdvisorRule } from '../advisor-rules';
+import { applyAdvisorRules, CANONICAL_URL_SANITY_RULES, convertGematikRules, normalizeCanonicalUrl, resetAdvisorRuleDiagnostics, type AdvisorRule } from '../advisor-rules';
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -370,6 +370,112 @@ describe("advisor-rules", () => {
       expect(result.suppressedCount).toBe(2);
       expect(result.resultIssues).toHaveLength(1);
       expect(result.resultIssues[0].path).toBe('Patient.name[0].family');
+    });
+  });
+
+  describe('CANONICAL_URL_SANITY_RULES and normalizeCanonicalUrl (#30)', () => {
+    it('flags https:// protocols, ValueSet URLs in Coding.system, and embedded |version suffixes', () => {
+      const result = applyAdvisorRules([
+        issue({ message: 'Unknown code system https://snomed.info/sct' }),
+        issue({ message: 'Unknown code system https://terminology.hl7.org/CodeSystem/observation-category' }),
+        issue({ message: 'Unknown code system https://hl7.org/fhir/administrative-gender' }),
+        issue({ message: 'Unknown code system https://unitsofmeasure.org' }),
+        issue({ message: 'Unknown code system http://hl7.org/fhir/ValueSet/observation-category' }),
+        issue({ message: 'Unknown code system http://loinc.org|2.83' }),
+      ], CANONICAL_URL_SANITY_RULES);
+
+      expect(result.resultIssues.map(item => item.message)).toEqual([
+        'Wrong protocol: https://snomed.info/sct should be http://snomed.info/sct (SNOMED CT uses http)',
+        'Wrong protocol: HL7 Terminology canonical URIs use http://terminology.hl7.org/ rather than https://',
+        'Wrong protocol: HL7 FHIR canonical URIs use http://hl7.org/fhir/ rather than https://',
+        'Wrong protocol: https://unitsofmeasure.org should be http://unitsofmeasure.org (UCUM uses http)',
+        'ValueSet canonical URL used as Coding.system — replace it with the underlying CodeSystem URI (for example http://terminology.hl7.org/CodeSystem/...)',
+        'CodeSystem URI in Coding.system contains an embedded "|version" suffix — place the version in Coding.version instead',
+      ]);
+    });
+
+    it('does not rewrite legitimate ValueSet binding messages or versioned profile canonicals', () => {
+      const bindingMessage = 'Code is not in ValueSet http://hl7.org/fhir/ValueSet/observation-category';
+      const profileMessage = 'Unable to resolve profile http://hl7.org/fhir/us/core/StructureDefinition/us-core-patient|6.1.0';
+      const result = applyAdvisorRules([
+        issue({ message: bindingMessage }),
+        issue({ message: profileMessage }),
+      ], CANONICAL_URL_SANITY_RULES);
+
+      expect(result.overriddenCount).toBe(0);
+      expect(result.resultIssues.map(item => item.message)).toEqual([bindingMessage, profileMessage]);
+    });
+
+    it('normalizes https:// SNOMED CT and HL7 canonical URIs to http://', () => {
+      expect(normalizeCanonicalUrl('https://snomed.info/sct')).toMatchObject({
+        normalized: 'http://snomed.info/sct',
+        wasNormalized: true,
+      });
+      expect(normalizeCanonicalUrl('https://terminology.hl7.org/CodeSystem/observation-category')).toMatchObject({
+        normalized: 'http://terminology.hl7.org/CodeSystem/observation-category',
+        wasNormalized: true,
+      });
+      expect(normalizeCanonicalUrl('https://hl7.org/fhir/administrative-gender')).toMatchObject({
+        normalized: 'http://hl7.org/fhir/administrative-gender',
+        wasNormalized: true,
+      });
+      expect(normalizeCanonicalUrl('http://hl7.org/fhir/us/core/StructureDefinition/us-core-patient|6.1.0')).toEqual({
+        normalized: 'http://hl7.org/fhir/us/core/StructureDefinition/us-core-patient|6.1.0',
+        wasNormalized: false,
+      });
+    });
+
+    it('flags and normalizes DACH (DE, CH, AT) protocol mismatches and trailing slashes without altering ig.fhir.de', () => {
+      const dachResult = applyAdvisorRules([
+        issue({ message: 'Unknown code system https://fhir.de/CodeSystem/bfarm/icd-10-gm' }),
+        issue({ message: 'Unknown profile http://fhir.kbv.de/StructureDefinition/KBV_PR_ERP_Bundle' }),
+        issue({ message: 'Unknown profile http://gematik.de/fhir/isik/StructureDefinition/ISiKPatient' }),
+        issue({ message: 'Unknown profile https://fhir.ch/ig/ch-core/StructureDefinition/ch-core-patient' }),
+        issue({ message: 'Unknown code system http://termgit.elga.gv.at/CodeSystem/hl7-at-medikationartanwendung' }),
+        issue({ message: 'Unresolved profile https://ig.fhir.de/igs/medication/StructureDefinition/DosageDgMP' }),
+      ], CANONICAL_URL_SANITY_RULES);
+
+      expect(dachResult.resultIssues.map(item => item.message)).toEqual([
+        'Wrong protocol: HL7 Germany fhir.de canonical URIs use http://fhir.de/ rather than https://',
+        'Wrong protocol: KBV canonical URIs use https://fhir.kbv.de/ rather than http://',
+        'Wrong protocol: gematik canonical URIs use https://gematik.de/fhir/ rather than http://',
+        'Wrong protocol: HL7 Switzerland canonical URIs use http://fhir.ch/ig/ rather than https://',
+        'Wrong protocol: Austrian ELGA TerminoloGit canonical URIs use https://termgit.elga.gv.at/ rather than http://',
+        'Unresolved profile https://ig.fhir.de/igs/medication/StructureDefinition/DosageDgMP',
+      ]);
+
+      expect(normalizeCanonicalUrl('https://fhir.de/CodeSystem/bfarm/icd-10-gm/')).toMatchObject({
+        normalized: 'http://fhir.de/CodeSystem/bfarm/icd-10-gm',
+        wasNormalized: true,
+      });
+      expect(normalizeCanonicalUrl('http://fhir.de/CodeSystem/ifa/pzn/')).toMatchObject({
+        normalized: 'http://fhir.de/CodeSystem/ifa/pzn',
+        wasNormalized: true,
+      });
+      expect(normalizeCanonicalUrl('http://fhir.de/sid/gkv/kvid-10/')).toMatchObject({
+        normalized: 'http://fhir.de/sid/gkv/kvid-10',
+        wasNormalized: true,
+      });
+      expect(normalizeCanonicalUrl('http://fhir.kbv.de/StructureDefinition/KBV_PR_ERP_Bundle/')).toMatchObject({
+        normalized: 'https://fhir.kbv.de/StructureDefinition/KBV_PR_ERP_Bundle',
+        wasNormalized: true,
+      });
+      expect(normalizeCanonicalUrl('http://gematik.de/fhir/isik/StructureDefinition/ISiKPatient/')).toMatchObject({
+        normalized: 'https://gematik.de/fhir/isik/StructureDefinition/ISiKPatient',
+        wasNormalized: true,
+      });
+      expect(normalizeCanonicalUrl('https://fhir.ch/ig/ch-core/StructureDefinition/ch-core-patient/')).toMatchObject({
+        normalized: 'http://fhir.ch/ig/ch-core/StructureDefinition/ch-core-patient',
+        wasNormalized: true,
+      });
+      expect(normalizeCanonicalUrl('http://termgit.elga.gv.at/CodeSystem/hl7-at-medikationartanwendung/')).toMatchObject({
+        normalized: 'https://termgit.elga.gv.at/CodeSystem/hl7-at-medikationartanwendung',
+        wasNormalized: true,
+      });
+      expect(normalizeCanonicalUrl('http://ig.fhir.de/igs/medication/StructureDefinition/DosageDgMP')).toEqual({
+        normalized: 'http://ig.fhir.de/igs/medication/StructureDefinition/DosageDgMP',
+        wasNormalized: false,
+      });
     });
   });
 });

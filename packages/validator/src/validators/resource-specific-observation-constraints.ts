@@ -26,16 +26,18 @@ export function validateObservationConstraints(resource: unknown): ValidationIss
     logger.debug('[ResourceConstraints] Validating Observation constraints');
 
     if (Array.isArray(observation.referenceRange)) {
-        for (let i = 0; i < observation.referenceRange.length; i++) {
-            const range = asRecord(observation.referenceRange[i]);
-            if (range && !range.low && !range.high && !range.text) {
-                issues.push(createValidationIssue({
-                    code: 'obs-3-violation',
-                    path: `Observation.referenceRange[${i}]`,
-                    resourceType: 'Observation',
-                    customMessage: 'obs-3: Must have at least a low or a high or text',
-                    severityOverride: 'error',
-                }));
+        validateReferenceRanges(observation.referenceRange, 'Observation.referenceRange', issues);
+    }
+
+    if (Array.isArray(observation.component)) {
+        for (let i = 0; i < observation.component.length; i++) {
+            const component = asRecord(observation.component[i]);
+            if (component && Array.isArray(component.referenceRange)) {
+                validateReferenceRanges(
+                    component.referenceRange,
+                    `Observation.component[${i}].referenceRange`,
+                    issues,
+                );
             }
         }
     }
@@ -88,6 +90,25 @@ export function validateObservationConstraints(resource: unknown): ValidationIss
     }
 
     return issues;
+}
+
+function validateReferenceRanges(
+    ranges: unknown[],
+    pathPrefix: string,
+    issues: ValidationIssue[],
+): void {
+    for (let i = 0; i < ranges.length; i++) {
+        const range = asRecord(ranges[i]);
+        if (range && !range.low && !range.high && !range.text && !range._text) {
+            issues.push(createValidationIssue({
+                code: 'obs-3-violation',
+                path: `${pathPrefix}[${i}]`,
+                resourceType: 'Observation',
+                customMessage: 'obs-3: Must have at least a low or a high or text',
+                severityOverride: 'error',
+            }));
+        }
+    }
 }
 
 function observationHasValue(resource: unknown): boolean {

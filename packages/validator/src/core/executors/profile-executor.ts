@@ -1,24 +1,35 @@
 import type { ValidationIssue, EngineValidationSettings as ValidationSettings } from '@records-fhir/validation-types';
+import { BoundedLruCache } from '../../cache/bounded-lru-cache.js';
 import { ProfileSlicingValidation } from './profile-slicing-validation.js';
 import { validateImplementationGuideDependsOn, type SupportingResourceRegistry } from '../implementation-guide-conformance.js';
 import { observeLiveConformanceInput } from '../profile-conformance-reuse.js';
-import { profileForConcreteResource, resourceTypeOf, type FhirClientLike } from '../profile-loader-utils.js';
+import { isFhirResource, profileForConcreteResource, resourceTypeOf, type FhirClientLike } from '../profile-loader-utils.js';
+import { profileDefinitionSourceKey, ProfileReferenceUnavailableError, profileReferenceUnavailableIssue, type ProfileReferenceSource } from '../profile-reference-package-inventory.js';
 import { profileVersionAliasIssue } from '../sd-loader-runtime.js';
+import { getOrCreateSharedSnapshotGenerator, SnapshotGenerator } from '../snapshot-generator.js';
 import type { StructureDefinitionLoader } from '../structure-definition-loader.js';
-import { profileCanonicalAliasIssue, type Constraint, type StructureDefinition } from '../structure-definition-types.js';
+import { profileCanonicalAliasIssue, type Constraint, type ElementDefinition, type StructureDefinition } from '../structure-definition-types.js';
 import { createValidationErrorIssue } from '../validation-utils.js';
 import type { ProfileSupplement } from '../validator-engine-config.js';
+import { resolveEffectiveMustSupportSettings, resolveEffectiveObligationSettings } from '../validator-runtime-settings.js';
+import { copyNumberSources } from '../../input/fhir-xml-node-converter.js';
+import { createValidationIssue } from '../../issues/index.js';
 import { logger } from '../../logger.js';
+import { copyProfilePackageProvenance } from '../../package/canonical-pin-context.js';
 import { ReferenceValidator } from '../../reference/index.js';
 import type { ReferenceResourceFetcher } from '../../reference/reference-resource-fetcher.js';
 import { createSafeValidationFailureMessage, profileCanonicalMetadata } from '../../utils/sensitive-logging-metadata.js';
 import type { ConstraintValidator } from '../../validators/constraint-validator.js';
 import { containedResourceValidator } from '../../validators/contained-resource-validator.js';
+import { buildDatatypeSkipConstraints, candidatesRequireDeepEvaluation, cloneCheckedUnsliced, collectUnshadowedDatatypeSlicingPaths, formatProfileLabel, hasComplexDatatypeProfileDeclaration, hasUncheckedDatatypeConstraints, isEmbeddedResourceElementPath, isRecord, MAX_DATATYPE_PROFILE_DEPTH, rebaseDatatypeProfileIssue, resolveDatatypeOccurrences, selectCandidateDatatypeProfiles, stripVersion, validateDatatypeSubElementConstraints, type CrpFhirVersion, type DatatypeCandidateRef, type JsonRecord } from '../../validators/content-reference-profile-validator.js';
 import { deepProfileValidator } from '../../validators/deep-profile-validator.js';
 import type { ExtensionValidator } from '../../validators/extension-validator.js';
 import { precomputeProfileConformance, type ProfileConformanceCheck, type ProfileConformanceLookup } from '../../validators/fhirpath-as-operator-rewrite.js';
+import { focusResourceOf } from '../../validators/fhirpath-expression-fixer.js';
 import type { FHIRPathTerminologyResolver } from '../../validators/fhirpath-functions.js';
 import type { ProfileDatePolicyValidator } from '../../validators/fhirpath-sandbox.js';
+import { evaluateMustSupportReadiness, type MustSupportSeverity } from '../../validators/must-support-validator.js';
+import { evaluateInstanceObligationsWithInheritance, type ObligationSeverity } from '../../validators/obligation-instance-validator.js';
 import { resourceSpecificConstraintsValidator } from '../../validators/resource-specific-constraints-validator.js';
 import { SDFHIRPathExecutor } from '../../validators/sd-fhirpath-executor.js';
 import { findInlinedResourceConstraints } from '../../validators/slicing-content-rules.js';
@@ -61,7 +72,19 @@ export interface ProfileValidationContext {
   sdFHIRPathExecutor?: SDFHIRPathExecutor;
   terminologyResolver?: FHIRPathTerminologyResolver;
   profileConformance?: ProfileConformanceCheck;
+  /** Opt-in FHIR Actor Obligation target (`'producer' | 'consumer' | 'all'`, `ActorDefinition` canonical URL, or short name). */
+  obligationActor?: string;
+  /** Opt-in severity override for actor obligation findings (`'error' | 'warning' | 'info'`). */
+  obligationSeverity?: ObligationSeverity;
+  /** Opt-in US Core MustSupport & USCDI Choice-Group Readiness validation. Default `false` disables evaluation. */
+  mustSupport?: boolean;
+  /** Opt-in severity override for MustSupport readiness findings (`'info' | 'warning' | 'error'`). */
+  mustSupportSeverity?: MustSupportSeverity;
 }
+
+export type DatatypeProfileLoader =
+  Pick<StructureDefinitionLoader, 'loadReferencedProfile'>
+  & Partial<StructureDefinitionLoader>;
 
 // ============================================================================
 // Profile Executor
@@ -78,7 +101,7 @@ export class ProfileExecutor {
     slicingValidator: SlicingValidator,
     constraintValidator: ConstraintValidator,
     private readonly datePolicy?: ProfileDatePolicyValidator,
-    private readonly profileLoader?: Pick<StructureDefinitionLoader, 'loadReferencedProfile'>,
+    private readonly profileLoader?: DatatypeProfileLoader,
     private readonly supplements: readonly ProfileSupplement[] = [],
     private readonly supportingResources?: SupportingResourceRegistry,
     defaultSDFHIRPathExecutor?: SDFHIRPathExecutor,
@@ -187,9 +210,50 @@ export class ProfileExecutor {
         structureDef,
         profileUrl,
       }));
+      if (structureDef.snapshot?.element && this.profileLoader) {
+        issues.push(...await this.validateComplexDatatypeProfiles(
+          effectiveContext,
+          structureDef,
+          conformanceCheck,
+          mustSupportSeverity,
+        ));
+      }
       if (!structureDef.snapshot?.element) {
         finishPhase('snapshotFHIRPath');
         issues.push(...await this.runSnapshotFHIRPathConstraints(effectiveContext, undefined, undefined));
+      }
+      const obligationSettings = resolveEffectiveObligationSettings(
+        { obligationActor: context.obligationActor, obligationSeverity: context.obligationSeverity },
+        this.profileLoader,
+      );
+      if (obligationSettings.obligationActor && isRecord(resource)) {
+        finishPhase('obligations');
+        const evaluation = await evaluateInstanceObligationsWithInheritance({
+          resource,
+          structureDef,
+          profileUrl,
+          actor: obligationSettings.obligationActor,
+          severity: obligationSettings.obligationSeverity,
+          profileLoader: this.profileLoader,
+          fhirVersion,
+        });
+        obligationSettings.onObligationSummary?.(evaluation.summary);
+        issues.push(...evaluation.issues);
+      }
+      const mustSupportSettings = resolveEffectiveMustSupportSettings(
+        { mustSupport: context.mustSupport, mustSupportSeverity: context.mustSupportSeverity },
+        this.profileLoader,
+      );
+      if (mustSupportSettings.mustSupport === true && isRecord(resource)) {
+        finishPhase('mustSupport');
+        const evaluation = evaluateMustSupportReadiness({
+          resource,
+          structureDef,
+          profileUrl,
+          severity: mustSupportSettings.mustSupportSeverity,
+        });
+        mustSupportSettings.onMustSupportSummary?.(evaluation.summary);
+        issues.push(...evaluation.issues);
       }
       finishPhase('completed');
 
@@ -272,6 +336,493 @@ export class ProfileExecutor {
       evaluatedConstraints,
     });
   }
+
+  private validateComplexDatatypeProfiles(
+    context: ProfileValidationContext,
+    structureDef: StructureDefinition,
+    conformanceCheck: ProfileConformanceCheck | undefined,
+    mustSupportSeverity: 'warning' | 'information',
+  ): Promise<ValidationIssue[]> {
+    const executor = context.sdFHIRPathExecutor ?? this.ownSDFHIRPathExecutor;
+    const bundle = context.enclosingBundle
+      ?? (context.resourceType === 'Bundle'
+        ? (context.resource as Record<string, unknown>)
+        : undefined);
+    return validateNestedDatatypeProfiles({
+      resource: context.resource,
+      resourceType: context.resourceType,
+      structureDef,
+      fhirVersion: context.fhirVersion,
+      profileLoader: this.profileLoader!,
+      validateSlicing: (projectedNode, datatypeSd, elementPaths) =>
+        this.profileSlicingValidation.validate({
+          extensionIssues: [],
+          resource: projectedNode,
+          structureDef: datatypeSd,
+          getValueAtPath: context.getValueAtPath,
+          referenceResolver: context.referenceResolver,
+          fhirVersion: context.fhirVersion,
+          profileConformance: conformanceCheck,
+          elementPaths,
+          mustSupportSeverity,
+        }),
+      validateConstraints: async ({
+        projectedNode,
+        datatypeRoot,
+        datatypeSd,
+        rootResource,
+        focusResource,
+        skipConstraints,
+      }) => {
+        const dtElements = datatypeSd.snapshot?.element ?? [];
+        const dtProfileConformance = conformanceCheck
+          ? await precomputeProfileConformance(dtElements, projectedNode, conformanceCheck, { strictUnknown: true })
+          : undefined;
+        const evaluated = new Set<Constraint>(skipConstraints);
+        const fpIssues = await executor.execute({
+          resource: projectedNode,
+          resourceType: datatypeRoot,
+          structureDef: datatypeSd,
+          rootResource,
+          focusResource,
+          bundle,
+          fhirVersion: context.fhirVersion,
+          terminologyResolver: context.terminologyResolver,
+          profileConformance: dtProfileConformance,
+          referenceResolver: context.referenceResolver,
+          evaluatedConstraints: evaluated,
+          skipConstraints,
+        });
+        const hasSlicedConstraints = dtElements.some(el =>
+          (el.sliceName || el.id?.includes(':'))
+          && el.constraint?.some(c => Boolean(c.expression) && !evaluated.has(c)));
+        if (!hasSlicedConstraints) return fpIssues;
+        const sliceConstraintIssues = await this.constraintValidator.validate(
+          projectedNode,
+          dtElements,
+          datatypeSd.url,
+          {
+            strictMode: context.strictMode,
+            fhirVersion: context.fhirVersion,
+            bundle: context.enclosingBundle,
+            profileConformance: dtProfileConformance,
+            referenceResolver: context.referenceResolver,
+            rootResource: isFhirResource(rootResource) ? rootResource : undefined,
+            focusResource: isFhirResource(focusResource) ? focusResource : undefined,
+            skipConstraints: evaluated,
+          },
+        );
+        return [...fpIssues, ...sliceConstraintIssues];
+      },
+    });
+  }
+}
+
+interface DatatypeProfileValidationInput {
+  resource: unknown;
+  resourceType: string;
+  structureDef: StructureDefinition;
+  fhirVersion: CrpFhirVersion;
+  profileLoader: DatatypeProfileLoader;
+  validateSlicing: (
+    projectedNode: JsonRecord,
+    datatypeSd: StructureDefinition,
+    elementPaths: ReadonlySet<string>,
+  ) => Promise<ValidationIssue[]>;
+  validateConstraints: (params: {
+    projectedNode: JsonRecord;
+    datatypeRoot: string;
+    datatypeSd: StructureDefinition;
+    rootResource: unknown;
+    focusResource: unknown;
+    skipConstraints: ReadonlySet<Constraint>;
+  }) => Promise<ValidationIssue[]>;
+}
+
+type DatatypeProfileCache = BoundedLruCache<string, Promise<StructureDefinition | null>>;
+
+const loaderDatatypeProfileCaches = new WeakMap<DatatypeProfileLoader, DatatypeProfileCache>();
+const loaderAdapterSnapshotGenerators = new WeakMap<DatatypeProfileLoader, SnapshotGenerator>();
+const materializedDatatypeSnapshots = new WeakMap<StructureDefinition, Promise<StructureDefinition | null>>();
+
+interface DatatypeTraversalState {
+  input: DatatypeProfileValidationInput;
+  profileCache: DatatypeProfileCache;
+  snapshotGenerator: SnapshotGenerator;
+}
+
+function getLoaderDatatypeProfileCache(loader: DatatypeProfileLoader): DatatypeProfileCache {
+  let cache = loaderDatatypeProfileCaches.get(loader);
+  if (!cache) {
+    cache = new BoundedLruCache(512);
+    loaderDatatypeProfileCaches.set(loader, cache);
+  }
+  return cache;
+}
+
+async function validateNestedDatatypeProfiles(
+  input: DatatypeProfileValidationInput,
+): Promise<ValidationIssue[]> {
+  if (!isRecord(input.resource) || !input.structureDef.snapshot?.element?.length) return [];
+
+  const sdRoot = input.structureDef.snapshot.element[0]?.path ?? input.structureDef.type ?? input.resourceType;
+  const checkedUnsliced = new Map<string, ElementDefinition[]>();
+  const checkedSliced = new Set<string>();
+  for (const el of input.structureDef.snapshot.element) {
+    if (!el.path) continue;
+    if (el.sliceName) {
+      checkedSliced.add(el.path);
+      continue;
+    }
+    if (el.id?.includes(':')) continue;
+    const list = checkedUnsliced.get(el.path) ?? [];
+    list.push(el);
+    checkedUnsliced.set(el.path, list);
+  }
+
+  const state: DatatypeTraversalState = {
+    input,
+    profileCache: getLoaderDatatypeProfileCache(input.profileLoader),
+    snapshotGenerator: resolveDatatypeSnapshotGenerator(input.profileLoader),
+  };
+
+  return traverseComplexDatatypeElements({
+    state,
+    containerNode: input.resource,
+    currentSd: input.structureDef,
+    sdRoot,
+    instanceBasePath: input.resourceType,
+    normalizedBasePath: input.resourceType,
+    depth: 0,
+    visited: new Set<string>(),
+    checkedUnsliced,
+    checkedSliced,
+  });
+}
+
+function resolveDatatypeSnapshotGenerator(loader: DatatypeProfileLoader): SnapshotGenerator {
+  if (typeof loader.loadProfile === 'function') {
+    return getOrCreateSharedSnapshotGenerator(loader as StructureDefinitionLoader);
+  }
+  let cached = loaderAdapterSnapshotGenerators.get(loader);
+  if (!cached) {
+    const adapter = {
+      loadProfile: (url: string, version: CrpFhirVersion) => loader.loadReferencedProfile(url, undefined, version),
+      loadReferencedProfile: (url: string, source: ProfileReferenceSource | undefined, version: CrpFhirVersion) =>
+        loader.loadReferencedProfile(url, source, version),
+    } as unknown as StructureDefinitionLoader;
+    cached = new SnapshotGenerator(adapter, 128);
+    loaderAdapterSnapshotGenerators.set(loader, cached);
+  }
+  return cached;
+}
+
+async function loadPinnedComplexDatatypeProfile(
+  state: DatatypeTraversalState,
+  canonical: string,
+  source: ProfileReferenceSource,
+  fhirVersion: CrpFhirVersion,
+): Promise<StructureDefinition | null> {
+  const sourceKey = profileDefinitionSourceKey(source as StructureDefinition)
+    ?? `${source.url ?? ''}|${source.version ?? ''}`;
+  const cacheKey = `${fhirVersion}|${sourceKey}|${canonical}`;
+  let pending = state.profileCache.get(cacheKey);
+  if (!pending) {
+    pending = (async () => {
+      const loaded = await state.input.profileLoader.loadReferencedProfile(canonical, source, fhirVersion);
+      if (!loaded || loaded.kind !== 'complex-type' || loaded.type === 'Extension') return null;
+      if (loaded.snapshot?.element?.length) return loaded;
+      if (!loaded.differential?.element?.length && !loaded.baseDefinition) return null;
+      let materializedPending = materializedDatatypeSnapshots.get(loaded);
+      if (!materializedPending) {
+        materializedPending = (async () => {
+          const elements = await state.snapshotGenerator.generateSnapshot(loaded, { fhirVersion });
+          if (!elements.length) return null;
+          const materialized: StructureDefinition = { ...loaded, snapshot: { element: elements } };
+          copyProfilePackageProvenance(loaded, materialized);
+          return materialized;
+        })().catch((err: unknown) => {
+          materializedDatatypeSnapshots.delete(loaded);
+          throw err;
+        });
+        materializedDatatypeSnapshots.set(loaded, materializedPending);
+      }
+      return materializedPending;
+    })().catch((err: unknown) => {
+      state.profileCache.delete(cacheKey);
+      throw err;
+    });
+    state.profileCache.set(cacheKey, pending);
+  }
+  return pending;
+}
+
+async function traverseComplexDatatypeElements(params: {
+  state: DatatypeTraversalState;
+  containerNode: JsonRecord;
+  currentSd: StructureDefinition;
+  sdRoot: string;
+  instanceBasePath: string;
+  normalizedBasePath: string;
+  depth: number;
+  visited: Set<string>;
+  checkedUnsliced: Map<string, ElementDefinition[]>;
+  checkedSliced: Set<string>;
+}): Promise<ValidationIssue[]> {
+  const {
+    state, containerNode, currentSd, sdRoot, instanceBasePath, normalizedBasePath,
+    depth, visited, checkedUnsliced, checkedSliced,
+  } = params;
+  if (depth >= MAX_DATATYPE_PROFILE_DEPTH) return [];
+  const issues: ValidationIssue[] = [];
+  const prefix = `${sdRoot}.`;
+
+  for (const el of currentSd.snapshot?.element ?? []) {
+    if (!el.path || el.path === sdRoot || !el.path.startsWith(prefix)) continue;
+    if (el.sliceName || el.id?.includes(':') || isEmbeddedResourceElementPath(el.path, sdRoot)) continue;
+    if (!hasComplexDatatypeProfileDeclaration(el.type)) continue;
+
+    const relDefPath = el.path.slice(prefix.length);
+    for (const occ of resolveDatatypeOccurrences(containerNode, relDefPath)) {
+      if (!isRecord(occ.value) || isFhirResource(occ.value)) continue;
+      const fullPath = `${instanceBasePath}.${occ.relPath}`;
+      const occNormalizedPath = `${normalizedBasePath}.${el.path.endsWith('[x]') ? relDefPath : occ.relPath.replace(/\[\d+\]/g, '')}`;
+      const selection = selectCandidateDatatypeProfiles(el, currentSd, occ.choiceSuffix);
+      if (selection.kind !== 'candidates') continue;
+
+      if (selection.candidates.length === 1) {
+        issues.push(...await validateSingleDatatypeCandidate({
+          state, candidate: selection.candidates[0], node: occ.value,
+          instancePath: fullPath, normalizedPath: occNormalizedPath,
+          depth: depth + 1, visited, checkedUnsliced, checkedSliced,
+          emitMissingProfile: depth >= 1,
+        }));
+      } else {
+        issues.push(...await validateMultiDatatypeCandidates({
+          state, parentSd: currentSd, candidates: selection.candidates,
+          singleTypeChoiceAtRoot: depth === 0 && selection.singleElementTypeChoice,
+          node: occ.value, instancePath: fullPath, normalizedPath: occNormalizedPath,
+          depth: depth + 1, visited, checkedUnsliced, checkedSliced,
+        }));
+      }
+    }
+  }
+  return issues;
+}
+
+async function validateSingleDatatypeCandidate(params: {
+  state: DatatypeTraversalState;
+  candidate: DatatypeCandidateRef;
+  node: JsonRecord;
+  instancePath: string;
+  normalizedPath: string;
+  depth: number;
+  visited: Set<string>;
+  checkedUnsliced: Map<string, ElementDefinition[]>;
+  checkedSliced: Set<string>;
+  emitMissingProfile: boolean;
+}): Promise<ValidationIssue[]> {
+  const {
+    state, candidate, node, instancePath, normalizedPath, depth,
+    visited, checkedUnsliced, checkedSliced, emitMissingProfile,
+  } = params;
+  if (depth > MAX_DATATYPE_PROFILE_DEPTH) return [];
+
+  let targetSd: StructureDefinition | null;
+  try {
+    targetSd = await loadPinnedComplexDatatypeProfile(state, candidate.url, candidate.source, state.input.fhirVersion);
+  } catch (error: unknown) {
+    if (error instanceof ProfileReferenceUnavailableError) return [profileReferenceUnavailableIssue(error, instancePath)];
+    targetSd = null;
+  }
+  if (!targetSd) {
+    if (emitMissingProfile && !candidate.url.startsWith('http://hl7.org/fhir/StructureDefinition/')) {
+      return [createValidationIssue({
+        code: 'profile-type-profile-not-found',
+        path: instancePath,
+        resourceType: state.input.resourceType,
+        customMessage: `Unknown profile ${candidate.url}`,
+        severityOverride: 'error',
+      })];
+    }
+    return [];
+  }
+
+  const visitKey = `${instancePath}|${stripVersion(targetSd.url || candidate.url)}`;
+  if (visited.has(visitKey)) return [];
+  visited.add(visitKey);
+
+  return evaluateLoadedDatatypeProfile({
+    state, targetSd, declaredUrl: candidate.url, node, instancePath, normalizedPath,
+    depth, visited, checkedUnsliced, checkedSliced,
+  });
+}
+
+async function validateMultiDatatypeCandidates(params: {
+  state: DatatypeTraversalState;
+  parentSd: StructureDefinition;
+  candidates: DatatypeCandidateRef[];
+  singleTypeChoiceAtRoot: boolean;
+  node: JsonRecord;
+  instancePath: string;
+  normalizedPath: string;
+  depth: number;
+  visited: Set<string>;
+  checkedUnsliced: Map<string, ElementDefinition[]>;
+  checkedSliced: Set<string>;
+}): Promise<ValidationIssue[]> {
+  const {
+    state, parentSd, candidates, singleTypeChoiceAtRoot, node,
+    instancePath, normalizedPath, depth, visited, checkedUnsliced, checkedSliced,
+  } = params;
+  if (depth > MAX_DATATYPE_PROFILE_DEPTH) return [];
+
+  const loadedCandidates: Array<{ ref: DatatypeCandidateRef; sd: StructureDefinition }> = [];
+  for (const ref of candidates) {
+    let sd: StructureDefinition | null;
+    try {
+      sd = await loadPinnedComplexDatatypeProfile(state, ref.url, ref.source, state.input.fhirVersion);
+    } catch (error: unknown) {
+      if (error instanceof ProfileReferenceUnavailableError) return [profileReferenceUnavailableIssue(error, instancePath)];
+      sd = null;
+    }
+    if (!sd?.snapshot?.element?.length) return [];
+    loadedCandidates.push({ ref, sd });
+  }
+
+  if (singleTypeChoiceAtRoot && !candidatesRequireDeepEvaluation(loadedCandidates.map(c => c.sd))) {
+    return [];
+  }
+
+  const passing: Array<{ ref: DatatypeCandidateRef; issues: ValidationIssue[]; branchVisited: Set<string> }> = [];
+  const failing: Array<{ ref: DatatypeCandidateRef; sd: StructureDefinition; errors: ValidationIssue[] }> = [];
+
+  for (const { ref, sd } of loadedCandidates) {
+    const visitKey = `${instancePath}|${stripVersion(sd.url || ref.url)}`;
+    if (visited.has(visitKey)) {
+      passing.push({ ref, issues: [], branchVisited: new Set(visited) });
+      continue;
+    }
+    const branchVisited = new Set(visited);
+    branchVisited.add(visitKey);
+    const branchIssues = await evaluateLoadedDatatypeProfile({
+      state, targetSd: sd, declaredUrl: ref.url, node, instancePath, normalizedPath,
+      depth, visited: branchVisited,
+      checkedUnsliced: cloneCheckedUnsliced(checkedUnsliced),
+      checkedSliced: new Set(checkedSliced),
+    });
+    const errors = branchIssues.filter(i => i.severity === 'error' || i.severity === 'fatal');
+    if (errors.length === 0) passing.push({ ref, issues: branchIssues, branchVisited });
+    else failing.push({ ref, sd, errors });
+  }
+
+  if (passing.length >= 1) {
+    for (const key of passing[0].branchVisited) visited.add(key);
+    if (passing.length === 1) return passing[0].issues;
+    if (!singleTypeChoiceAtRoot) {
+      return [createValidationIssue({
+        code: 'profile-type-profile-choice-multiple',
+        path: instancePath,
+        resourceType: state.input.resourceType,
+        profile: parentSd.url,
+        customMessage: `Found multiple matching profiles among ${loadedCandidates.length} choices: ${passing.map(p => p.ref.url).join(', ')}`,
+        details: { choices: candidates.map(c => c.url), matchedProfiles: passing.map(p => p.ref.url) },
+        severityOverride: 'warning',
+      })];
+    }
+    return [];
+  }
+
+  const uniqueUrls = candidates.map(c => c.url);
+  const summary = createValidationIssue({
+    code: 'profile-type-profile-choice-unmatched',
+    path: instancePath,
+    resourceType: state.input.resourceType,
+    profile: parentSd.url,
+    customMessage: `Unable to find a match for the specified profile among choices: ${uniqueUrls.join(', ')}`,
+    details: { choices: uniqueUrls },
+    severityOverride: 'error',
+  });
+  const annotatedErrors: ValidationIssue[] = [];
+  for (const attempt of failing) {
+    const label = formatProfileLabel(attempt.sd);
+    for (const err of attempt.errors) {
+      annotatedErrors.push({
+        ...err,
+        message: `${err.message} (validating against ${label})`,
+        details: { ...(isRecord(err.details) ? err.details : {}), alternativeProfile: attempt.ref.url },
+      });
+    }
+  }
+  return [summary, ...annotatedErrors];
+}
+
+async function evaluateLoadedDatatypeProfile(params: {
+  state: DatatypeTraversalState;
+  targetSd: StructureDefinition;
+  declaredUrl: string;
+  node: JsonRecord;
+  instancePath: string;
+  normalizedPath: string;
+  depth: number;
+  visited: Set<string>;
+  checkedUnsliced: Map<string, ElementDefinition[]>;
+  checkedSliced: Set<string>;
+}): Promise<ValidationIssue[]> {
+  const {
+    state, targetSd, declaredUrl, node, instancePath, normalizedPath,
+    depth, visited, checkedUnsliced, checkedSliced,
+  } = params;
+  const elements = targetSd.snapshot?.element ?? [];
+  const dtRoot = elements[0]?.path ?? targetSd.type;
+  if (!elements.length || !dtRoot) return [];
+
+  const profileUrl = targetSd.url || declaredUrl;
+  const rootResourceType = state.input.resourceType;
+  const branchUnsliced = cloneCheckedUnsliced(checkedUnsliced);
+  const branchSliced = new Set(checkedSliced);
+
+  const issues = validateDatatypeSubElementConstraints({
+    node, elements, dtRoot, targetSd, profileUrl, instancePath,
+    normalizedPath, rootResourceType, checkedUnsliced, branchUnsliced,
+  });
+
+  const projectedNode = copyNumberSources(node, { resourceType: dtRoot, ...node }) as JsonRecord;
+  const unshadowedSlicingPaths = collectUnshadowedDatatypeSlicingPaths(
+    elements, dtRoot, normalizedPath, checkedSliced, branchSliced,
+  );
+  if (unshadowedSlicingPaths.size > 0) {
+    for (const issue of await state.input.validateSlicing(projectedNode, targetSd, unshadowedSlicingPaths)) {
+      issues.push(rebaseDatatypeProfileIssue(issue, dtRoot, instancePath, rootResourceType, profileUrl));
+    }
+  }
+
+  const skipConstraints = buildDatatypeSkipConstraints(elements, dtRoot, targetSd.type, normalizedPath, checkedUnsliced);
+  if (hasUncheckedDatatypeConstraints(elements, skipConstraints)) {
+    const outerRoot = state.input.resource;
+    const focusRes = focusResourceOf(outerRoot, instancePath) ?? outerRoot;
+    const rawIssues = await state.input.validateConstraints({
+      projectedNode, datatypeRoot: dtRoot, datatypeSd: targetSd,
+      rootResource: outerRoot, focusResource: focusRes, skipConstraints,
+    });
+    for (const issue of rawIssues) {
+      issues.push(rebaseDatatypeProfileIssue(issue, dtRoot, instancePath, rootResourceType, profileUrl));
+    }
+  }
+
+  const rootEl = elements[0];
+  if (rootEl?.path === dtRoot) {
+    const list = branchUnsliced.get(normalizedPath) ?? [];
+    list.push(rootEl);
+    branchUnsliced.set(normalizedPath, list);
+  }
+
+  issues.push(...await traverseComplexDatatypeElements({
+    state, containerNode: node, currentSd: targetSd, sdRoot: dtRoot,
+    instanceBasePath: instancePath, normalizedBasePath: normalizedPath,
+    depth, visited, checkedUnsliced: branchUnsliced, checkedSliced: branchSliced,
+  }));
+  return issues;
 }
 
 // ============================================================================

@@ -235,6 +235,19 @@ export class ValueSetPackageResourceAccess {
         return this.lookupStatus.run(status, async () => ({ resource: await this.findResource<T>(...args), blocked: status.blocked }));
     }
 
+    async findHostResourceWithStatus<T extends CanonicalResource>(
+        canonical: string,
+        resourceType: string,
+        requestedVersion: string | undefined,
+        preferredFhirMajor?: string,
+    ): Promise<{ resource: T | null; blocked: boolean }> {
+        const status = { blocked: false };
+        return this.lookupStatus.run(status, async () => ({
+            resource: await this.findInHostPackages<T>(canonical, resourceType, requestedVersion, preferredFhirMajor),
+            blocked: status.blocked,
+        }));
+    }
+
     private markLookupBlocked(): void {
         const status = this.lookupStatus.getStore();
         if (status) status.blocked = true;
@@ -242,6 +255,10 @@ export class ValueSetPackageResourceAccess {
 
     getPublicationContext(resource: object) {
         return this.publicationContexts.get(resource);
+    }
+
+    observePackageResourceRead(resource: object, sourcePath: string, content: string): Promise<void> {
+        return this.publicationContexts.observe(resource, sourcePath, content);
     }
 
     async findInPackages<T extends CanonicalResource>(

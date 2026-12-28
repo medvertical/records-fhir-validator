@@ -314,7 +314,7 @@ function resolvePrimitiveChild(container: Record<string, unknown>, key: string):
 const SD_FHIRPATH_SANDBOX_LIMITS = {
     expressionLength: 8_192,
     functionCallCount: 128,
-    nestingDepth: 24,
+    nestingDepth: 40,
     allowRepeat: true,
 } as const;
 
@@ -508,14 +508,18 @@ export class SDFHIRPathPrimitiveContext {
   }
 
   resolve(value: unknown, resource: unknown, path: string, version: 'R4' | 'R5' | 'R6'): unknown {
-    if (!['string', 'number', 'boolean'].includes(typeof value) && !isResolvedPrimitiveSidecarValue(value)) return value;
+    const isPrimitiveOrSidecar = ['string', 'number', 'boolean'].includes(typeof value) || isResolvedPrimitiveSidecarValue(value);
+    const isUntypedComplexDatatype = !isPrimitiveOrSidecar && typeof value === 'object' && value !== null
+      && !Array.isArray(value) && typeof (value as Record<string, unknown>).resourceType !== 'string';
+    if (!isPrimitiveOrSidecar && !isUntypedComplexDatatype) return value;
     if (!resource || typeof resource !== 'object' || Array.isArray(resource)) return value;
     // Paths come from JSON traversal, not arbitrary FHIRPath supplied by an IG.
     if (!/^[A-Za-z][A-Za-z0-9]*(?:\[\d+\])?(?:\.[A-Za-z][A-Za-z0-9]*(?:\[\d+\])?)+$/.test(path)) {
       return value;
     }
-    // Capture before the library's result conversion drops value-less primitives.
-    // Its supported invocation API keeps both type information and extensions.
+    // Capture before the library's result conversion drops value-less primitives
+    // or strips FHIR datatype identity from nested complex elements (e.g. Identifier
+    // constraints traversing `_value.extension` choice fields like `value='masked'`).
     let nodes: unknown[] = [];
     this.paths.getOrCompile(path, version)(resource, {}, {
       userInvocationTable: { capturePrimitiveContext: {

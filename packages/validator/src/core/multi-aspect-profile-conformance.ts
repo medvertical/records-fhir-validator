@@ -3,7 +3,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { getFhirPathModel } from './fhirpath-context.js';
 import { evaluateImplementationGuideConformance, findImplementationGuide, looksLikePackageId, type SupportingResourceRegistry } from './implementation-guide-conformance.js';
 import type { MultiAspectDeps } from './multi-aspect-bundle-entry-validation.js';
-import { ProfileConformanceReuse } from './profile-conformance-reuse.js';
+import { isPreparedProfileDefinition, sealPreparedProfileDefinition } from './prepared-profile-definitions.js';
+import { ProfileConformanceReuse, recordBundleEntryConformanceResult, type CachedConformanceOutcome } from './profile-conformance-reuse.js';
 import { profileResourceTypeApplicability } from './profile-loader-utils.js';
 import { profileDefinitionSourceKey, ProfileReferenceUnavailableError, withSelectedProfileDefinition } from './profile-reference-package-inventory.js';
 import type { StructureDefinition } from './structure-definition-types.js';
@@ -133,6 +134,9 @@ export function projectSemanticAspectResult(
 interface ProfileConformanceCycleFrame {
   readonly active: ReadonlySet<string>;
   readonly hitBoxes: ReadonlyArray<{ hit: boolean }>;
+  readonly topKey?: string;
+  readonly topResource?: unknown;
+  readonly fromConformanceEval?: boolean;
 }
 
 /**
@@ -175,6 +179,7 @@ export async function runWithProfileConformanceCycle<T>(
   resource: unknown,
   profileUrl: string | undefined,
   run: () => Promise<T>,
+  fromConformanceEval = false,
 ): Promise<{ shortCircuited: true } | { shortCircuited: false; result: T; cycleHitOccurred: boolean }> {
   const key = profileConformanceCycleKey(resource, profileUrl);
   if (!tracker || !key) {
@@ -182,6 +187,19 @@ export async function runWithProfileConformanceCycle<T>(
   }
   const current = tracker.storage.getStore();
   if (current?.active.has(key)) {
+    // MultiAspectValidationSession.validateOne re-enters the exact same
+    // (resource, profile) frame immediately after evaluateProfileConformance
+    // pushes it; treat that handoff as frame continuation rather than a cycle.
+    if (!fromConformanceEval && current.fromConformanceEval && current.topKey === key && current.topResource === resource) {
+      const result = await tracker.storage.run({
+        active: current.active,
+        hitBoxes: current.hitBoxes,
+        topKey: key,
+        topResource: resource,
+        fromConformanceEval: false,
+      }, run);
+      return { shortCircuited: false, result, cycleHitOccurred: false };
+    }
     for (const box of current.hitBoxes) box.hit = true;
     return { shortCircuited: true };
   }
@@ -191,6 +209,9 @@ export async function runWithProfileConformanceCycle<T>(
   const nextFrame: ProfileConformanceCycleFrame = {
     active: nextActive,
     hitBoxes: [...(current?.hitBoxes ?? []), myBox],
+    topKey: key,
+    topResource: resource,
+    fromConformanceEval,
   };
   const result = await tracker.storage.run(nextFrame, run);
   return { shortCircuited: false, result, cycleHitOccurred: myBox.hit };
@@ -298,7 +319,23 @@ export function createProfileConformanceCheck(scope: ProfileConformanceScope): P
     const loadStartedAt = performance.now();
     if (!isContainedProfile) try {
       if (referencingProfile && scope.sdLoader.loadReferencedProfile) {
-        profile = await scope.sdLoader.loadReferencedProfile(profileUrl, referencingProfile, scope.fhirVersion);
+        const refSourceKey = scope.reuse && isPreparedProfileDefinition(referencingProfile)
+          ? profileDefinitionSourceKey(referencingProfile)
+          : undefined;
+        const loadReferenced = async () => {
+          const loaded = await scope.sdLoader.loadReferencedProfile!(profileUrl, referencingProfile, scope.fhirVersion);
+          return loaded && isPreparedProfileDefinition(loaded) ? sealPreparedProfileDefinition(loaded) : loaded;
+        };
+        profile = refSourceKey && scope.reuse
+          ? await scope.reuse.resolveReferencedProfile(
+              () => scope.sdLoader.getDependencyCaptureScope(),
+              scope.fhirVersion,
+              refSourceKey,
+              profileUrl,
+              loadReferenced,
+              loaded => isPreparedProfileDefinition(loaded) && Boolean(profileDefinitionSourceKey(loaded)),
+            )
+          : await scope.sdLoader.loadReferencedProfile(profileUrl, referencingProfile, scope.fhirVersion);
       } else {
         profileUrl = referencingProfile
           ? await scope.sdLoader.referencedProfileUrl?.(profileUrl, referencingProfile, scope.fhirVersion) ?? profileUrl
@@ -376,6 +413,10 @@ export function createProfileConformanceCheck(scope: ProfileConformanceScope): P
     }
   };
   check.failureIssues = (resource, profileUrl, source = scope.referencingProfile) => failures.read(resource, profileUrl, source);
+  check.isActiveInCycle = (resource, profileUrl) => {
+    const key = profileConformanceCycleKey(resource, profileUrl);
+    return Boolean(key && scope.cycleTracker?.active.has(key));
+  };
   return check;
 }
 
@@ -403,19 +444,15 @@ async function evaluateProfileConformance(
       currentOwner: () => scope.sdLoader.getDependencyCaptureScope(),
     })
     : undefined;
-  if (question?.completed !== undefined) {
+  if (question?.cachedOutcome) {
     scope.throwIfStopped?.();
-    if (question.failureIssues?.length) recordFailures(question.failureIssues);
-    return question.completed;
-  }
-  if (question?.waitForPending) {
-    const settled = await question.waitForPending();
-    if (settled !== undefined) {
-      scope.throwIfStopped?.();
-      if (settled.failureIssues?.length) recordFailures(settled.failureIssues);
-      return settled.completed;
+    if (question.cachedOutcome.failureIssues.length) recordFailures(question.cachedOutcome.failureIssues);
+    if (question.cachedOutcome.incompleteIssues?.length) {
+      for (const issue of question.cachedOutcome.incompleteIssues) scope.onIncomplete?.(issue);
     }
+    return question.cachedOutcome.verdict;
   }
+  const localOnly = isLocalOnlyTerminologyStrategy(scope.settings);
   const evaluate = () => withSelectedProfileDefinition(profile, scope.fhirVersion, () => scope.validateOne(
     resource, profileUrl, scope.fhirVersion,
     scope.recursionDepth + 1, scope.enclosingBundle,
@@ -426,32 +463,48 @@ async function evaluateProfileConformance(
     resource,
     profileUrl,
     async () => {
+      if (question?.waitForPending) {
+        const settled = await question.waitForPending();
+        if (settled !== undefined) {
+          scope.throwIfStopped?.();
+          if (settled.failureIssues.length) recordFailures(settled.failureIssues);
+          if (settled.incompleteIssues?.length) {
+            for (const issue of settled.incompleteIssues) scope.onIncomplete?.(issue);
+          }
+          return { verdict: settled.verdict };
+        }
+      }
       let result: Awaited<ReturnType<ValidateOneFn>>;
-      let remember: ((verdict: boolean, failureIssues: ValidationIssue[]) => void) | undefined;
+      let rememberOutcome: ((outcome: CachedConformanceOutcome) => void) | undefined;
       let finish: (() => void) | undefined;
       try {
         try {
-          if (question) ({ result, remember, finish } = await question.observe(evaluate));
+          if (question) ({ result, rememberOutcome, finish } = await question.observe(evaluate));
           else result = await evaluate();
         } catch (error: unknown) {
           return { verdict: reportProfileConformanceFailure(scope, profileUrl, error, 'profile-evaluation-error') };
         }
         const incomplete = result.aspects.length === 0 || result.aspects.some(aspect =>
-          (aspect.isValid === false && !aspect.issues.some(isBlockingError))
+          (aspect.isValid === false && !aspect.issues.some(isErrorSeverity))
           || aspect.issues.some(isIncompleteConformanceIssue)
           || conformanceEvidenceIssues(aspect).some(isIncompleteConformanceIssue));
         const provedFailures = result.aspects.flatMap(aspect => aspect.issues).filter(issue =>
-          isBlockingError(issue) && !isIncompleteConformanceIssue(issue));
+          isConformanceBlockingError(issue) && !isIncompleteConformanceIssue(issue));
         if (provedFailures.length) recordFailures(provedFailures);
         if (incomplete) {
+          const emittedIncompleteIssues: ValidationIssue[] = [];
+          const emitIncomplete = (issue: ValidationIssue) => {
+            emittedIncompleteIssues.push(issue);
+            scope.onIncomplete?.(issue);
+          };
           for (const aspect of result.aspects) {
             for (const issue of conformanceEvidenceIssues(aspect)) {
-              if (issue.code === 'profile-reference-unavailable') scope.onIncomplete?.(issue);
+              if (issue.code === 'profile-reference-unavailable') emitIncomplete(issue);
             }
             if (aspect.evidenceIssues) {
               for (const issue of aspect.issues) {
                 if (issue.code === 'profile-reference-unavailable' && isExcludedByModulePolicy(issue)) {
-                  scope.onIncomplete?.(issue);
+                  emitIncomplete(issue);
                 }
               }
             }
@@ -460,7 +513,7 @@ async function evaluateProfileConformance(
             [...aspect.issues, ...conformanceEvidenceIssues(aspect)].some(issue =>
               ['internal-error', 'validation-error'].includes(issue.code ?? '')));
           const createIncompleteIssue = operationalFailure ? createValidationErrorIssue : createValidationInfoIssue;
-          scope.onIncomplete?.(createIncompleteIssue(
+          emitIncomplete(createIncompleteIssue(
             'profile', operationalFailure ? 'validation-error' : 'profile-conformance-incomplete',
             'Profile conformance validation could not be completed.',
             { validationComplete: false, profile: profileUrl,
@@ -474,28 +527,99 @@ async function evaluateProfileConformance(
                   .filter(Boolean)))],
             },
           ));
+          const verdict = provedFailures.length > 0 ? false : undefined;
+          const canCacheLocalOnlyIncomplete = Boolean(
+            rememberOutcome
+            && localOnly
+            && !operationalFailure
+            && result.aspects.length > 0
+            && isPureLocalOnlyTerminologyIncomplete(result.aspects),
+          );
           // An unavailable dependency cannot overturn an independently proved failure.
-          return { verdict: provedFailures.length > 0 ? false : undefined };
+          return {
+            verdict,
+            rememberOutcome: canCacheLocalOnlyIncomplete ? rememberOutcome : undefined,
+            provedFailures,
+            incompleteIssues: emittedIncompleteIssues,
+            fullResult: canCacheLocalOnlyIncomplete ? result : undefined,
+          };
         }
-        const verdict = !result.aspects.some(aspect => aspect.issues.some(isBlockingError));
-        const canRemember = Boolean(remember && !result.aspects.some(aspect =>
+        const verdict = !result.aspects.some(aspect => aspect.issues.some(isConformanceBlockingError));
+        const canRemember = Boolean(rememberOutcome && (localOnly || !result.aspects.some(aspect =>
           aspect.issues.some(isNonBlockingTerminology)
-          || conformanceEvidenceIssues(aspect).some(isNonBlockingTerminology)));
-        return { verdict, remember: canRemember ? remember : undefined, provedFailures };
+          || conformanceEvidenceIssues(aspect).some(isNonBlockingTerminology))));
+        return {
+          verdict,
+          rememberOutcome: canRemember ? rememberOutcome : undefined,
+          provedFailures,
+          fullResult: canRemember ? result : undefined,
+        };
       } finally {
         finish?.();
       }
     },
+    true,
   );
   if (cycleOutcome.shortCircuited) return true;
-  if (cycleOutcome.result.remember && !cycleOutcome.cycleHitOccurred && cycleOutcome.result.verdict !== undefined) {
-    cycleOutcome.result.remember(cycleOutcome.result.verdict, cycleOutcome.result.provedFailures ?? []);
+  if (cycleOutcome.result.rememberOutcome && !cycleOutcome.cycleHitOccurred) {
+    cycleOutcome.result.rememberOutcome({
+      verdict: cycleOutcome.result.verdict,
+      failureIssues: cycleOutcome.result.provedFailures ?? [],
+      incompleteIssues: cycleOutcome.result.incompleteIssues,
+    });
+    if (
+      cycleOutcome.result.fullResult
+      && scope.enclosingBundle
+      && isBundleEntryResource(scope.enclosingBundle, resource)
+    ) {
+      recordBundleEntryConformanceResult({
+        owner: scope.sdLoader.getDependencyCaptureScope(),
+        bundle: scope.enclosingBundle,
+        resource,
+        fhirVersion: scope.fhirVersion,
+        profileUrl,
+        settings: scope.settings,
+        result: cycleOutcome.result.fullResult,
+      });
+    }
   }
   return cycleOutcome.result.verdict;
 }
 
-function isBlockingError(issue: ValidationIssue): boolean {
+function isLocalOnlyTerminologyStrategy(settings: unknown): boolean {
+  if (!settings || typeof settings !== 'object') return false;
+  const resolution = (settings as { terminologyResolution?: unknown }).terminologyResolution;
+  return Boolean(
+    resolution && typeof resolution === 'object'
+    && (resolution as { strategy?: unknown }).strategy === 'local-only',
+  );
+}
+
+function isLocalOnlyTerminologyIncompleteIssue(issue: ValidationIssue): boolean {
+  return issue.code === 'terminology-codesystem-unverified'
+    || issue.code === 'terminology-binding-unverified'
+    || issue.code === 'terminology-display-unverified';
+}
+
+function isPureLocalOnlyTerminologyIncomplete(aspects: readonly AspectResult[]): boolean {
+  for (const aspect of aspects) {
+    if (aspect.isValid === false && !aspect.issues.some(isErrorSeverity)) return false;
+    for (const issue of aspect.issues) {
+      if (isIncompleteConformanceIssue(issue) && !isLocalOnlyTerminologyIncompleteIssue(issue)) return false;
+    }
+    for (const issue of conformanceEvidenceIssues(aspect)) {
+      if (isIncompleteConformanceIssue(issue) && !isLocalOnlyTerminologyIncompleteIssue(issue)) return false;
+    }
+  }
+  return true;
+}
+
+function isErrorSeverity(issue: ValidationIssue): boolean {
   return issue.severity === 'error' || issue.severity === 'fatal';
+}
+
+function isConformanceBlockingError(issue: ValidationIssue): boolean {
+  return isErrorSeverity(issue) && issue.code !== 'structural-example-url';
 }
 
 function conformanceEvidenceIssues(aspect: AspectResult): ValidationIssue[] {

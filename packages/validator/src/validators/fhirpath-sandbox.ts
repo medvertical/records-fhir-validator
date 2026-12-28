@@ -6,7 +6,7 @@ import { getFhirPathModel } from '../core/fhirpath-context.js';
 import { isFhirResource, isRecord } from '../core/profile-loader-utils.js';
 import { createValidationIssue } from '../issues/index.js';
 import { KNOWN_FHIR_RESOURCE_TYPES } from '../reference/reference-resource-types.js';
-import { isSafeRegexPattern } from '../utils/safe-regex.js';
+import { isSafeRegexPattern, normalizeSubstringMatchRegex } from '../utils/safe-regex.js';
 import { FhirPathDecimalInput } from './fhirpath-as-operator-rewrite.js';
 import { makeTypedResourceNode, unwrapFhirPathValue } from './fhirpath-document-functions.js';
 import type { ReferenceResolver } from './slice-preparation-scope.js';
@@ -175,7 +175,11 @@ function skipWhitespaceAndComments(expression: string, start: number): number {
   return i;
 }
 
-function validateRegexCallFirstArg(expression: string, openParenIndex: number): string | null {
+function validateRegexCallFirstArg(
+  expression: string,
+  openParenIndex: number,
+  fnName = 'matchesfull',
+): string | null {
   const argStart = skipWhitespaceAndComments(expression, openParenIndex + 1);
   if (argStart >= expression.length) {
     return 'Regex argument in matches()/matchesFull()/replaceMatches() must be a static string literal';
@@ -198,7 +202,10 @@ function validateRegexCallFirstArg(expression: string, openParenIndex: number): 
     return 'Regex literal in matches()/matchesFull()/replaceMatches() contains a malformed Unicode escape';
   }
   const pattern = unescapeFhirPathString(rawPattern);
-  if (!isSafeRegexPattern(pattern)) {
+  const candidatePattern = fnName === 'matches'
+    ? normalizeSubstringMatchRegex(pattern, { dotAll: delimiter === ')' })
+    : pattern;
+  if (!isSafeRegexPattern(candidatePattern)) {
     return 'Regex literal in matches()/matchesFull()/replaceMatches() is unsafe or exceeds limits';
   }
   return null;
@@ -230,7 +237,7 @@ function scanExpressionMetrics(
         if (!unsafeRegexReason && !allowRepeat && lowered === 'repeat') {
           unsafeRegexReason = 'FHIRPath repeat() is not allowed in sandboxed expressions';
         } else if (!unsafeRegexReason && REGEX_FUNCTIONS.has(lowered)) {
-          unsafeRegexReason = validateRegexCallFirstArg(expression, nextToken);
+          unsafeRegexReason = validateRegexCallFirstArg(expression, nextToken, lowered);
         }
       }
       i = end;
@@ -249,7 +256,7 @@ function scanExpressionMetrics(
         if (!unsafeRegexReason && !allowRepeat && lowered === 'repeat') {
           unsafeRegexReason = 'FHIRPath repeat() is not allowed in sandboxed expressions';
         } else if (!unsafeRegexReason && REGEX_FUNCTIONS.has(lowered)) {
-          unsafeRegexReason = validateRegexCallFirstArg(expression, result.openParenIndex);
+          unsafeRegexReason = validateRegexCallFirstArg(expression, result.openParenIndex, lowered);
         }
       }
       i = result.nextIndex;

@@ -55,6 +55,16 @@ export const CANONICAL_RESOURCE_TYPES = new Set([
 
 export { validateSdSlicingRules };
 
+/**
+ * Normative ElementDefinition.path grammar (FHIR eld-19 and eld-20).
+ * Evaluated across the full dot-separated path so empty segments ('..') and
+ * choice-type '[x]' segments cannot bypass character, length, or casing rules.
+ */
+const ELD_19_PATH_PATTERN =
+  /^[^\s.,:;'"/|?!@#$%&*()[\]{}]{1,64}(?:\.[^\s.,:;'"/|?!@#$%&*()[\]{}]{1,64}(?:\[x\])?(?::[^\s.]+)?)*$/;
+const ELD_20_PATH_PATTERN =
+  /^[A-Za-z][A-Za-z0-9]{0,63}(?:\.[a-z][A-Za-z0-9]{0,63}(?:\[x\])?)*$/;
+
 export function validateStructureDefinitionElementNames(
   sd: StructureDefinition,
 ): ValidationIssue[] {
@@ -63,17 +73,12 @@ export function validateStructureDefinitionElementNames(
   for (let index = 0; index < elements.length; index++) {
     const path = elements[index].path;
     if (typeof path !== 'string' || !path) continue;
-    const parts = path.split('.');
-    let eld19 = path.includes('..');
-    let eld20 = false;
-    for (const part of parts) {
-      if (!part || part === '[x]' || part.endsWith('[x]')) continue;
-      if (!eld19 && /[^a-zA-Z0-9_[\]]/.test(part)) eld19 = true;
-      const clean = part.replace(/\[x\]$/, '');
-      if (clean && !/^[A-Za-z0-9_]{1,64}$/.test(clean)) eld20 = true;
+    if (!ELD_19_PATH_PATTERN.test(path)) {
+      issues.push(createElementNameIssue('sd-eld-19-element-name', index, 'error'));
     }
-    if (eld19) issues.push(createElementNameIssue('sd-eld-19-element-name', index, 'error'));
-    if (eld20) issues.push(createElementNameIssue('sd-eld-20-element-name', index, 'warning'));
+    if (!ELD_20_PATH_PATTERN.test(path)) {
+      issues.push(createElementNameIssue('sd-eld-20-element-name', index, 'warning'));
+    }
   }
   return issues;
 }

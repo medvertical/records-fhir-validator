@@ -1,6 +1,7 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { createValidationIssue } from '../issues/index.js';
 import { logger } from '../logger.js';
+import { extractContainedQuestionnaireValueSets } from './questionnaire-answer-validator.js';
 import { validateQuestionnaireDerivation, type QuestionnaireLookup } from './questionnaire-derivation-validator.js';
 import { buildQuestionnaireAnswerMap, validateEnableWhenTargets } from './questionnaire-enable-when.js';
 import { validateQuestionnaireItems } from './questionnaire-item-validator.js';
@@ -217,6 +218,11 @@ export class QuestionnaireValidator {
             ? responseRecord.item
             : [];
         const questionMap = buildQuestionnaireItemMap(questionnaireItems);
+        const containedPool = [
+            ...(Array.isArray(responseRecord.contained) ? responseRecord.contained : []),
+            ...(Array.isArray(questionnaireRecord.contained) ? questionnaireRecord.contained : []),
+        ];
+        const containedValueSets = extractContainedQuestionnaireValueSets(containedPool);
 
         const answerMap = new Map<string, QuestionnaireResponseAnswer[]>();
         buildQuestionnaireAnswerMap(responseItems, answerMap);
@@ -228,6 +234,7 @@ export class QuestionnaireValidator {
                 'QuestionnaireResponse.item',
                 this.cache,
                 answerMap,
+                containedValueSets,
             ));
             issues.push(...validateQuestionnaireResponseCodingSystems(
                 responseItems,

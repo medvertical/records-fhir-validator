@@ -938,8 +938,12 @@ describe("slicing-binding-strength", () => {
       const issues = await new SlicingValidator({ valueSetLoader: { loadValueSet: async () => ['http://loinc.org|57016-8'] } })
         .validateSlicing([category('http://loinc.org', '57017-6'), category(MII_SYSTEM, 'module')],
           'Consent.category', consentProfile('extensible'));
+      // HAPI Validation_VAL_Profile_NoCheckMin downgrades min-cardinality to information when an undiscriminated sibling slice is present.
       expect(issues.filter(issue => issue.code === 'profile-slice-min-cardinality')).toEqual([
-        expect.objectContaining({ severity: 'error', details: expect.objectContaining({ sliceName: 'loinc' }) }),
+        expect.objectContaining({
+          severity: 'information',
+          details: expect.objectContaining({ sliceName: 'loinc', reason: 'undiscriminated-sibling-slice' }),
+        }),
       ]);
     });
 

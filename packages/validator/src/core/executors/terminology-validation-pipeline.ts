@@ -3,7 +3,7 @@ import { isDeepCodingPath, isMetadataCodingPath, validateCodingHygiene } from '.
 import { TerminologySlicePlanCache, UCUM_BEARING_TYPES } from './terminology-binding-selection.js';
 import { CodeSystemReferenceLookupCache, validateCodeSystemReference, validateLocalCodeSystemCoding } from './terminology-code-system-reference-rules.js';
 import { appendTerminologyFailure, getElementTypeCodes, isKnownCodeSystemConcept, isUsableElementDefinition, validateKnownLoincDisplays } from './terminology-code-system-result-issues.js';
-import { validateTerminologyElement } from './terminology-element-validator.js';
+import { validateTerminologyElement, wrapTerminologyPortForAudit } from './terminology-element-validator.js';
 import { clearCorePackageConceptMapCache, createResourceDisplayReconciler, createTerminologyEvidencePort, metaCodingSystemIssues, relativeCodingSystemIssue, validateCodeableConceptTranslations, type TerminologyDisplayReconciler, type TerminologyLocalCodeSystemValidationPort, type TerminologyValidationPort } from './terminology-translation-rules.js';
 import type { SupportingResourceRegistry } from '../implementation-guide-conformance.js';
 import { ContentReferenceElementsCache, expandContentReferenceElements, instanceElementPaths, loadContentReferenceSources, type ContentReferenceSources, type ElementDefinition, type StructureDefinition } from '../structure-definition-types.js';
@@ -13,6 +13,7 @@ import { withTerminologyBindingEvidenceCollector } from '../../validators/code-s
 import { extractReservedCodePatterns, resolveBaseCodeSystem } from '../../validators/codesystem-supplement-rules.js';
 import { filterStructureContainedDisplayIssues } from '../../validators/terminology-api-cache.js';
 import { resolveCodeSystemVersion } from '../../validators/terminology-api-client-runtime.js';
+import { elapsedAuditMs, getActiveTerminologyAuditLog, isTerminologyAuditLogActive, nowAuditMs, recordTerminologyAuditEntry, runAuditedOrderedParallel, runWithTerminologyAuditPathScope, type TerminologyAuditLogOptions, type TerminologyAuditLogSnapshot, type TerminologyAuditPathScope } from '../../validators/terminology-audit-log.js';
 import { validateTerminologyKnowledge } from '../../validators/terminology-knowledge/terminology-knowledge-validator.js';
 import { getDefaultUcumCodeValidator, UCUM_SYSTEM_URL, type UcumCodeValidator } from '../../validators/ucum-validator.js';
 import { ValueSetCache } from '../../validators/valueset-cache.js';
@@ -45,6 +46,7 @@ export async function validateDeepLocalCodings(
   ucumVersion?: string,
   valueSetCache: ValueSetCache = new ValueSetCache(),
   lookupCache: CodeSystemReferenceLookupCache = new CodeSystemReferenceLookupCache(),
+  auditedCodeSystemKeys?: ReadonlySet<string>,
 ): Promise<ValidationIssue[]> {
   const issues: ValidationIssue[] = [];
   const seen = new Set(existingIssues.map((issue) => `${issue.code}|${issue.path}`));
@@ -88,8 +90,49 @@ export async function validateDeepLocalCodings(
     }
     const coding = isDeepCodingPath(path) ? value : quantityCoding(value);
     if (coding) {
-      let localIssues = await validateLocalCodeSystemCoding(coding, path, valuesetValidator, fhirVersion, sourceContext,
-        { displayLanguage, rootOwned: ownsEvidence, ucumVersion, delegateMissing: true });
+      const activeLog = getActiveTerminologyAuditLog();
+      const alreadyAuditedAtPath = Boolean(
+        activeLog
+        && typeof coding.system === 'string'
+        && typeof coding.code === 'string'
+        && (auditedCodeSystemKeys?.has(`${path}|${coding.system}|${coding.code}`)
+          || activeLog.entries.some(entry =>
+            !entry.valueSet
+            && entry.path === path
+            && entry.system === coding.system
+            && entry.code === coding.code)),
+      );
+      const deepStartMs = activeLog && !alreadyAuditedAtPath ? nowAuditMs() : 0;
+      const deepScope: TerminologyAuditPathScope | undefined = activeLog
+        ? { basePath: path, isArray: false, nextIndex: 0, recordedCount: 0, suppressCodeSystemWrapper: alreadyAuditedAtPath }
+        : undefined;
+      let localIssues = deepScope
+        ? await runWithTerminologyAuditPathScope(deepScope, () =>
+            validateLocalCodeSystemCoding(coding, path, valuesetValidator, fhirVersion, sourceContext,
+              { displayLanguage, rootOwned: ownsEvidence, ucumVersion, delegateMissing: true }),
+          )
+        : await validateLocalCodeSystemCoding(coding, path, valuesetValidator, fhirVersion, sourceContext,
+            { displayLanguage, rootOwned: ownsEvidence, ucumVersion, delegateMissing: true });
+      if (deepScope && !alreadyAuditedAtPath && (deepScope.recordedCount ?? 0) === 0
+        && typeof coding.system === 'string' && typeof coding.code === 'string' && !/\/ValueSet\//i.test(coding.system)) {
+        const unverified = localIssues.find(issue => issue.code === 'terminology-codesystem-unverified' || issue.code === 'terminology-codesystem-unresolvable');
+        const displayMismatch = localIssues.find(issue => issue.code === 'terminology-display-mismatch');
+        const invalid = localIssues.find(issue => issue.code === 'terminology-code-invalid' || issue.code === 'terminology-codesystem-undefined');
+        const builtInLocal = coding.system === 'http://unitsofmeasure.org' || coding.system === 'urn:ietf:rfc:3986';
+        recordTerminologyAuditEntry({
+          path,
+          system: coding.system,
+          ...(typeof coding.version === 'string' && coding.version ? { version: coding.version } : {}),
+          code: coding.code,
+          ...(typeof coding.display === 'string' ? { display: coding.display } : {}),
+          source: builtInLocal ? 'local-codesystem' : unverified ? 'unverified' : 'cache',
+          outcome: displayMismatch ? 'display-mismatch' : invalid ? 'invalid' : unverified ? 'unverified' : 'valid',
+          durationMs: elapsedAuditMs(deepStartMs),
+          ...(displayMismatch?.message || invalid?.message || unverified?.message
+            ? { message: displayMismatch?.message ?? invalid?.message ?? unverified?.message }
+            : {}),
+        });
+      }
       const definitionLookup = valuesetValidator.getDefinitionLookup?.();
       if (
         definitionLookup
@@ -179,9 +222,14 @@ export async function validateCodeSystemSupplementConcepts(
     const code = typeof node.concept.code === 'string' ? node.concept.code : undefined;
     if (!code) continue;
     if (reservedPatterns.some(regex => regex.test(code))) continue;
-    const result = await valueSetValidator.validateCodeInCodeSystem(
-      code, baseUrl, undefined, fhirVersion, baseVersion,
-    );
+    const result = isTerminologyAuditLogActive()
+      ? await runWithTerminologyAuditPathScope(
+          { basePath: node.path, isArray: false, nextIndex: 0, overrideSource: 'supplement' },
+          () => valueSetValidator.validateCodeInCodeSystem(code, baseUrl, undefined, fhirVersion, baseVersion),
+        )
+      : await valueSetValidator.validateCodeInCodeSystem(
+          code, baseUrl, undefined, fhirVersion, baseVersion,
+        );
     if (!result.valid && result.reason === 'code-unknown' && !result.incompleteCodeSystem) {
       issues.push(createValidationIssue({
         code: 'tx-codesystem-supplement-concept-unknown',
@@ -240,6 +288,7 @@ interface TerminologyGlobalRuleContext {
   supportingResources?: SupportingResourceRegistry;
   valueSetCache?: ValueSetCache;
   codeSystemReferenceLookupCache?: CodeSystemReferenceLookupCache;
+  auditedCodeSystemKeys?: ReadonlySet<string>;
 }
 
 export type TerminologyGlobalRule = () => ValidationIssue[] | Promise<ValidationIssue[]>;
@@ -264,25 +313,87 @@ export function createTerminologyGlobalRules(
       context.ucumVersion,
       context.valueSetCache,
       context.codeSystemReferenceLookupCache,
+      context.auditedCodeSystemKeys,
     ),
     () => validateCodeSystemSupplementConcepts(
       context.resource,
       context.valueSetValidator,
       context.fhirVersion,
     ),
-    () => validateCodeableConceptTranslations(
-      context.resource,
-      context.existingIssues,
-      context.valueSetValidator,
-      context.fhirVersion,
-      context.supportingResources,
-    ),
-    () => validateTerminologyKnowledge(
-      context.resource,
-      context.valueSetValidator,
-      context.fhirVersion,
-    ),
+    () => isTerminologyAuditLogActive()
+      ? runWithTerminologyAuditPathScope(
+          { basePath: 'ConceptMap', isArray: false, nextIndex: 0, suppressCodeSystemWrapper: true },
+          () => resolveTranslationAndMissingCodeIssues(context),
+        )
+      : resolveTranslationAndMissingCodeIssues(context),
+    () => isTerminologyAuditLogActive()
+      ? runWithTerminologyAuditPathScope(
+          { basePath: 'TerminologyKnowledge', isArray: false, nextIndex: 0, suppressCodeSystemWrapper: true },
+          () => validateTerminologyKnowledge(context.resource, context.valueSetValidator, context.fhirVersion),
+        )
+      : validateTerminologyKnowledge(
+          context.resource,
+          context.valueSetValidator,
+          context.fhirVersion,
+        ),
   ];
+}
+
+async function resolveTranslationAndMissingCodeIssues(
+  context: TerminologyGlobalRuleContext,
+): Promise<ValidationIssue[]> {
+  const rawIssues = await validateCodeableConceptTranslations(
+    context.resource,
+    context.existingIssues,
+    context.valueSetValidator,
+    context.fhirVersion,
+    context.supportingResources,
+  );
+  if (!rawIssues.some(issue => issue.code === 'terminology-coding-missing-code')) {
+    return rawIssues;
+  }
+  const definitionLookup = context.valueSetValidator.getDefinitionLookup?.();
+  if (!definitionLookup) return rawIssues;
+  const cache = context.valueSetCache ?? definitionLookup.cache;
+  const lookupCache = context.codeSystemReferenceLookupCache ?? new CodeSystemReferenceLookupCache();
+  const seen = new Set(context.existingIssues.map(issue => `${issue.code}|${issue.path}`));
+  const out: ValidationIssue[] = [];
+
+  for (const issue of rawIssues) {
+    if (
+      issue.code !== 'terminology-coding-missing-code'
+      || typeof issue.path !== 'string'
+      || /(?:^|\.)meta\.tag(?:$|\.|\[)/.test(issue.path)
+      || !isRecord(issue.details)
+      || typeof issue.details.system !== 'string'
+    ) {
+      out.push(issue);
+      continue;
+    }
+    const codingStub = { system: issue.details.system };
+    const syntaxIssues = await validateCodeSystemReference(
+      codingStub, issue.path, 0, false, 'syntax',
+      context.fhirVersion, context.sourceContext, cache, lookupCache, definitionLookup,
+    );
+    const notFoundIssues = syntaxIssues.length > 0
+      ? []
+      : await validateCodeSystemReference(
+        codingStub, issue.path, 0, false, 'not-found',
+        context.fhirVersion, context.sourceContext, cache, lookupCache, definitionLookup,
+      );
+    const refIssues = [...syntaxIssues, ...notFoundIssues];
+    if (refIssues.length > 0) {
+      for (const refIssue of refIssues) {
+        const key = `${refIssue.code}|${refIssue.path}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(refIssue);
+      }
+      continue;
+    }
+    out.push(issue);
+  }
+  return out;
 }
 
 export class TerminologyElementPlanCache {
@@ -334,6 +445,10 @@ export interface TerminologyValidationContext {
   sourceContext?: ProfileSourceContext;
   onDisplayEvidence?: (reconcile: TerminologyDisplayReconciler) => void;
   onBindingEvidence?: (evidence: TerminologyBindingEvidence[]) => void;
+  /** Optional terminology audit log configuration for this validation run. */
+  auditLog?: TerminologyAuditLogOptions;
+  /** Receives the completed terminology audit log snapshot when auditing is active. */
+  onAuditLog?: (snapshot: TerminologyAuditLogSnapshot) => void;
 }
 
 /** Resolves the definitions absolute contentReferences name. */
@@ -381,7 +496,12 @@ export class TerminologyValidationPipeline {
 
   private async validateScoped(context: TerminologyValidationContext): Promise<ValidationIssue[]> {
     const issues: ValidationIssue[] = [];
-    const valueSetValidator = createTerminologyEvidencePort(this.valueSetValidator);
+    const auditActive = isTerminologyAuditLogActive();
+    const auditedCodeSystemKeys = auditActive ? new Set<string>() : undefined;
+    const baseValidator = auditActive
+      ? wrapTerminologyPortForAudit(this.valueSetValidator)
+      : this.valueSetValidator;
+    const valueSetValidator = createTerminologyEvidencePort(baseValidator);
     const failureMessages = new Set<string>();
     const { resource, structureDef, getValueAtPath, sourceContext } = context;
     if (!this.valueSetValidator.withSourceContext) {
@@ -402,7 +522,7 @@ export class TerminologyValidationPipeline {
     const elementPlan = this.elementPlanCache.get(structureDef, instanceElementPaths(resource), contentReferenceSources);
     for (let offset = 0; offset < elementPlan.length; offset += ELEMENT_CONCURRENCY) {
       const chunk = elementPlan.slice(offset, offset + ELEMENT_CONCURRENCY);
-      const outcomes = await Promise.all(chunk.map(async elementDef => {
+      const outcomes = await runAuditedOrderedParallel(chunk, async elementDef => {
         try {
           const elementIssues = await validateTerminologyElement(
             {
@@ -421,13 +541,14 @@ export class TerminologyValidationPipeline {
               codeSystemReferenceLookupCache: this.codeSystemReferenceLookupCache,
               ucumValidator: this.ucumValidator,
               ucumVersion,
+              auditedCodeSystemKeys,
             },
           );
           return { elementDef, elementIssues };
         } catch (error) {
           return { elementDef, error };
         }
-      }));
+      });
       for (const outcome of outcomes) {
         if ('error' in outcome) {
           appendTerminologyFailure(
@@ -456,6 +577,7 @@ export class TerminologyValidationPipeline {
       supportingResources: this.supportingResources,
       valueSetCache: this.valueSetCache,
       codeSystemReferenceLookupCache: this.codeSystemReferenceLookupCache,
+      auditedCodeSystemKeys,
     });
     for (const rule of globalRules) {
       try {

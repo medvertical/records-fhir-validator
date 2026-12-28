@@ -268,7 +268,7 @@ describe('SD FHIRPath evaluation diagnostics', () => {
     });
 
     expect(issues).toContainEqual(expect.objectContaining({
-      code: 'narrative-forbidden-content',
+      code: 'narrative-invalid-element',
       path: 'Patient.text.div',
       profile: profile.url,
     }));

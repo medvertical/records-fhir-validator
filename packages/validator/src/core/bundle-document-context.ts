@@ -1,11 +1,74 @@
 import type { ValidationIssue } from '@records-fhir/validation-types';
 import { buildBundleEntrySliceConformanceIssues, bundleEntryResourcePrefix, type BundleDocumentContextChildResult } from './bundle-entry-slice-conformance.js';
+import { getCompiledProfilePlan } from './compiled-profile-plan.js';
 import { causalDependency, copyCausalResourceSubject } from './multi-aspect-target-profile-conformance.js';
 import type { StructureDefinition } from './structure-definition-types.js';
 import { getDeclaredProfiles } from './validation-utils.js';
 import { copyNumberSources } from '../input/fhir-xml-node-converter.js';
 import { createValidationIssue } from '../issues/index.js';
 import { isIncompleteConformanceIssue } from '../issues/issue-factory.js';
+
+interface CompositionTargetProfileIndex {
+  readonly structureDefUrl: string | undefined;
+  readonly nestedFollowsBase: boolean;
+  readonly sectionSlices: ReadonlyArray<{
+    readonly sliceName: string;
+    readonly expectedCode: unknown;
+    readonly targetProfiles: string[] | null;
+  }>;
+  readonly defaultTargetProfiles: string[] | null;
+}
+
+const compositionTargetIndexCache = new WeakMap<readonly unknown[], CompositionTargetProfileIndex>();
+
+function getCompositionTargetProfileIndex(structureDef: StructureDefinition): CompositionTargetProfileIndex {
+  const plan = getCompiledProfilePlan(structureDef, { verifyMutable: true });
+  const elements = structureDef.snapshot?.element;
+  const cacheable = Boolean(elements && Object.isFrozen(elements));
+  if (cacheable) {
+    const cached = compositionTargetIndexCache.get(elements!);
+    if (cached && cached.structureDefUrl === structureDef.url) return cached;
+  }
+  const sectionSectionRef = plan.elementsById.get('Composition.section.section')?.contentReference;
+  const nestedFollowsBase = typeof sectionSectionRef === 'string'
+    && (() => {
+      const url = sectionSectionRef.slice(0, Math.max(0, sectionSectionRef.indexOf('#')));
+      return url.length > 0 && url.split('|')[0] !== structureDef.url?.split('|')[0];
+    })();
+  const sectionEntryElements = plan.elementsListByPath.get('Composition.section.entry') ?? [];
+  const defaultTargetProfiles = collectTargetProfiles(sectionEntryElements, () => true);
+  const sectionSlices: Array<{ sliceName: string; expectedCode: unknown; targetProfiles: string[] | null }> = [];
+  for (const element of plan.slicesByPath.get('Composition.section') ?? []) {
+    if (!element.sliceName) continue;
+    const codeElement = plan.elementsById.get(`Composition.section:${element.sliceName}.code`);
+    const expectedCode = codeElement && codeElement.path === 'Composition.section.code'
+      ? getCodeableConceptConstraint(codeElement)
+      : null;
+    if (!expectedCode) continue;
+    const slicePrefix = `Composition.section:${element.sliceName}.entry:`;
+    const sliceProfiles = collectTargetProfiles(sectionEntryElements, candidate =>
+      typeof candidate.id === 'string' && candidate.id.startsWith(slicePrefix));
+    const exactEntry = !sliceProfiles?.length
+      ? plan.elementsById.get(`Composition.section:${element.sliceName}.entry`)
+      : undefined;
+    const sectionEntryProfiles = exactEntry && exactEntry.path === 'Composition.section.entry'
+      ? collectTargetProfiles([exactEntry], () => true)
+      : null;
+    sectionSlices.push({
+      sliceName: element.sliceName,
+      expectedCode,
+      targetProfiles: sliceProfiles && sliceProfiles.length > 0 ? sliceProfiles : sectionEntryProfiles,
+    });
+  }
+  const index: CompositionTargetProfileIndex = {
+    structureDefUrl: structureDef.url,
+    nestedFollowsBase,
+    sectionSlices,
+    defaultTargetProfiles,
+  };
+  if (cacheable && elements && elements.length > 0) compositionTargetIndexCache.set(elements, index);
+  return index;
+}
 
 /**
  * `entryPath` locates the entry (`section[1].section[0].entry[0]`). A profile
@@ -19,39 +82,22 @@ export function getCompositionEntryTargetProfiles(
   section: Record<string, unknown>,
   entryPath: string,
 ): string[] | null {
-  const elements = structureDef?.snapshot?.element;
-  if (!elements?.length) return null;
-  if ((entryPath.match(/section\[/g) ?? []).length > 1 && nestedSectionsFollowBase(structureDef)) return [];
+  if (!structureDef?.snapshot?.element?.length) return null;
+  const index = getCompositionTargetProfileIndex(structureDef);
+  if ((entryPath.match(/section\[/g) ?? []).length > 1 && index.nestedFollowsBase) return [];
 
-  const sectionSliceName = findMatchingSectionSliceName(elements, section);
-  if (sectionSliceName) {
-    const sliceProfiles = collectTargetProfiles(elements, element =>
-      element.path === 'Composition.section.entry' &&
-      typeof element.id === 'string' &&
-      element.id.startsWith(`Composition.section:${sectionSliceName}.entry:`),
-    );
-    if (sliceProfiles && sliceProfiles.length > 0) return sliceProfiles;
-
-    const sectionEntryProfiles = collectTargetProfiles(elements, element =>
-      element.path === 'Composition.section.entry' &&
-      element.id === `Composition.section:${sectionSliceName}.entry`,
-    );
-    if (sectionEntryProfiles && sectionEntryProfiles.length > 0) return sectionEntryProfiles;
+  for (const slice of index.sectionSlices) {
+    if (codeableConceptMatches(section.code, slice.expectedCode)) {
+      if (slice.targetProfiles && slice.targetProfiles.length > 0) return slice.targetProfiles;
+      break;
+    }
   }
 
-  return collectTargetProfiles(elements, element => element.path === 'Composition.section.entry');
-}
-
-function nestedSectionsFollowBase(structureDef: StructureDefinition | undefined): boolean {
-  const reference = structureDef?.snapshot?.element?.find(element => element.id === 'Composition.section.section')
-    ?.contentReference;
-  if (typeof reference !== 'string') return false;
-  const url = reference.slice(0, Math.max(0, reference.indexOf('#')));
-  return url.length > 0 && url.split('|')[0] !== structureDef?.url?.split('|')[0];
+  return index.defaultTargetProfiles;
 }
 
 function collectTargetProfiles(
-  elements: NonNullable<StructureDefinition['snapshot']>['element'],
+  elements: readonly NonNullable<StructureDefinition['snapshot']>['element'][number][],
   predicate: (element: NonNullable<StructureDefinition['snapshot']>['element'][number]) => boolean,
 ): string[] | null {
   const profiles = new Set<string>();
@@ -68,25 +114,6 @@ function collectTargetProfiles(
   }
 
   return profiles.size > 0 ? [...profiles] : null;
-}
-
-function findMatchingSectionSliceName(
-  elements: NonNullable<StructureDefinition['snapshot']>['element'],
-  section: Record<string, unknown>,
-): string | null {
-  for (const element of elements) {
-    if (element.path !== 'Composition.section' || !element.sliceName) continue;
-
-    const codeElement = elements.find(candidate =>
-      candidate.id === `Composition.section:${element.sliceName}.code` &&
-      candidate.path === 'Composition.section.code',
-    );
-    const expectedCode = getCodeableConceptConstraint(codeElement);
-    if (!expectedCode) continue;
-    if (codeableConceptMatches(section.code, expectedCode)) return element.sliceName;
-  }
-
-  return null;
 }
 
 function getCodeableConceptConstraint(element: unknown): unknown {
@@ -340,6 +367,9 @@ export function getTargetProfileBlockingIssues(issues: ValidationIssue[]): Valid
     if (isIncompleteConformanceIssue(issue)) return false;
     if (issue.severity !== 'error' && issue.severity !== 'fatal') return false;
     if (issue.ruleId === 'profile-targetprofile-match-failed') return false;
+    // Example-host policy findings stay on the offending element without
+    // disqualifying the resource from target-profile or slice matching.
+    if (issue.code === 'structural-example-url') return false;
 
     if (TARGET_PROFILE_BLOCKING_ASPECTS.has(issue.aspect)) return true;
     return issue.aspect === 'terminology' &&
@@ -488,6 +518,7 @@ export async function validateBundleCompositionTargets<T>(
   bundle: Record<string, unknown>,
   children: BundleDocumentContextChildResult[],
   validate: (resource: Record<string, unknown>, profile: string) => Promise<TargetAssessment<T>>,
+  tryReuse?: (child: BundleDocumentContextChildResult, profile: string) => TargetAssessment<T> | undefined,
 ): Promise<AdditionalTargetValidation<T>[]> {
   if (bundle.type !== 'document') return [];
   const byReference = buildChildResultReferenceIndex(Array.isArray(bundle.entry) ? bundle.entry : [], children);
@@ -524,7 +555,7 @@ export async function validateBundleCompositionTargets<T>(
           const key = `${child.index}|${profile}`;
           let pending = cache.get(key);
           if (!pending) {
-            pending = assessTarget(child, profile, validate);
+            pending = assessTarget(child, profile, validate, tryReuse);
             cache.set(key, pending);
           }
           const assessment = await pending;
@@ -559,6 +590,7 @@ async function assessTarget<T>(
   child: BundleDocumentContextChildResult,
   profile: string,
   validate: (resource: Record<string, unknown>, profile: string) => Promise<TargetAssessment<T>>,
+  tryReuse?: (child: BundleDocumentContextChildResult, profile: string) => TargetAssessment<T> | undefined,
 ): Promise<TargetAssessment<T>> {
   const declared = getDeclaredProfiles(child.entryResource);
   if (declared.length <= 1 && child.validatedProfile === profile) {
@@ -568,6 +600,8 @@ async function assessTarget<T>(
     && getTargetProfileBlockingIssues(child.issues).length === 0) {
     return { issues: [], resourceType: child.resourceType };
   }
+  const reused = tryReuse?.(child, profile);
+  if (reused) return reused;
   const projected = copyNumberSources(child.entryResource, structuredClone(child.entryResource));
   const meta = projected.meta && typeof projected.meta === 'object' && !Array.isArray(projected.meta)
     ? projected.meta as Record<string, unknown> : {};

@@ -365,6 +365,9 @@ export async function loadProfileOrBase(
       details: { validationComplete: false, validationStatus: 'incomplete', ...error.receipt } };
   }
   if (declared) {
+    if (declared.kind === 'logical') {
+      return { structureDef: declared, declaredProfileUrl, usedBaseFallback: false };
+    }
     const incompatibleProfileType = getIncompatibleProfileResourceType(declared, resourceType, fhirVersion);
     if (!incompatibleProfileType) {
       return { structureDef: declared, declaredProfileUrl, usedBaseFallback: false };

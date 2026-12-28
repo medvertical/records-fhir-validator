@@ -605,7 +605,7 @@ function fullEvidenceMatchSignature(
     )) return null;
     parts.push(evidence);
   }
-  return parts.join(' ');
+  return parts.join('\u0000');
 }
 
 function concreteDiscriminatorEvidence(
