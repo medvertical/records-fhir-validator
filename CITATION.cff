@@ -1,0 +1,30 @@
+cff-version: 1.2.0
+title: "Records FHIR Validator (@records-fhir/validator)"
+message: "If you use @records-fhir/validator or validator.records.medvertical.com in research, benchmarks, or clinical data pipelines, please cite this software."
+type: software
+authors:
+  - family-names: Sheydin
+    given-names: André
+    affiliation: MedVertical
+    website: https://sheydin.com
+repository-code: https://github.com/medvertical/records-fhir-validator
+url: https://validator.records.medvertical.com
+abstract: >-
+  Pure-TypeScript HL7 FHIR (R4, R4B, R5, R6) structural, Implementation Guide,
+  terminology, reference, and FHIRPath validation engine with zero-JVM CLI,
+  Node.js SDK, GitHub Action, stateless HTTP $validate REST API, and free
+  zero-retention online validator.
+keywords:
+  - HL7 FHIR
+  - FHIR validation
+  - FHIR data quality
+  - clinical data quality
+  - Implementation Guide
+  - EHDS
+  - MII
+  - ISiK
+  - US Core
+  - TypeScript
+license: Apache-2.0
+version: 0.17.1
+date-released: 2026-12-29
