@@ -12,6 +12,7 @@ Use your own FHIR [terminology server](#terminology-servers) from the CLI,
 GitHub Action, or Node.js SDK. The SDK also supports authentication and multiple servers.
 
 [![npm](https://img.shields.io/npm/v/@records-fhir/validator)](https://www.npmjs.com/package/@records-fhir/validator)
+[![npm downloads](https://img.shields.io/npm/dm/@records-fhir/validator)](https://www.npmjs.com/package/@records-fhir/validator)
 [![CI](https://github.com/medvertical/records-fhir-validator/actions/workflows/ci.yml/badge.svg)](https://github.com/medvertical/records-fhir-validator/actions/workflows/ci.yml)
 [![FHIR](https://img.shields.io/badge/FHIR-R4%20%7C%20R4B%20%7C%20R5%20%7C%20R6-blue)](#fhir-version-support)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](./LICENSE)
