@@ -15,6 +15,7 @@ GitHub Action, or Node.js SDK. The SDK also supports authentication and multiple
 [![CI](https://github.com/medvertical/records-fhir-validator/actions/workflows/ci.yml/badge.svg)](https://github.com/medvertical/records-fhir-validator/actions/workflows/ci.yml)
 [![FHIR](https://img.shields.io/badge/FHIR-R4%20%7C%20R4B%20%7C%20R5%20%7C%20R6-blue)](#fhir-version-support)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](./LICENSE)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25748636.svg)](https://doi.org/10.5281/zenodo.25748636)
 [![R4 acceptance](https://img.shields.io/badge/R4%20acceptance-530%2F530-brightgreen)](#current-candidate-release-acceptance)
 [![MII clean](https://img.shields.io/badge/MII%20clean-441%2F441-brightgreen)](#current-candidate-release-acceptance)
 
