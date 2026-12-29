@@ -16,7 +16,7 @@ to validate currency membership. The npm package ships no currency inventory.
 [![npm downloads](https://img.shields.io/npm/dm/@records-fhir/validator)](https://www.npmjs.com/package/@records-fhir/validator)
 [![FHIR](https://img.shields.io/badge/FHIR-R4%20%7C%20R4B%20%7C%20R5%20%7C%20R6-blue)](#fhir-version-routing-r4b)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](./LICENSE)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25748636.svg)](https://doi.org/10.5281/zenodo.25748636)
+[![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.25748636-blue)](https://doi.org/10.5281/zenodo.25748636)
 
 ## Documentation & Online Surfaces
 
